@@ -10,6 +10,7 @@ import {
 import {
   attemptRead,
   damaged,
+  readableAmong,
   transactionMemory,
   type LogSubject,
   type StoredRow,
@@ -282,15 +283,15 @@ const readLedger = (
     columns: string,
     decode: (row: StoredRow) => Fact,
   ): readonly Fact[] =>
-    access
-      .queryRows(context, `SELECT rowid AS place, ${columns} FROM ${table} NOT INDEXED`)
-      .map((row) => {
-        const read = attemptRead(() => decode(row));
-        if (read.kind === 'read') return [read.fact];
-        unreadable.push({ table, ...placeOfRow(row) });
-        return [];
-      })
-      .flat();
+    readableAmong(
+      access
+        .queryRows(context, `SELECT rowid AS place, ${columns} FROM ${table} NOT INDEXED`)
+        .map((row) => {
+          const read = attemptRead(() => decode(row));
+          if (read.kind === 'unreadable') unreadable.push({ table, ...placeOfRow(row) });
+          return read;
+        }),
+    );
   const held = readWhole(reservationsTable, reservationColumns, reservationFromRow);
   const used = readWhole(usageTable, usageColumns, usageFromRow);
   const [first, ...rest] = unreadable;
@@ -543,19 +544,19 @@ const ownRows = (
   const named = new Map<string, Capacity>();
   let areWhole = true;
   const readOwn = <Fact>(table: string, columns: string, decode: (row: StoredRow) => Fact) =>
-    access
-      .queryRows(context, `SELECT ${columns} FROM ${table} WHERE action_id = ? ORDER BY rowid`, [
-        actionId,
-      ])
-      .map((row) => {
-        const name = attemptRead(() => limitNameFromRow(row));
-        if (name.kind === 'read') named.set(capacityKey(name.fact), name.fact);
-        const read = attemptRead(() => decode(row));
-        if (read.kind === 'read') return [read.fact];
-        areWhole = false;
-        return [];
-      })
-      .flat();
+    readableAmong(
+      access
+        .queryRows(context, `SELECT ${columns} FROM ${table} WHERE action_id = ? ORDER BY rowid`, [
+          actionId,
+        ])
+        .map((row) => {
+          const name = attemptRead(() => limitNameFromRow(row));
+          if (name.kind === 'read') named.set(capacityKey(name.fact), name.fact);
+          const read = attemptRead(() => decode(row));
+          if (read.kind === 'unreadable') areWhole = false;
+          return read;
+        }),
+    );
   const held = readOwn(reservationsTable, reservationColumns, reservationFromRow);
   const used = readOwn(usageTable, usageColumns, usageFromRow);
   return { areWhole, held, used, named: [...named.values()] };

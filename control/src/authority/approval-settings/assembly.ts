@@ -7,7 +7,7 @@ import {
   sqlList,
 } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import { type StoredRows, type TransactionContext, type StoredRow } from '../../resources/index.js';
+import type { StoredRows, TransactionContext, StoredRow } from '../../resources/index.js';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE, holdsCardScope } from '../proposals/index.js';
 import {
   AGENT_CARD_APPROVALS_KINDS,

@@ -2,7 +2,7 @@ import { RefusedValueError } from '../../contracts/index.js';
 import { randomBytes } from 'node:crypto';
 import type { AuditRecordInput } from '../../audit/index.js';
 import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
-import { type TransactionContext, type StoredRow } from '../../resources/index.js';
+import type { TransactionContext, StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';

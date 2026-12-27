@@ -1054,10 +1054,10 @@ describe('lifecycle activation', () => {
                       try: () =>
                         commitAdmissionEpoch(context, {
                           access: {
-                            queryRows: (transactionContext, sql, parameters) =>
+                            queryValue: (transactionContext, sql, parameters) =>
                               resource
                                 .writeTransaction(transactionContext)
-                                .queryRows(sql, parameters),
+                                .queryValue(sql, parameters),
                             execute: (transactionContext, sql, parameters) =>
                               resource
                                 .writeTransaction(transactionContext)
@@ -1886,11 +1886,12 @@ describe('lifecycle activation', () => {
                         readTransaction: (context) => {
                           const access = resource.readTransaction(context);
                           return {
-                            queryRows: (sql, parameters) =>
+                            queryRows: access.queryRows,
+                            queryValue: (sql, parameters) =>
                               parameters?.[0] ===
                               LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName
-                                ? new StoredRows(context, rows)
-                                : access.queryRows(sql, parameters),
+                                ? new StoredRows(context, rows).only
+                                : access.queryValue(sql, parameters),
                           };
                         },
                       }
@@ -1902,9 +1903,12 @@ describe('lifecycle activation', () => {
       );
     };
 
-    it('goes on to its migrations when storage counts the number 1', async () => {
+    it('goes on to its migrations, which the installed version does not know, when storage counts the number 1', async () => {
       const activated = await activatedAgain([{ count: 1 }]);
-      expect(activated).not.toMatchObject({ failure: { factId: LINEAGE_POSTURE_FACT_ID } });
+      expect(activated).toMatchObject({
+        _tag: 'Failure',
+        failure: { _tag: 'MigrationHistoryBlocker', kind: 'UnknownMigration' },
+      });
     });
 
     it.each([
@@ -2092,6 +2096,10 @@ describe('lifecycle activation', () => {
               try: () =>
                 recordLineagePosture(context, {
                   access: {
+                    queryValue: (transactionContext, sql, parameters) =>
+                      activated.resource
+                        .writeTransaction(transactionContext)
+                        .queryValue(sql, parameters),
                     queryRows: (transactionContext, sql, parameters) =>
                       activated.resource
                         .writeTransaction(transactionContext)

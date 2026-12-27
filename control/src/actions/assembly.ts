@@ -34,7 +34,11 @@ import {
   type StoredRows,
   type TransactionContext,
 } from '../resources/index.js';
-import { readCurrentExecutionGeneration, readEnrollmentBinding } from '../lifecycle/assembly.js';
+import {
+  readCurrentExecutionGeneration,
+  readEnrollmentBinding,
+  type LifecyclePersistenceAccess,
+} from '../lifecycle/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
 import { spendSubmissionAuthorization, type SubmissionAuthorization } from './submission-proofs.js';
@@ -1544,12 +1548,23 @@ interface AdvancementFence {
   readonly executionGeneration: number | null;
 }
 
+const generationReads = (
+  access: ActionsPersistenceAccess,
+): Pick<LifecyclePersistenceAccess, 'queryValue'> => ({
+  queryValue: (context, sql, parameters) => access.queryRows(context, sql, parameters).only,
+});
+
+const readCurrentGeneration = (
+  context: TransactionContext,
+  access: ActionsPersistenceAccess,
+): number | null => readCurrentExecutionGeneration(context, { access: generationReads(access) });
+
 const readAdvancementFence = (
   context: TransactionContext,
   access: ActionsPersistenceAccess,
 ): AdvancementFence => ({
   admissionEpoch: readEnrollmentBinding(context, access).admissionEpoch,
-  executionGeneration: readCurrentExecutionGeneration(context, { access }),
+  executionGeneration: readCurrentGeneration(context, access),
 });
 
 const sameFence = (left: AdvancementFence, right: AdvancementFence): boolean =>
@@ -2552,7 +2567,7 @@ export const recordActionOutcome = (
   input: RecordActionOutcomeInput,
 ): ActionOutcomeResult => {
   const recordedAt = requireRecordedAt(input.recordedAt);
-  if (readCurrentExecutionGeneration(context, input) !== input.executionGeneration) {
+  if (readCurrentGeneration(context, input.access) !== input.executionGeneration) {
     return { kind: 'stale_generation' };
   }
   const stored = readActionRow(context, input.access, input.actionId);

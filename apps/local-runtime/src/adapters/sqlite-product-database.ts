@@ -21,6 +21,8 @@ import {
   logOfThisFiber,
   makeUnreadableLog,
   storageTransactionError as transactionError,
+  StoredRow,
+  StoredRows,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
   type DamagedProductDatabaseResource,
@@ -30,7 +32,6 @@ import {
   type StorageSettingName,
   type TransactionContext,
   type VerifiedConnectionSettings,
-  StoredRows,
 } from '@stendar/control/resources';
 
 const synchronousNames = new Map<number, 'full'>([[2, 'full']]);
@@ -122,6 +123,7 @@ const missingDatabaseError = (databasePath: string): StorageOpenError =>
 interface SqliteProductDatabaseOpenOptions extends ProductDatabaseOpenOptions {}
 
 export interface SqliteReadAccess {
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => StoredRow;
   readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
@@ -288,6 +290,11 @@ const makeTransactionAccess = (
       statementIn(database, sql).run(...storableParameters(parameters));
     });
   },
+  queryValue: (sql, parameters = []) =>
+    runSqlite(() => {
+      const row: unknown = statementIn(database, sql).get(...storableParameters(parameters));
+      return new StoredRow(context, row === undefined ? {} : { ...sqliteRow(row) });
+    }),
   queryRows: (sql, parameters = []) =>
     runSqlite(
       () =>
@@ -359,6 +366,7 @@ const makeResource = (
       const context = makeContext();
       const access = makeTransactionAccess(database, context);
       readAccess.set(context, {
+        queryValue: access.queryValue,
         queryRows: access.queryRows,
       });
       if (mode === 'write') {

@@ -7,11 +7,11 @@ import {
 } from '../../contracts/index.js';
 import { safeTokenCheck } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import {
-  type StoredRow,
-  type ProductDatabaseResource,
-  type StoredRows,
-  type TransactionContext,
+import type {
+  StoredRow,
+  ProductDatabaseResource,
+  StoredRows,
+  TransactionContext,
 } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';

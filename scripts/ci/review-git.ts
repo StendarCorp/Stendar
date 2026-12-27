@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
-function runGit(cwd: string, args: readonly string[], input?: string): Buffer {
+interface GitInput {
+  readonly input?: string;
+  readonly objects?: string;
+}
+
+function runGit(cwd: string, args: readonly string[], { input, objects }: GitInput = {}): Buffer {
   return execFileSync('git', args, {
     cwd,
     input,
@@ -10,6 +18,8 @@ function runGit(cwd: string, args: readonly string[], input?: string): Buffer {
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_ATTR_NOSYSTEM: '1',
+      ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }),
     },
     maxBuffer: 64 * 1024 * 1024,
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -22,7 +32,45 @@ export const reviewGitText = (cwd: string, ...args: string[]): string =>
   reviewGit(cwd, ...args).toString('utf8');
 
 export const reviewGitTrailers = (cwd: string, message: string): string[] =>
-  runGit(cwd, ['interpret-trailers', '--parse'], message).toString('utf8').split('\n');
+  runGit(cwd, ['interpret-trailers', '--parse'], { input: message }).toString('utf8').split('\n');
+
+const isConflict = (error: unknown): boolean =>
+  error !== null &&
+  typeof error === 'object' &&
+  'status' in error &&
+  error.status === 1 &&
+  'stdout' in error &&
+  /^[\da-f]{40,64}\n/u.test(String(error.stdout));
+
+export function mergesOf(cwd: string, folder: string) {
+  const facts = ['--git-path', 'objects', '--git-path', 'shallow', '--show-object-format'];
+  const [objects, shallow, format] = reviewGitText(
+    cwd,
+    'rev-parse',
+    '--path-format=absolute',
+    ...facts,
+  ).split('\n') as [string, string, string];
+  reviewGit(cwd, 'init', '-q', '--bare', '--template=', `--object-format=${format}`, folder);
+  if (existsSync(shallow)) copyFileSync(shallow, join(folder, 'shallow'));
+  return (base: string, head: string): string | undefined => {
+    const merge = ['merge-tree', '--write-tree', '--no-messages', base, head];
+    try {
+      return runGit(folder, merge, { objects }).toString('utf8').trim();
+    } catch (error) {
+      if (isConflict(error)) return undefined;
+      throw error;
+    }
+  };
+}
+
+export function mergedTree(cwd: string, base: string, head: string): string | undefined {
+  const scratch = mkdtempSync(resolve(tmpdir(), 'stendar-landing-'));
+  try {
+    return mergesOf(cwd, scratch)(base, head);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
 
 export function reviewDiff(
   repo: string,

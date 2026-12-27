@@ -370,6 +370,8 @@ const withEnrollmentOwner = async (
         const access = {
           queryRows: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
             opened.readTransaction(context).queryRows(sql, parameters),
+          queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+            opened.readTransaction(context).queryValue(sql, parameters),
           execute: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
             opened.writeTransaction(context).execute(sql, parameters),
         };

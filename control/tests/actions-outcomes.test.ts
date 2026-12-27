@@ -128,6 +128,8 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath);
         const lifecycle: LifecyclePersistenceAccess = {
+          queryValue: (context, sql, parameters) =>
+            resource.writeTransaction(context).queryValue(sql, parameters),
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>

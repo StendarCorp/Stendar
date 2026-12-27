@@ -1,4 +1,4 @@
-import { type TransactionContext, type StoredRow } from '@stendar/control/resources';
+import type { TransactionContext, StoredRow } from '@stendar/control/resources';
 import {
   ENROLLMENT_CLAIM_VALIDITY_MILLISECONDS,
   EnrollmentClaimSchema,

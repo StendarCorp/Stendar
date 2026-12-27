@@ -816,8 +816,15 @@ afterEach(() => {
   removeFinancialDatabases();
 });
 
+const firstRevision = 1;
+const telegramRevision = messagingWeaknessStatementRevision('telegram');
+const previousTelegramRevisions = Array.from(
+  { length: telegramRevision - firstRevision },
+  (_value, index) => firstRevision + index,
+);
+
 describe('messaging decision settings changes', () => {
-  it('replaces the mode and cap through a fresh signed challenge bound to the exact settings and weakness revision 2, and audits the new mode and cap', async () => {
+  it('binds the new mode and cap to the current warning revision in a fresh signed challenge and audits both settings', async () => {
     const result = await withHarness(async (harness) => {
       const before = await channelVersion(harness);
       const changed = await changeSettings(harness, approveUpTo('1000'));
@@ -862,10 +869,7 @@ describe('messaging decision settings changes', () => {
     expect(result.audit).toHaveLength(0);
   });
 
-  it.each([
-    messagingWeaknessStatementRevision('telegram') - 1,
-    messagingWeaknessStatementRevision('telegram') + 1,
-  ])(
+  it.each([...previousTelegramRevisions, telegramRevision + 1])(
     'refuses a settings change that carries weakness statement revision %s and changes nothing',
     async (weaknessRevision) => {
       const result = await withHarness(async (harness) => ({

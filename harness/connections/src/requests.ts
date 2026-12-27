@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type TransactionContext, type StoredRow } from '@stendar/control/resources';
+import type { TransactionContext, StoredRow } from '@stendar/control/resources';
 import type { ConnectionsIdempotencyBinding } from './idempotency.js';
 import { randomHex } from './identifiers.js';
 import {

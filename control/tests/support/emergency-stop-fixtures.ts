@@ -149,11 +149,6 @@ export const acceptanceDependencies = (harness: FinancialHarness) => ({
   runtimeInstanceId: runtime,
 });
 
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryRows: harness.access.queryRows,
-  execute: harness.access.execute,
-});
-
 export interface Fence {
   readonly admissionEpoch: number;
   readonly executionGeneration: number;
@@ -162,12 +157,12 @@ export interface Fence {
 export const startWorker = (harness: FinancialHarness, instance = workerInstance): Promise<Fence> =>
   harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       instanceId: instance,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(instance),
       recordedAt: iso(financialStart),
     }),

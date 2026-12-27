@@ -51,6 +51,7 @@ import {
   FINANCIAL_AUDIT_EVENTS,
   financialAuditAppender,
   financialNow,
+  type FinancialCoordinationAccess,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
 
@@ -193,6 +194,11 @@ interface RecordingStep {
 const unknownAction = { kind: 'unknown' } as const satisfies OutcomeRecordingResult;
 const staleGeneration = { kind: 'stale_generation' } as const satisfies OutcomeRecordingResult;
 const zero = parseDecimal('0');
+
+const generationReads = (access: FinancialCoordinationAccess) => ({
+  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+    access.queryRows(context, sql, parameters).only,
+});
 
 const interpret = (step: RecordingStep): OutcomeInterpretation => {
   if (step.request.uncertain) return uncertainInterpretation(step.action);
@@ -488,7 +494,7 @@ const commitOnContext = (
   const action = readActionRow(context, access, identity.data);
   if (action === null) return unknownAction;
   const plan = readPlanOfAction(context, access, action);
-  const generation = readCurrentExecutionGeneration(context, { access });
+  const generation = readCurrentExecutionGeneration(context, { access: generationReads(access) });
   if (generation !== request.executionGeneration) return staleGeneration;
   const appended = appendOutcomeEvidence(context, {
     access,

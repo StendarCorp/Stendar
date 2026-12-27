@@ -47,7 +47,11 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
+import {
+  StorageTransactionError,
+  runtimeInstanceId,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialEpoch,
@@ -140,7 +144,8 @@ const setClock = (harness: FinancialHarness, wallClock: number, monotonic = wall
 };
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryRows: harness.access.queryRows,
+  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+    harness.resource.writeTransaction(context).queryValue(sql, parameters),
   execute: harness.access.execute,
 });
 

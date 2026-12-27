@@ -1,7 +1,7 @@
 import { RefusedValueError } from '../contracts/index.js';
 import { Data } from 'effect';
 import { z } from 'zod';
-import { type StoredRows, type TransactionContext, type StoredRow } from '../resources/index.js';
+import type { StoredRows, TransactionContext, StoredRow } from '../resources/index.js';
 import type { ConnectorDefinitionDescriptor } from './index.js';
 
 export const CONNECTORS_REVISIONS_FACT_ID = 'connectors.revisions';

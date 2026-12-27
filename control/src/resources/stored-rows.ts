@@ -148,11 +148,6 @@ export const damagedToo = <Failure extends object>(found: Unreadable, cause: Fai
   return cause;
 };
 
-interface Opened {
-  readonly context: TransactionContext;
-  readonly columns: StoredColumns;
-}
-
 abstract class Sealed {
   readonly equalOnlyToItself = Symbol('sealed');
 
@@ -287,6 +282,10 @@ export class StoredRows extends Sealed {
 
   get atMostOne(): StoredRow | undefined {
     return this.#rows.length > 1 ? new StoredRow(this.#context, {}) : this.#rows[0];
+  }
+
+  [Symbol.iterator](): IterableIterator<StoredRow> {
+    return this.#rows.values();
   }
 
   upTo(limit: number): StoredRows {

@@ -26,7 +26,10 @@ import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
 } from '@stendar/control/identity/credentials/assembly';
-import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
+import {
+  LIFECYCLE_PERSISTENCE_DEFINITIONS,
+  type LifecyclePersistenceAccess,
+} from '@stendar/control/lifecycle/assembly';
 import {
   monotonicEpoch,
   type TransactionContext,
@@ -51,7 +54,7 @@ interface ClockReadings {
 export interface FinancialHarness<Resource extends SqliteTestDatabase = SqliteTestDatabase> {
   readonly scope: Scope.Scope;
   readonly resource: Resource;
-  readonly access: FinancialCoordinationAccess;
+  readonly access: FinancialCoordinationAccess & Pick<LifecyclePersistenceAccess, 'queryValue'>;
   readonly clock: TrustedClockResource;
   readonly readings: ClockReadings;
   readonly logTo: (log: Layer.Layer<never>) => void;
@@ -132,7 +135,9 @@ export const withFinancialResource = async <A, Resource extends SqliteTestDataba
         const scope = yield* Effect.scope;
         const loggers = new Set(yield* Logger.CurrentLoggers);
         const resource = yield* Effect.provideService(open, Logger.CurrentLoggers, loggers);
-        const access: FinancialCoordinationAccess = {
+        const access: FinancialHarness['access'] = {
+          queryValue: (context, sql, parameters) =>
+            resource.readTransaction(context).queryValue(sql, parameters),
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
@@ -253,6 +258,10 @@ export const readableOnly = (
   };
   return {
     ...access,
+    queryValue: (context, sql, parameters) => {
+      refuseOthers(sql);
+      return access.queryValue(context, sql, parameters);
+    },
     queryRows: (context, sql, parameters) => {
       refuseOthers(sql);
       return access.queryRows(context, sql, parameters);

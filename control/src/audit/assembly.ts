@@ -1176,7 +1176,8 @@ export const makeAuditPersistence = ({
               [afterPlace, auditPageSize],
             );
             if (rows.length === 0) break;
-            for (const { place, read, reference } of rows.map((row) => checkedRecordFromRow(row))) {
+            for (const row of rows) {
+              const { place, read, reference } = checkedRecordFromRow(row);
               const expectedOrdinal = afterOrdinal + 1;
               if (read.kind === 'unreadable') {
                 return brokenAt('modified-record', expectedOrdinal, reference);

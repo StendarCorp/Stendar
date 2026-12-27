@@ -203,11 +203,11 @@ const lineagePostureTablePresent = (
     Effect.sync(() => {
       const tables = resource
         .readTransaction(context)
-        .queryRows(
+        .queryValue(
           "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
           [lineagePostureTableName],
         );
-      return countIs(tables.only, 1);
+      return countIs(tables, 1);
     }),
   );
 
@@ -243,6 +243,8 @@ const makePersistence = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({
     read: resource.read,
     access: {
+      queryValue: (context, sql, parameters) =>
+        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) =>
@@ -259,6 +261,8 @@ const commitActivation = (input: {
   input.resource.write((context) =>
     Effect.gen(function* () {
       const access: LifecyclePersistenceAccess = {
+        queryValue: (transactionContext, sql, parameters) =>
+          input.resource.writeTransaction(transactionContext).queryValue(sql, parameters),
         queryRows: (transactionContext, sql, parameters) =>
           input.resource.writeTransaction(transactionContext).queryRows(sql, parameters),
         execute: (transactionContext, sql, parameters) =>
@@ -437,11 +441,11 @@ export const makeInstallationIdentityGenerationStore = (resource: SqliteProductD
               sql: string,
               parameters?: readonly unknown[],
             ) => resource.writeTransaction(transactionContext).execute(sql, parameters),
-            queryRows: (
+            queryValue: (
               transactionContext: typeof context,
               sql: string,
               parameters?: readonly unknown[],
-            ) => resource.writeTransaction(transactionContext).queryRows(sql, parameters),
+            ) => resource.writeTransaction(transactionContext).queryValue(sql, parameters),
           };
           markInstallationIdentityGenerationPublished(context, {
             access,

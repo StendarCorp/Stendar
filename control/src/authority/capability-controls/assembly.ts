@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { parseJsonAnySpelling } from '../../contracts/index.js';
 import { generatedIdCheck, safeTokenCheck } from '../../contracts/persistence-checks.js';
 import type { HumanId } from '../../identity/index.js';
-import { type StoredRows, type TransactionContext, type StoredRow } from '../../resources/index.js';
+import type { StoredRows, TransactionContext, StoredRow } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {

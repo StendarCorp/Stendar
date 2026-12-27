@@ -75,6 +75,8 @@ const makeSqliteLifecyclePersistence = (
   makeLifecyclePersistence({
     read: resource.read,
     access: {
+      queryValue: (context, sql, parameters) =>
+        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) => {
@@ -504,14 +506,14 @@ describe('lifecycle migration history', () => {
           const access = resource.readTransaction(context);
           expect(
             valueOf(
-              access.queryRows(
+              access.queryValue(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_accounts'",
               ),
             ),
           ).toBe(0);
           expect(
             valueOf(
-              access.queryRows(
+              access.queryValue(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'stendar_lifecycle_migration_history'",
               ),
             ),
@@ -602,7 +604,7 @@ describe('lifecycle migration history', () => {
             valueOf(
               resource
                 .readTransaction(context)
-                .queryRows('SELECT status FROM lifecycle_fixture_books WHERE id = ?', [1]),
+                .queryValue('SELECT status FROM lifecycle_fixture_books WHERE id = ?', [1]),
             ),
           ).toBe('ready');
         }),
@@ -736,7 +738,7 @@ describe('lifecycle migration history', () => {
             valueOf(
               resource
                 .readTransaction(context)
-                .queryRows(
+                .queryValue(
                   "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_actions'",
                 ),
             ),

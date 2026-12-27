@@ -7,7 +7,7 @@ import {
 import type { AuditRecordInput } from '../../audit/index.js';
 import type { NonHumanCredentialPrincipalContext } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import { type TransactionContext, type StoredRow } from '../../resources/index.js';
+import type { TransactionContext, StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, readOwnership } from './assembly.js';

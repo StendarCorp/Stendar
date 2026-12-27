@@ -3,6 +3,7 @@ import { Effect, Semaphore, type Scope } from 'effect';
 import {
   logOfThisFiber,
   makeUnreadableLog,
+  StoredRow,
   StoredRows,
   StorageTransactionError,
   storageTransactionError,
@@ -13,6 +14,7 @@ import {
 } from '@stendar/control/resources';
 
 interface SqliteTestReadAccess {
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => StoredRow;
   readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
@@ -81,6 +83,11 @@ const accessTo = (
     execute: (sql, parameters = []) => {
       storage(() => prepared(sql).run(...parameters));
     },
+    queryValue: (sql, parameters = []) =>
+      storage(() => {
+        const row: unknown = prepared(sql).get(...parameters);
+        return new StoredRow(context, isRow(row) ? { ...row } : {});
+      }),
     queryRows: (sql, parameters = []) =>
       storage(
         () =>

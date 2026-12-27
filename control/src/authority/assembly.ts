@@ -16,12 +16,12 @@ import {
   type SessionTransitionReason,
   type SettlingDatabaseResource,
 } from '../identity/sessions/assembly.js';
-import {
-  type StoredRow,
-  type ProductDatabaseResource,
-  type StoredColumns,
-  type StoredRows,
-  type TransactionContext,
+import type {
+  StoredRow,
+  ProductDatabaseResource,
+  StoredColumns,
+  StoredRows,
+  TransactionContext,
 } from '../resources/index.js';
 import {
   APPROVAL_ROUTING_MANAGE,

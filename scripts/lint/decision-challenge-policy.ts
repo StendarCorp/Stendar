@@ -1,4 +1,5 @@
 import type { Node, Plugin } from './plugin-api.ts';
+import { decodingCall } from './scope-binding.ts';
 
 const settleNames: ReadonlySet<string> = new Set([
   'spendDecisionChallenge',
@@ -79,8 +80,6 @@ const iterationNames: ReadonlySet<string> = new Set([
   'some',
   'every',
   'reduce',
-  'each',
-  'allOrNone',
 ]);
 
 const loopTypes: ReadonlySet<string> = new Set([
@@ -207,6 +206,17 @@ function neverReturningType(node: Node): boolean {
   return declared.returnType?.typeAnnotation.type === 'TSNeverKeyword';
 }
 
+function runsInPlace(fn: Node): boolean {
+  if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return false;
+  return !fn.async && !fn.generator && decodingCall(fn) !== undefined;
+}
+
+function runningFunctions(node: Node): readonly Node[] {
+  const fn = enclosingFunction(node);
+  if (fn === undefined) return [];
+  return runsInPlace(fn) ? [fn, ...runningFunctions(fn)] : [fn];
+}
+
 function functionName(node: Node): string | undefined {
   if (node.type === 'FunctionDeclaration' && node.id !== null) return node.id.name;
   const owner = node.parent;
@@ -228,6 +238,7 @@ const plugin: Plugin = {
           readonly name: string;
           readonly bare: boolean;
         }[] = [];
+        const handed: { readonly node: Node; readonly name: string }[] = [];
         const owners = new Map<Node, string | undefined>();
         const reads = new Map<Node, Set<string>>();
         const inside = new Map<Node, Set<string>>();
@@ -242,8 +253,9 @@ const plugin: Plugin = {
           if (first === undefined || node.start < first) firstEffects.set(owner, node.start);
         };
         const noteExit = (node: Node, what: string) => {
-          const owner = enclosingFunction(node);
-          if (owner !== undefined) exits.push({ node, owner, what });
+          const running = runningFunctions(node);
+          const leaving = node.type === 'ReturnStatement' ? running.slice(0, 1) : running;
+          for (const owner of leaving) exits.push({ node, owner, what });
         };
         const refuses = (owner: Node): boolean =>
           exits.some((exit) => exit.owner === owner && exit.what !== 'silent return');
@@ -294,6 +306,10 @@ const plugin: Plugin = {
           CallExpression(node) {
             const name = calleeName(node);
             const owner = enclosingFunction(node);
+            for (const argument of node.arguments) {
+              if (argument.type === 'Identifier' && decodingCall(argument) !== undefined)
+                handed.push({ node: argument, name: argument.name });
+            }
             if (owner !== undefined && effectFailure(node)) {
               raised.push({ node, owner, what: 'failed effect' });
             }
@@ -384,31 +400,38 @@ const plugin: Plugin = {
             const raisers = new Set<string>();
             for (const entry of raised) {
               if (entry.node.type !== 'ThrowStatement') continue;
-              const name = owners.get(entry.owner);
-              if (name !== undefined) raisers.add(name);
+              for (const fn of runningFunctions(entry.node)) {
+                const name = owners.get(fn);
+                if (name !== undefined) raisers.add(name);
+              }
             }
+            const invoked = [...calls.filter((call) => call.bare), ...handed];
             grown = true;
             while (grown) {
               grown = false;
-              for (const call of calls) {
-                if (!call.bare || !raisers.has(call.name)) continue;
-                const name = owners.get(call.owner);
-                if (name === undefined || raisers.has(name)) continue;
-                raisers.add(name);
-                grown = true;
+              for (const call of invoked) {
+                if (!raisers.has(call.name)) continue;
+                for (const fn of runningFunctions(call.node)) {
+                  const name = owners.get(fn);
+                  if (name === undefined || raisers.has(name)) continue;
+                  raisers.add(name);
+                  grown = true;
+                }
               }
             }
             const writes = new Map<Node, number>();
             for (const call of calls) {
               if (call.name === 'write') writes.set(call.owner, (writes.get(call.owner) ?? 0) + 1);
             }
-            for (const call of calls) {
-              if (!call.bare || !never.has(call.name)) continue;
-              exits.push({
-                node: call.node,
-                owner: call.owner,
-                what: 'refusal raised by a helper that never returns',
-              });
+            for (const call of invoked) {
+              if (!never.has(call.name)) continue;
+              for (const owner of runningFunctions(call.node)) {
+                exits.push({
+                  node: call.node,
+                  owner,
+                  what: 'refusal raised by a helper that never returns',
+                });
+              }
             }
             const settling = (exit: Node): boolean =>
               calls.some((call) => settles.has(call.name) && within(exit, call.node));
@@ -417,6 +440,15 @@ const plugin: Plugin = {
               if (ownSettles.has(exit.owner)) return true;
               const first = firstEffects.get(exit.owner);
               return first !== undefined && exit.node.start > first;
+            };
+            const reported = { branched: new Set<Node>(), unsettled: new Set<Node>() };
+            const reportOnce = (
+              exit: { readonly node: Node; readonly what: string },
+              messageId: keyof typeof reported,
+            ): void => {
+              if (reported[messageId].has(exit.node)) return;
+              reported[messageId].add(exit.node);
+              context.report({ node: exit.node, messageId, data: { what: exit.what } });
             };
             for (const exit of exits) {
               if (exit.what === 'silent return') continue;
@@ -427,19 +459,11 @@ const plugin: Plugin = {
                 if (branch === undefined || exit.node.start <= branch) continue;
                 if (settledFirst !== undefined && settledFirst < exit.node.start) continue;
                 if (settling(exit.node) || !checked(exit)) continue;
-                context.report({
-                  node: exit.node,
-                  messageId: 'branched',
-                  data: { what: exit.what },
-                });
+                reportOnce(exit, 'branched');
                 continue;
               }
               if (settling(exit.node) || !checked(exit)) continue;
-              context.report({
-                node: exit.node,
-                messageId: 'unsettled',
-                data: { what: exit.what },
-              });
+              reportOnce(exit, 'unsettled');
             }
             for (const call of calls) {
               if (call.name !== 'refuse') continue;
@@ -465,11 +489,10 @@ const plugin: Plugin = {
             };
             const unrouted = [
               ...raised,
-              ...calls
-                .filter((call) => call.bare && raisers.has(call.name))
+              ...invoked
+                .filter((call) => raisers.has(call.name))
                 .map((call) => ({
                   node: call.node,
-                  owner: call.owner,
                   what: `call to ${call.name}, which throws a refusal`,
                 })),
             ];

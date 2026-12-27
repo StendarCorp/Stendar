@@ -1330,6 +1330,10 @@ const noting = (db: Database, { read, written }: TouchedTables): Database => {
   return {
     ...db,
     access: {
+      queryValue: (context, sql, parameters) => {
+        note(sql);
+        return access.queryValue(context, sql, parameters);
+      },
       queryRows: (context, sql, parameters) => {
         note(sql);
         return access.queryRows(context, sql, parameters);

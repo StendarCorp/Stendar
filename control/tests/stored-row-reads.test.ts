@@ -9,19 +9,25 @@ import {
   TelegramChatIdSchema,
   TelegramUserIdSchema,
 } from '@stendar/control/authority/messaging';
+import { setAgentCardApprovals } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  AUDIT_PERSISTENCE_DEFINITIONS,
+  appendAuditRecord,
+  makeAuditPersistence,
+} from '@stendar/control/audit/assembly';
 import {
   MESSAGING_PERSISTENCE_DEFINITIONS,
   claimMessagingStartCode,
   countOpenPairedPhones,
   createMessagingChannel,
 } from '@stendar/control/authority/messaging/assembly';
+import { proposerCredentialCurrent } from '@stendar/control/coordination/financial-support';
 import { humanId } from '@stendar/control/identity';
 import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
   commitEnrollmentHuman,
   createIdentityOwner,
   recoverAuthenticator,
-  type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
@@ -30,6 +36,7 @@ import {
   credentialId,
   decisionReference,
 } from '@stendar/control/identity/credentials/assembly';
+import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
 import {
   RECOVERY_CODE_PERSISTENCE_DEFINITIONS,
   canonicalRecoveryCode,
@@ -58,14 +65,24 @@ import {
   PASSPHRASE_SCRYPT_LEGACY_PROFILE_ID,
   PASSPHRASE_SCRYPT_PROFILE_ID,
   StoredRows,
+  attemptRead,
   monotonicEpoch,
   type StoredColumns,
   type TransactionContext,
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { ownerGrant, recordFixtureOwner } from './support/owner-decision.js';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
-import { columnsOf } from './support/stored-columns.js';
+import {
+  columnsAsked,
+  rowsDecoded,
+  watchedAccess,
+  withColumns,
+  type Answer,
+  type Answers,
+  type ReadStep,
+} from './support/watched-rows.js';
 
 const recordedAt = '2026-09-22T00:00:00.000Z';
 const wallClock = Date.parse(recordedAt);
@@ -74,45 +91,7 @@ const secret = 'abcdefghijklmno';
 const directories: string[] = [];
 const context = {} as TransactionContext;
 
-type Answer = (stored: readonly StoredColumns[]) => readonly StoredColumns[];
-type Answers = readonly (readonly [string, Answer])[];
-
-const watched = (
-  context: TransactionContext,
-  rows: readonly StoredColumns[],
-  decoded: (row: number) => void,
-): StoredRows =>
-  new StoredRows(
-    context,
-    rows.map(
-      (row, index) =>
-        new Proxy(row, {
-          get: (columns, column) => {
-            decoded(index);
-            return typeof column === 'string' ? columns[column] : undefined;
-          },
-        }),
-    ),
-  );
-
-const accessOf = (
-  resource: SqliteTestDatabase,
-  answers: Answers = [],
-  steps: string[] = [],
-): IdentityPersistenceAccess => ({
-  execute: (context, sql, parameters) => {
-    resource.writeTransaction(context).execute(sql, parameters);
-  },
-  queryRows: (context, sql, parameters) => {
-    const rows = columnsOf(resource.readTransaction(context).queryRows(sql, parameters));
-    const [name, answer] = answers.find(([start]) => sql.startsWith(start)) ?? ['other', undefined];
-    steps.push(`read ${name}`);
-    return watched(context, answer === undefined ? rows : answer(rows), (row) => {
-      const step = `decode ${name} ${String(row)}`;
-      if (steps.at(-1) !== step) steps.push(step);
-    });
-  },
-});
+const accessOf = watchedAccess;
 
 const clock: TrustedClockResource = {
   monotonicEpoch: () => Effect.succeed(monotonicEpoch('stored-row-reads')),
@@ -148,6 +127,7 @@ const withStorage = <A>(run: (resource: SqliteTestDatabase) => Promise<A>): Prom
               ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
               ...LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS,
               ...MESSAGING_PERSISTENCE_DEFINITIONS,
+              ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(createStatement);
             }
@@ -492,7 +472,7 @@ describe('the order in which stored rows are read', () => {
   const startCodeHash = 'a'.repeat(64);
 
   it('decodes a start code only after its channel is known to wait for one', async () => {
-    const steps: string[] = [];
+    const steps: ReadStep[] = [];
     const claimed = await withStorage((resource) =>
       write(resource, (context) => {
         createMessagingChannel(context, {
@@ -523,7 +503,7 @@ describe('the order in which stored rows are read', () => {
       }),
     );
     expect(claimed).toBe('claimed');
-    expect(steps.slice(0, 4)).toEqual([
+    expect(rowsDecoded(steps).slice(0, 4)).toEqual([
       `read ${startCode}`,
       'read other',
       'decode other 0',
@@ -532,7 +512,7 @@ describe('the order in which stored rows are read', () => {
   });
 
   it('decodes how many credentials a revocation touched only after reading the credential again', async () => {
-    const steps: string[] = [];
+    const steps: ReadStep[] = [];
     await withStorage(async (resource) => {
       const issued = await issuedCredential(resource);
       await write(resource, (context) =>
@@ -546,12 +526,16 @@ describe('the order in which stored rows are read', () => {
         }),
       );
     });
-    expect(steps.slice(-3)).toEqual(['read other', 'decode other 0', `decode ${changedRows} 0`]);
+    expect(rowsDecoded(steps).slice(-3)).toEqual([
+      'read other',
+      'decode other 0',
+      `decode ${changedRows} 0`,
+    ]);
   });
 
   it('decodes no recovery code after one that is out of its place', async () => {
     const codes = 'SELECT ordinal, salt';
-    const steps: string[] = [];
+    const steps: ReadStep[] = [];
     const { codes: shown, records } = generateRecoveryCodeMaterial();
     const compactCode = canonicalRecoveryCode(shown[0]);
     if (compactCode === undefined) throw new Error('the recovery code is not canonical');
@@ -577,10 +561,247 @@ describe('the order in which stored rows are read', () => {
         }),
       ),
     ).rejects.toThrow('invalid stored recovery code');
-    expect(steps.filter((step) => step.startsWith(`decode ${codes}`))).toEqual([
+    expect(rowsDecoded(steps).filter((step) => step.startsWith(`decode ${codes}`))).toEqual([
       `decode ${codes} 0`,
       `decode ${codes} 1`,
       `decode ${codes} 2`,
     ]);
+  });
+
+  it.each([
+    { broken: 'is unreadable', kind: 'modified-record', damage: { recorded_at: 7 } },
+    { broken: 'has another ordinal', kind: 'modified-record', damage: { ordinal: 9 } },
+    { broken: 'has other contents', kind: 'modified-record', damage: { scope: 'other' } },
+  ])('decodes no audit record after one that $broken', async ({ kind, damage }) => {
+    const records = 'SELECT rowid AS place, id, ordinal';
+    const steps: ReadStep[] = [];
+    const verified = await withStorage(async (resource) => {
+      const persistence = makeAuditPersistence({ resource, access: accessOf(resource) });
+      await write(resource, (context) => {
+        for (const id of ['audit-1', 'audit-2', 'audit-3', 'audit-4']) {
+          appendAuditRecord(context, {
+            persistence,
+            record: {
+              id,
+              recordedAt,
+              scope: 'workspace',
+              eventType: 'audit.observed',
+              evidence: { id },
+              actorId: null,
+            },
+          });
+        }
+      });
+      const damaged: Answer = (stored) =>
+        stored.map((row, index) => (index === 1 ? { ...row, ...damage } : row));
+      return Effect.runPromise(
+        makeAuditPersistence({
+          resource,
+          access: accessOf(resource, [[records, damaged]], steps),
+        }).verify(),
+      );
+    });
+    expect(verified).toMatchObject({
+      ok: false,
+      checkedRecords: 2,
+      firstBreak: { kind, expectedOrdinal: 2 },
+    });
+    expect(rowsDecoded(steps).filter((step) => step.startsWith(`decode ${records}`))).toEqual([
+      `decode ${records} 0`,
+      `decode ${records} 1`,
+    ]);
+  });
+});
+
+const identityOver = (resource: SqliteTestDatabase, answers: Answers, steps: ReadStep[]) =>
+  Effect.map(acquireAuthenticationAdmissionController(), (admission) =>
+    createIdentityOwner({
+      resource,
+      clock,
+      admission,
+      derivation,
+      access: accessOf(resource, answers, steps),
+    }),
+  );
+
+const cooldown = 'SELECT not_before_milliseconds, admission_version';
+const cardCredential = 'SELECT scopes_json, revoked_at, expires_at';
+const proposerCredential = 'SELECT id, revoked_at, revocation_version, expires_at';
+const memberAuthority = 'SELECT authority_state, authority_epoch';
+const firstWorkspace = 'SELECT id, state FROM stendar_identity_workspaces';
+const authenticator = 'SELECT a.credential_version, a.revocation_version, h.authority_state, h.';
+
+type Question = (
+  resource: SqliteTestDatabase,
+  answers: Answers,
+  steps: ReadStep[],
+) => Promise<unknown>;
+
+const admitGuess: Question = (resource, answers, steps) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const throttle = createAuthenticationThrottle({
+          resource,
+          access: accessOf(resource, answers, steps),
+          clock,
+          admission: yield* acquireAuthenticationAdmissionController(),
+          runtimeEpoch: 'epoch-1',
+        });
+        return (yield* throttle.admit(member)).kind;
+      }),
+    ),
+  );
+
+const setCardApprovals: Question = async (resource, answers, steps) => {
+  const issued = await issuedCredential(resource);
+  return write(resource, (context) =>
+    setAgentCardApprovals(context, {
+      access: accessOf(resource, answers, steps),
+      humanId: member,
+      credentialId: issued,
+      request: { kind: 'off' },
+      expectedVersion: 0,
+      clock: { kind: 'trusted', nowMilliseconds: wallClock },
+      recordedAt,
+      appendAudit: () => undefined,
+    }),
+  );
+};
+
+const askProposerCredential: Question = async (resource, answers, steps) => {
+  const issued = await issuedCredential(resource);
+  return write(resource, (context) =>
+    proposerCredentialCurrent(context, {
+      access: accessOf(resource, answers, steps),
+      credentialId: issued,
+      revocationVersion: 1,
+      nowMilliseconds: wallClock,
+    }),
+  );
+};
+
+const decideOwner: Question = (resource, answers, steps) =>
+  write(resource, (context) => {
+    recordFixtureOwner(context, { access: accessOf(resource), ownerId: member });
+    return decideAsOwner(context, {
+      access: accessOf(resource, answers, steps),
+      ...ownerGrant(member, 'fixture.grant'),
+    });
+  });
+
+const readFirstHuman: Question = (resource, answers, steps) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(identityOver(resource, answers, steps), (owner) => owner.readFirstHuman()),
+    ),
+  );
+
+const verifySecret: Question = async (resource, answers, steps) => {
+  await enrolledPassphrase(resource);
+  return Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(identityOver(resource, answers, steps), (owner) =>
+        owner.verifyPassphrase({ humanId: member, secret }),
+      ),
+    ),
+  );
+};
+
+const kindOf = (cause: unknown) =>
+  attemptRead(() => {
+    throw cause;
+  }).kind;
+
+const damagedBeside: readonly {
+  readonly question: string;
+  readonly ask: Question;
+  readonly read: string;
+  readonly settledBy: StoredColumns;
+  readonly damaged: string;
+}[] = [
+  {
+    question: 'a passphrase guess during the cooldown',
+    ask: admitGuess,
+    read: cooldown,
+    settledBy: { not_before_milliseconds: wallClock + 60_000 },
+    damaged: 'admission_version',
+  },
+  {
+    question: 'card approvals of a revoked credential',
+    ask: setCardApprovals,
+    read: cardCredential,
+    settledBy: { revoked_at: recordedAt },
+    damaged: 'expires_at',
+  },
+  {
+    question: 'a proposal by a revoked credential',
+    ask: askProposerCredential,
+    read: proposerCredential,
+    settledBy: { revoked_at: recordedAt },
+    damaged: 'revocation_version',
+  },
+  {
+    question: 'a proposal by a credential of another version',
+    ask: askProposerCredential,
+    read: proposerCredential,
+    settledBy: { revocation_version: 2 },
+    damaged: 'expires_at',
+  },
+  {
+    question: 'an owner decision by an inactive user',
+    ask: decideOwner,
+    read: memberAuthority,
+    settledBy: { authority_state: 'inactive' },
+    damaged: 'authority_epoch',
+  },
+  {
+    question: 'the first user of a closed workspace',
+    ask: readFirstHuman,
+    read: firstWorkspace,
+    settledBy: { state: 'closed' },
+    damaged: 'id',
+  },
+  {
+    question: 'a passphrase that was replaced while it was checked',
+    ask: verifySecret,
+    read: authenticator,
+    settledBy: { credential_version: 9 },
+    damaged: 'revocation_version',
+  },
+  {
+    question: 'a passphrase that was revoked while it was checked',
+    ask: verifySecret,
+    read: authenticator,
+    settledBy: { revocation_version: 9 },
+    damaged: 'authority_state',
+  },
+];
+
+describe('a stored row with one damaged column', () => {
+  it.each(damagedBeside)(
+    'is damaged as a whole for $question, although another column would settle it',
+    async ({ ask, read, settledBy, damaged }) => {
+      const steps: ReadStep[] = [];
+      const answer = withColumns({ ...settledBy, [damaged]: Buffer.from([0x80]) });
+      const asked = await withStorage((resource) =>
+        ask(resource, [[read, answer]], steps).then(
+          (settled) => ({ settled }),
+          (cause: unknown) => kindOf(cause),
+        ),
+      );
+      expect(asked).toBe('unreadable');
+      expect(columnsAsked(steps, read)).toContain(damaged);
+    },
+  );
+
+  it('refuses card approvals of an expired credential without reading its scopes', async () => {
+    const steps: ReadStep[] = [];
+    const answer = withColumns({ expires_at: recordedAt, scopes_json: Buffer.from([0x80]) });
+    expect(
+      await withStorage((resource) =>
+        setCardApprovals(resource, [[cardCredential, answer]], steps),
+      ),
+    ).toEqual({ kind: 'unknown_credential' });
   });
 });

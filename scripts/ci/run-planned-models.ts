@@ -1,11 +1,32 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
-import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
-import { decodeModelRegistry, MODELS } from '../../formal/drift.ts';
-import { reviewGit, reviewGitText } from './review-git.ts';
+import { declarationsOf } from '../../formal/declarations.ts';
+import {
+  decodeModelRegistry,
+  replayConfiguration,
+  touchedModels,
+  type ModelRegistration,
+} from '../../formal/drift.ts';
+import { javaEnvironment } from '../../formal/environment.ts';
+import { readSetting } from '../../formal/settings.ts';
+import { cachedJar } from '../../formal/tools.ts';
+import {
+  coverageOf,
+  requireDeclaredNames,
+  requireKeptSetting,
+  requireProtectedModels,
+} from './protected-models.ts';
+import { mergedTree, reviewGit, reviewGitText } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -19,60 +40,89 @@ const plan = Schema.decodeUnknownSync(
 
 const registryPath = 'formal/models.json';
 
-function readBlob(commit: string, path: string) {
-  const entry = reviewGitText(process.cwd(), 'ls-tree', commit, '--', path);
+function readBlob(tree: string, path: string) {
+  const entry = reviewGitText(process.cwd(), 'ls-tree', tree, '--', path);
   if (!entry) return undefined;
   if (!/^100(?:644|755) blob /.test(entry))
     throw new Error('Expected a regular model input: ' + path);
-  return reviewGit(process.cwd(), 'show', commit + ':' + path);
+  return reviewGit(process.cwd(), 'show', tree + ':' + path);
 }
 
-function registryFor(head: string) {
-  const proposedBlob = readBlob(head, registryPath);
-  const proposed = proposedBlob ? decodeModelRegistry(proposedBlob.toString('utf8')) : [];
-  const registry = new Map(MODELS.map((entry) => [entry.model, entry]));
-  const owners = new Map(
-    MODELS.flatMap(({ model, configurations }) =>
-      configurations.map((name) => [name, model] as const),
-    ),
+function requireBlob(tree: string, path: string) {
+  const blob = readBlob(tree, path);
+  if (blob === undefined) throw new Error('Missing regular model input: ' + path);
+  return blob;
+}
+
+const registryOf = (tree: string) =>
+  decodeModelRegistry(requireBlob(tree, registryPath).toString('utf8'));
+
+const configPath = (name: string) => `formal/configs/${name}.cfg`;
+
+const settingFiles = ({ configurations, replays }: ModelRegistration) =>
+  new Map([
+    ...configurations.map((name) => [name, configPath(name)] as const),
+    ...replays.map((replay) => [replay.configuration, replayConfiguration(replay)] as const),
+  ]);
+
+const settingPaths = (registration: ModelRegistration) => [...settingFiles(registration).values()];
+
+const filesUnder = (tree: string, path: string): readonly string[] =>
+  reviewGitText(process.cwd(), 'ls-tree', '-rz', '--name-only', tree, '--', path)
+    .split('\0')
+    .filter(Boolean);
+
+function requireRegisteredFiles(tree: string, registry: readonly ModelRegistration[]) {
+  const registered = new Set(
+    registry.flatMap(({ configurations }) => configurations.map(configPath)),
   );
-  const extended = new Set<string>();
-  for (const entry of proposed) {
-    const existing = registry.get(entry.model);
-    for (const name of entry.configurations) {
-      const owner = owners.get(name);
-      if (owner !== undefined && owner !== entry.model)
-        throw new Error(`Conflicting specification for model configuration ${name}`);
-      if (
-        owner !== undefined &&
-        Object.hasOwn(entry.violations, name) &&
-        existing?.violations[name] !== entry.violations[name]
-      )
-        throw new Error('Changed protected expectation for ' + name);
-      if (owner === undefined) extended.add(entry.model);
-      owners.set(name, entry.model);
-    }
-    registry.set(entry.model, {
-      model: entry.model,
-      violations: { ...entry.violations, ...existing?.violations },
-      paths: [...new Set([...(existing?.paths ?? []), ...entry.paths])],
-      configurations: [...new Set([...(existing?.configurations ?? []), ...entry.configurations])],
-    });
-  }
-  const tracked = reviewGitText(
-    process.cwd(),
-    'ls-tree',
-    '-rz',
-    '--name-only',
-    head,
-    '--',
-    'formal/configs',
-  );
-  const configs = new Set([...owners.keys()].map((name) => `formal/configs/${name}.cfg`));
-  for (const path of tracked.split('\0'))
-    if (path.endsWith('.cfg') && !configs.has(path))
+  for (const path of filesUnder(tree, 'formal/configs'))
+    if (path.endsWith('.cfg') && !registered.has(path))
       throw new Error(`Unregistered model configuration: ${JSON.stringify(path)}`);
-  return { registry: [...registry.values()], extended };
+}
+
+let located: Promise<string> | undefined;
+const toolJar = () => (located ??= cachedJar());
+
+const textIn = (tree: string, path: string) => requireBlob(tree, path).toString('utf8');
+
+const declaredIn = async (jar: string, tree: string, { model }: ModelRegistration) => {
+  const module = basename(model, '.tla');
+  try {
+    return await declarationsOf(jar, module, { [module]: textIn(tree, model) });
+  } catch (error) {
+    throw new Error(`Cannot read what ${model} declares`, { cause: error });
+  }
+};
+
+async function requireSoundSettings(
+  trees: { readonly base: string; readonly landing: string },
+  before: ModelRegistration | undefined,
+  after: ModelRegistration,
+) {
+  for (const { test } of after.replays) requireBlob(trees.landing, test);
+  const paths = settingPaths(after);
+  for (const path of paths) readSetting(path, textIn(trees.landing, path));
+  const protectedPaths = before === undefined ? [] : settingPaths(before);
+  const same = (path: string) => textIn(trees.base, path) === textIn(trees.landing, path);
+  if (
+    paths.length === 0 ||
+    (before !== undefined &&
+      same(after.model) &&
+      paths.every((path) => protectedPaths.includes(path) && same(path)))
+  )
+    return;
+  const jar = await toolJar();
+  const [model, modelBefore] = await Promise.all([
+    declaredIn(jar, trees.landing, after),
+    before === undefined ? undefined : declaredIn(jar, trees.base, before),
+  ]);
+  for (const path of paths) {
+    const setting = { path, source: textIn(trees.landing, path), model };
+    if (modelBefore !== undefined && protectedPaths.includes(path))
+      requireKeptSetting({ path, source: textIn(trees.base, path), model: modelBefore }, setting);
+    requireDeclaredNames(setting);
+  }
 }
 
 const [base, head, file] = process.argv.slice(2);
@@ -80,7 +130,8 @@ if (!base || !head || !file || ![base, head].every((sha) => /^[a-f0-9]{40}$/.tes
   throw new Error('Expected the protected base, proposed head and plan file');
 }
 const selected = plan(JSON.parse(readFileSync(file, 'utf8')));
-const planned = MODELS.filter(({ model }) => selected.models.includes(basename(model)));
+const protectedModels = registryOf(base);
+const planned = protectedModels.filter(({ model }) => selected.models.includes(basename(model)));
 const checks = selected.checks.filter((check) => check.startsWith('model:'));
 if (
   selected.base !== base ||
@@ -88,7 +139,8 @@ if (
   planned.length !== selected.models.length ||
   checks.length !== planned.length ||
   !planned.every(({ model }) => checks.includes('model:' + basename(model))) ||
-  selected.checks.includes('model-conformance') !== selected.models.includes(MONEY_SPECIFICATION)
+  selected.checks.includes('model-conformance') !==
+    planned.some(({ replays }) => replays.length > 0)
 ) {
   throw new Error('The protected plan and model obligations disagree');
 }
@@ -101,47 +153,93 @@ const changed = reviewGitText(
   base + '...' + head,
   '--',
 ).split('\0');
-for (const model of relevantSpecifications(changed)) {
-  if (!selected.models.includes(model)) throw new Error('Missing required model: ' + model);
-}
-const { registry, extended } = registryFor(head);
+for (const { model } of touchedModels(changed, protectedModels))
+  if (!planned.some((entry) => entry.model === model))
+    throw new Error('Missing required model: ' + basename(model));
+const landing = mergedTree(process.cwd(), base, head);
+if (landing === undefined) throw new Error('The proposed head conflicts with the protected base');
+const registry = registryOf(landing);
+const retirements = requireProtectedModels(protectedModels, registry);
+requireRegisteredFiles(landing, registry);
+for (const after of registry)
+  await requireSoundSettings(
+    { base, landing },
+    protectedModels.find(({ model }) => model === after.model),
+    after,
+  );
 const models = registry.filter(
-  ({ model }) => selected.models.includes(basename(model)) || extended.has(model),
+  ({ model, configurations, replays }) =>
+    configurations.length + replays.length > 0 &&
+    (planned.some((entry) => entry.model === model) ||
+      !protectedModels.some((entry) => entry.model === model)),
 );
+const coveredBy = (tree: string, models: readonly ModelRegistration[], name: string) => {
+  for (const model of models) {
+    const path = settingFiles(model).get(name);
+    if (path !== undefined) return coverageOf(name, readSetting(path, textIn(tree, path)), model);
+  }
+  throw new Error(`Expected the model configuration ${name}`);
+};
+const quoted = (text: string) =>
+  JSON.stringify(text).replace(
+    /#|[^ -~]/gu,
+    (character) => `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`,
+  );
+const retired = retirements.flatMap(({ model, configuration, replacedBy, reason }) => {
+  const before = coveredBy(base, protectedModels, configuration);
+  const after = replacedBy === undefined ? [] : coveredBy(landing, registry, replacedBy);
+  return [
+    `Retires ${configuration} of ${basename(model)}, ${
+      replacedBy === undefined ? 'without a replacement' : `replaced by ${replacedBy}`
+    }: ${quoted(reason)}`,
+    ...before.filter((line) => !after.includes(line)).map((line) => `  loses ${line}`),
+    ...after.filter((line) => !before.includes(line)).map((line) => `  gains ${line}`),
+  ];
+});
+for (const line of retired) console.log(line);
+const summary = process.env.GITHUB_STEP_SUMMARY;
+if (summary && retired.length > 0)
+  appendFileSync(
+    summary,
+    `### Retired model settings\n\n${retired.map((line) => `    ${line}\n`).join('')}\n`,
+  );
 if (models.length === 0) {
   console.log('No formal models selected for these commits');
 } else {
   const scratch = mkdtempSync(join(tmpdir(), 'stendar-reviewed-models-'));
   try {
-    const copyBlob = (sha: string, path: string) => {
-      const blob = readBlob(sha, path);
-      if (blob === undefined) throw new Error('Missing regular model input: ' + path);
+    const copyBlob = (tree: string, path: string) => {
       const target = join(scratch, path);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, blob);
+      writeFileSync(target, requireBlob(tree, path));
     };
-    for (const driver of ['formal/check.ts', 'formal/drift.ts']) copyBlob(base, driver);
+    for (const path of filesUnder(base, 'formal')) if (path.endsWith('.ts')) copyBlob(base, path);
     writeFileSync(join(scratch, registryPath), JSON.stringify(registry));
     const configs = models.flatMap(({ configurations }) => configurations);
-    for (const { model } of models) copyBlob(head, model);
-    for (const config of configs) copyBlob(head, 'formal/configs/' + config + '.cfg');
+    for (const { model } of models) copyBlob(landing, model);
+    for (const config of configs) copyBlob(landing, configPath(config));
+    const jar = await toolJar();
     const runDriver = (file: string, ...args: string[]) =>
       execFileSync(process.execPath, [join(scratch, file), ...args], {
         env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
+          ...javaEnvironment(),
           TMPDIR: tmpdir(),
-          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
-          STENDAR_TLA2TOOLS_JAR: process.env.STENDAR_TLA2TOOLS_JAR,
+          STENDAR_TLA2TOOLS_JAR: jar,
         },
         stdio: 'inherit',
       });
-    runDriver('formal/check.ts', ...configs);
-    if (models.some(({ model }) => basename(model) === MONEY_SPECIFICATION)) {
-      copyBlob(base, 'formal/conformance/generate.ts');
-      for (const name of ['replay.cfg', 'traces.json', 'interrupted.cfg', 'interrupted.json'])
-        copyBlob(head, 'formal/conformance/' + name);
-      runDriver('formal/conformance/generate.ts', '--check');
+    if (configs.length > 0) runDriver('formal/check.ts', ...configs);
+    const replayed = models.filter(({ replays }) => replays.length > 0);
+    if (replayed.length > 0) {
+      for (const replay of replayed.flatMap(({ replays }) => replays)) {
+        copyBlob(landing, replay.cases);
+        copyBlob(landing, replayConfiguration(replay));
+      }
+      runDriver(
+        'formal/conformance/generate.ts',
+        '--check',
+        ...replayed.map(({ model }) => basename(model)),
+      );
     }
     console.log(
       'Passed protected model checks for ' + models.map(({ model }) => basename(model)).join(', '),

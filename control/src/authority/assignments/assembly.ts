@@ -1,10 +1,6 @@
 import { RefusedValueError } from '../../contracts/index.js';
 import { humanId, type HumanId } from '../../identity/index.js';
-import {
-  type StoredRow,
-  type StoredColumns,
-  type TransactionContext,
-} from '../../resources/index.js';
+import type { StoredRow, StoredColumns, TransactionContext } from '../../resources/index.js';
 import type { AuthorityPersistenceAccess } from '../assembly.js';
 import type { RouteFallback } from '../index.js';
 import { CONTROL_CHANGE_V2_TABLES } from '../control-changes/tables.js';

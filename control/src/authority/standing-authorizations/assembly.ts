@@ -12,11 +12,11 @@ import {
 import type { VerifiedPrincipalContext } from '../../contracts/domain-envelopes.js';
 import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js';
 import type { HumanId } from '../../identity/index.js';
-import {
-  type StoredRow,
-  type StoredColumns,
-  type StoredRows,
-  type TransactionContext,
+import type {
+  StoredRow,
+  StoredColumns,
+  StoredRows,
+  TransactionContext,
 } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';

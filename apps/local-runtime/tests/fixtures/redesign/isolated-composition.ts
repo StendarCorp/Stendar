@@ -172,6 +172,8 @@ const makeLifecyclePersistenceFor = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({
     read: resource.read,
     access: {
+      queryValue: (context, sql, parameters) =>
+        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) =>

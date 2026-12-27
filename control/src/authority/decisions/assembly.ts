@@ -27,10 +27,10 @@ import {
   type SessionRejection,
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
-import {
-  type StoredRow,
-  type ProductDatabaseResource,
-  type TransactionContext,
+import type {
+  StoredRow,
+  ProductDatabaseResource,
+  TransactionContext,
 } from '../../resources/index.js';
 import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
