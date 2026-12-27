@@ -155,6 +155,7 @@ export function currentDelivery(
   };
   const history = 'Delivery checks';
   let prequeue: DeliveryEvidence | undefined;
+  let earliest: DeliveryEvidence | undefined;
   for (const page of runPages(githubPages(path), history, pullRequest, openedAt)) {
     const matching = page.filter(({ title }) => title === handoffTitle || title === prequeueTitle);
     for (const { id, row } of matching) knownConclusion(row, history, id);
@@ -162,12 +163,13 @@ export function currentDelivery(
       if (run.title === prequeueTitle) {
         const attempt = check(run, 'prequeue');
         prequeue ??= attempt;
+        if (!earliest || attempt.at < earliest.at) earliest = attempt;
         continue;
       }
       const handoff = check(run, 'handoff');
-      if (prequeue && handoff.at >= prequeue.at)
+      if (earliest && handoff.at >= earliest.at)
         throw new Error(
-          `Prequeue check ${prequeue.id} must follow successful handoff ${handoff.id}`,
+          `Prequeue check ${earliest.id} must follow successful handoff ${handoff.id}`,
         );
       return { handoff, prequeue };
     }
