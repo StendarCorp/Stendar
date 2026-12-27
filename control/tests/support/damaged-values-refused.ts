@@ -35,7 +35,7 @@ const usedAndHeld: readonly Reason[] = [
 ];
 const lifted: readonly Reason[] = ['a lifted stop reads as if it came before the action'];
 
-export const REFUSED: readonly {
+const STEPS_REFUSED: readonly {
   readonly step: StepName;
   readonly refusals: readonly Refusal[];
   readonly except: readonly Reason[];
@@ -81,14 +81,52 @@ export const REFUSED: readonly {
   { step: 'start scheduled work', refusals: ['held by a lifted stop'], except: lifted },
 ];
 
-type RefusedStep = (typeof REFUSED)[number];
+const TABLES_IN_PARTS = [
+  'stendar_actions_',
+  'stendar_authority_emergency_',
+  'stendar_authority_',
+  'stendar_',
+] as const;
 
-export const tryWhatIsRefused = async ({ step, refusals, except }: RefusedStep) => {
-  const trials = await tryEveryDamage(step, { refusals, comparesContents: false });
+type Tables = (typeof TABLES_IN_PARTS)[number];
+
+const partOf = (table: string): Tables => {
+  const part = TABLES_IN_PARTS.find((prefix) => table.startsWith(prefix));
+  if (part === undefined) throw new Error(`no part tries the table ${table}`);
+  return part;
+};
+
+type RefusedStep = (typeof STEPS_REFUSED)[number] & { readonly tables: Tables | 'every table' };
+
+const inParts = (refused: (typeof STEPS_REFUSED)[number]): readonly RefusedStep[] =>
+  refused.refusals.includes('over the limits')
+    ? TABLES_IN_PARTS.map((tables) => ({ ...refused, tables }))
+    : [{ ...refused, tables: 'every table' }];
+
+type Place = 'the start' | 'Telegram' | 'the terminal, then the start' | 'elsewhere';
+
+const placeOf = (step: StepName): Place => {
+  if (step === 'start scheduled work') return 'the start';
+  if (step.startsWith('approve two in Telegram')) return 'Telegram';
+  if (step === 'approve at the terminal, then start') return 'the terminal, then the start';
+  return 'elsewhere';
+};
+
+export const refusedAt = (place: Place): readonly RefusedStep[] =>
+  STEPS_REFUSED.filter(({ step }) => placeOf(step) === place).flatMap((refused) =>
+    inParts(refused),
+  );
+
+export const tryWhatIsRefused = async ({ step, refusals, except, tables }: RefusedStep) => {
+  const isTried = (table: string) => tables === 'every table' || partOf(table) === tables;
+  const trials = await tryEveryDamage(step, { refusals, comparesContents: false, isTried });
   return {
     undamaged: trials.undamaged.allowed,
     tried: trials.damaged.length,
     permitted: permittedByDamage(trials),
-    named: except.flatMap((reason) => A_VALID_VALUE_THAT_IS_WRONG[reason]).toSorted(),
+    named: except
+      .flatMap((reason) => A_VALID_VALUE_THAT_IS_WRONG[reason])
+      .filter((place) => isTried(place.slice(0, place.indexOf('.'))))
+      .toSorted(),
   };
 };

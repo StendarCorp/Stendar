@@ -641,9 +641,11 @@ export const tryEveryDamage = async (
   {
     refusals = [],
     comparesContents = true,
+    isTried = () => true,
   }: {
     readonly refusals?: readonly Refusal[];
     readonly comparesContents?: boolean;
+    readonly isTried?: (table: string) => boolean;
   } = {},
 ): Promise<Trials> => {
   const step: Step = STEPS[name];
@@ -663,6 +665,7 @@ export const tryEveryDamage = async (
   const damages = all.filter(
     ({ table, item, value, keepsTheTableRules }) =>
       read.has(table) &&
+      isTried(table) &&
       isAbout(step, all, { table, item }) &&
       (keepsTheTableRules || ONE_OF_EACH_KIND.has(value)),
   );
