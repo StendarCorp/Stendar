@@ -3,7 +3,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { githubJson, githubPages, githubReadTimeoutMs } from './review-artifacts.ts';
 import { positiveId } from './review-decision.ts';
-import { completeRows, newestRunSinceOpened, requireRun, runIdentity } from './review-run.ts';
+import {
+  completeRows,
+  newestRunSinceOpened,
+  requireRun,
+  runIdentity,
+  timeOf,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export const repository = 'StendarCorp/Stendar';
@@ -79,12 +85,14 @@ function successful(value: unknown) {
 function requireHandoffJob(path: string, id: number) {
   const listing = githubJson(path + '/attempts/1/jobs?per_page=100');
   const jobs = completeRows(listing, 'jobs', `The job list of run ${id}`);
-  const job = jobs.length === 1 ? jobs[0]?.row : undefined;
+  const observer = jobs.length === 1 ? jobs[0] : undefined;
+  const job = observer?.row;
   const steps = fieldOf(job, 'steps');
   const checks = Array.isArray(steps)
     ? steps.filter((step: unknown) => fieldOf(step, 'name') === 'Observe the review decision')
     : [];
   if (
+    !observer ||
     fieldOf(job, 'run_id') !== id ||
     fieldOf(job, 'name') !== 'check / observe' ||
     !successful(job) ||
@@ -92,6 +100,7 @@ function requireHandoffJob(path: string, id: number) {
     !successful(checks[0])
   )
     throw new Error(`Run ${id} lacks a successful observer job and step on attempt 1`);
+  return observer.id;
 }
 
 export type CheckPurpose = 'handoff' | 'prequeue';
@@ -133,28 +142,27 @@ export function requireDeliveryChecks(
         `Missing ${purpose} check for PR ${pullRequest} at ${head} on decision ${decision}`,
       );
     const { id, row } = run;
-    requireRun(row, repo, 'workflow_dispatch', 'review-handoff.yml');
+    const identity = requireRun(row, repo, 'workflow_dispatch', 'review-handoff.yml');
     if (
       id === decision ||
       fieldOf(row, 'head_branch') !== 'main' ||
       fieldOf(row, 'head_sha') !== base
     )
       throw new Error(`Run ${id} does not confirm ${purpose} on main at ${base}`);
-    requireHandoffJob(`repos/${repo}/actions/runs/${id}`, id);
-    return run;
+    const job = requireHandoffJob(`repos/${repo}/actions/runs/${id}`, id);
+    const at = timeOf(fieldOf(row, purpose === 'handoff' ? 'updated_at' : 'created_at'));
+    if (at === undefined) throw new Error(`Invalid ${purpose} timestamp for run ${id}`);
+    return { ...identity, sequence: run.sequence, job, at };
   };
   const handoff = check('handoff');
   const prequeue = check('prequeue');
-  const finished = fieldOf(handoff.row, 'updated_at');
-  const started = fieldOf(prequeue.row, 'created_at');
   if (
     handoff.sequence >= prequeue.sequence ||
     handoff.id === prequeue.id ||
-    typeof finished !== 'string' ||
-    typeof started !== 'string' ||
-    !(Date.parse(finished) <= Date.parse(started))
+    handoff.at >= prequeue.at
   )
     throw new Error(`Prequeue check ${prequeue.id} must follow successful handoff ${handoff.id}`);
+  return { handoff, prequeue };
 }
 
 const pending = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);

@@ -165,6 +165,7 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
 type Evaluation = {
   readonly record: ReviewRecord | undefined;
   readonly decision: ReviewDecision;
+  readonly delivery?: ReturnType<typeof requireDeliveryChecks>;
   readonly actor: string;
   readonly coverage: string;
   readonly authorization: EmergencyAuthorization | undefined;
@@ -178,14 +179,14 @@ function evaluate(
   observe: () => EmergencyObservation,
 ): Evaluation {
   const evidence = resolveReview(context, live, seen, observe);
-  if (context.phase !== 'handoff')
-    requireDeliveryChecks(
-      context.repo,
-      evidence.decision,
-      evidence.authorization?.run ?? evidence.record?.id,
-      live.openedAt ?? '',
-    );
-  return evidence;
+  if (context.phase === 'handoff') return evidence;
+  const delivery = requireDeliveryChecks(
+    context.repo,
+    evidence.decision,
+    evidence.authorization?.run ?? evidence.record?.id,
+    live.openedAt ?? '',
+  );
+  return { ...evidence, delivery };
 }
 
 function resolveReview(

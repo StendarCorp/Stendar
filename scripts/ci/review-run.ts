@@ -142,7 +142,7 @@ export function knownConclusion(row: unknown, history: string, id: number) {
 
 const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
-function timeOf(value: unknown) {
+export function timeOf(value: unknown) {
   if (typeof value !== 'string' || !isoTime.test(value)) return undefined;
   const time = Date.parse(value);
   if (!Number.isFinite(time)) return undefined;
