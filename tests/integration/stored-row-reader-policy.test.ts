@@ -128,6 +128,11 @@ describe('integration: a reader of a stored row hides no refusal from the settle
       `rows.only.decode('record', ({ id }) => ${refusing});
   const settled = sessions.spendDecisionChallenge(challengeId);`,
     ],
+    [
+      'the settle by the reader of each row of a loop',
+      `for (const row of [rows.only]) row.decode('record', ({ id }) => ${refusing});
+  const settled = sessions.spendDecisionChallenge(challengeId);`,
+    ],
   ])('rejects a refusal before %s', (_name, body) => {
     const result = lintModule(settling, decidePath(body));
 
