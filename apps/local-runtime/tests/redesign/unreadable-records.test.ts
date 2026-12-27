@@ -9,8 +9,7 @@ import {
   damaged,
   makeUnreadableLog,
   StorageTransactionError,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   StoredRows,
   type StoredRecordKind,
   type TransactionContext,
@@ -51,7 +50,7 @@ const recordedLog = () => {
   const transaction = (rows: readonly Row[]): Promise<void> =>
     during((context) => {
       for (const [record, columns] of rows) {
-        new StoredRows(context, [columns]).each(storedColumn(record, 'value', z.string()));
+        new StoredRows(context, [columns]).each((row) => row.column(record, 'value', z.string()));
       }
     });
   return { during, transaction, clock, entries: logs.entries };
@@ -94,7 +93,7 @@ describe('the log of stored records that cannot be read', () => {
     for (let turn = 0; turn < 3; turn += 1) {
       const context = newContext();
       for (const [record, columns] of rows) {
-        new StoredRows(context, [columns]).each(storedColumn(record, 'value', z.string()));
+        new StoredRows(context, [columns]).each((row) => row.column(record, 'value', z.string()));
       }
       await Effect.runPromiseExit(Effect.provide(log(context), breaking));
     }
@@ -256,11 +255,11 @@ describe('the log of stored records that cannot be read', () => {
 
   it('names what the reader knows about a damaged record whose own row does not say it', async () => {
     const { during, entries } = recordedLog();
-    const planOf = storedColumn('plan', 'value', z.string());
+    const planOf = (row: StoredRow) => row.column('plan', 'value', z.string());
 
     await during((context) => {
       attemptRead(
-        () => new StoredRows(context, [{ channel_id: channelId, value: damage }]).only(planOf),
+        () => planOf(new StoredRows(context, [{ channel_id: channelId, value: damage }]).only),
         { actionId: actionId(1), channelId: `mch_${'c'.repeat(32)}` },
       );
     });
@@ -283,8 +282,8 @@ describe('what counts as a stored record that cannot be read', () => {
     const { during, entries } = recordedLog();
 
     await during((context) => {
-      const [read] = new StoredRows(context, [{ action_id: actionId(1) }]).each(
-        storedRecord('plan', failWith(cause)),
+      const [read] = new StoredRows(context, [{ action_id: actionId(1) }]).each((row) =>
+        row.decode('plan', failWith(cause)),
       );
       expect(read).toMatchObject({ kind: 'unreadable', subject: { actionId: actionId(1) } });
     });

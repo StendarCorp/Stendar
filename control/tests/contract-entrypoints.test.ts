@@ -177,9 +177,7 @@ const storedRowExports = [
   'logOfThisFiber',
   'makeUnreadableLog',
   'readableAmong',
-  'storedColumn',
   'StoredFactError',
-  'storedRecord',
   'StoredRow',
   'StoredRows',
 ];

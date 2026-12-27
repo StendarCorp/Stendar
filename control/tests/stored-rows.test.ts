@@ -11,7 +11,6 @@ import {
   countIs,
   readableAmong,
   StorageTransactionError,
-  storedRecord,
   type StoredRow,
   StoredRows,
   type TransactionContext,
@@ -52,10 +51,11 @@ const withItems = async <A>(use: (items: Items) => A): Promise<A> => {
   );
 };
 
-const itemFromRow = storedRecord('count', ({ name, size }) => {
-  if (typeof size !== 'number') throw new RefusedValueError('invalid size');
-  return { name: String(name), size };
-});
+const itemFromRow = (row: StoredRow) =>
+  row.decode('count', ({ name, size }) => {
+    if (typeof size !== 'number') throw new RefusedValueError('invalid size');
+    return { name: String(name), size };
+  });
 
 const storageFailure = (cause: unknown) =>
   new StorageTransactionError({ kind: 'operation-failed', cause });
@@ -79,9 +79,9 @@ describe('stored rows', () => {
   });
 
   it('refuses a decoder that hands the columns back as they are stored', async () => {
-    const asStored = storedRecord('count', (columns) => columns);
+    const asStored = (row: StoredRow) => row.decode('count', (columns) => columns);
     await withItems(({ rows }) => {
-      expect(() => rows('SELECT name, size FROM items').allOrNone(asStored)).toThrow(
+      expect(() => rows('SELECT name, size FROM items').map((row) => asStored(row))).toThrow(
         new TypeError('undecoded count'),
       );
     });
@@ -90,8 +90,12 @@ describe('stored rows', () => {
   it('gives every row or the error of the first row that cannot be read', async () => {
     const ordered = 'SELECT name, size FROM items ORDER BY rowid';
     await withItems(({ rows }) => {
-      expect(rows(ordered).upTo(1).allOrNone(itemFromRow)).toEqual([{ name: 'first', size: 1 }]);
-      expect(() => rows(ordered).allOrNone(itemFromRow)).toThrow(
+      expect(
+        rows(ordered)
+          .upTo(1)
+          .map((row) => itemFromRow(row)),
+      ).toEqual([{ name: 'first', size: 1 }]);
+      expect(() => rows(ordered).map((row) => itemFromRow(row))).toThrow(
         new RefusedValueError('invalid size'),
       );
     });
@@ -100,10 +104,13 @@ describe('stored rows', () => {
   it('matches a count only by the number that storage reports', async () => {
     await withItems(({ context }) => {
       const matches = (...counts: readonly unknown[]): boolean =>
-        new StoredRows(
-          context,
-          counts.map((count) => ({ count })),
-        ).only(countIs(1));
+        countIs(
+          new StoredRows(
+            context,
+            counts.map((count) => ({ count })),
+          ).only,
+          1,
+        );
       expect(matches(1)).toBe(true);
       expect([matches(0), matches('1'), matches(1n), matches(true), matches(null)]).not.toContain(
         true,
@@ -131,7 +138,7 @@ describe('stored rows', () => {
 
   it('reads the records beside a damaged one', async () => {
     const read = await withItems(({ rows }) =>
-      rows('SELECT name, size FROM items ORDER BY rowid').each(itemFromRow),
+      rows('SELECT name, size FROM items ORDER BY rowid').each((row) => itemFromRow(row)),
     );
 
     expect(read.map(({ kind }) => kind)).toEqual(['read', 'unreadable', 'read']);
@@ -143,12 +150,15 @@ describe('stored rows', () => {
 
   it('fails as a whole, and calls no record damaged, when the storage fails inside a decoder', async () => {
     const failure = storageFailure(new Error('disk I/O error'));
-    const decodeWithFailingStorage = storedRecord('count', () => {
-      throw failure;
-    });
+    const decodeWithFailingStorage = (row: StoredRow) =>
+      row.decode('count', () => {
+        throw failure;
+      });
 
     const thrown = await withItems(({ rows }) =>
-      thrownBy(() => rows('SELECT name, size FROM items').each(decodeWithFailingStorage)),
+      thrownBy(() =>
+        rows('SELECT name, size FROM items').each((row) => decodeWithFailingStorage(row)),
+      ),
     );
 
     expect(thrown).toBe(failure);
@@ -160,12 +170,13 @@ describe('stored rows', () => {
   ])(
     'fails as a whole, and calls no record damaged, on %s inside a decoder',
     async (_name, defect) => {
-      const decodeWithDefect = storedRecord('count', () => {
-        throw defect;
-      });
+      const decodeWithDefect = (row: StoredRow) =>
+        row.decode('count', () => {
+          throw defect;
+        });
 
       const thrown = await withItems(({ rows }) =>
-        thrownBy(() => rows('SELECT name, size FROM items').each(decodeWithDefect)),
+        thrownBy(() => rows('SELECT name, size FROM items').each((row) => decodeWithDefect(row))),
       );
 
       expect(thrown).toBe(defect);
@@ -176,7 +187,7 @@ describe('stored rows', () => {
     const read = await withItems(({ rows }) =>
       attemptRead(() => {
         try {
-          return rows("SELECT name, size FROM items WHERE name = 'damaged'").only(itemFromRow);
+          return itemFromRow(rows("SELECT name, size FROM items WHERE name = 'damaged'").only);
         } catch (cause) {
           throw storageFailure(cause);
         }
@@ -230,7 +241,7 @@ describe('stored rows', () => {
     { found: 'one row', where: "name = 'last'", kind: 'read' },
   ])('is $kind when storage holds $found of a record that exists once', async ({ where, kind }) => {
     const read = await withItems(({ rows }) =>
-      attemptRead(() => rows(`SELECT name, size FROM items WHERE ${where}`).only(itemFromRow)),
+      attemptRead(() => itemFromRow(rows(`SELECT name, size FROM items WHERE ${where}`).only)),
     );
 
     expect(read.kind).toBe(kind);
