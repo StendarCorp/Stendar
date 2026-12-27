@@ -66,7 +66,7 @@ export function parseJudgment(text: string | undefined): Judgment {
   return judgment as Judgment;
 }
 
-function gate() {
+async function gate() {
   if (readEnforcement(process.cwd()) === 'advisory')
     return 'Review enforcement is advisory, so queue entry does not wait for a passing judgment';
   if (required('GITHUB_REF') !== 'refs/heads/main')
@@ -83,7 +83,7 @@ function gate() {
     throw new Error(
       `The review judgment covers ${judgment.base}..${judgment.head}, not the requested ${base}..${head}`,
     );
-  confirmAdmission(
+  await confirmAdmission(
     {
       cwd: process.cwd(),
       repo: required('GITHUB_REPOSITORY'),
@@ -94,6 +94,7 @@ function gate() {
       candidate: undefined,
     },
     judgment.evidence,
+    required('GITHUB_TRIGGERING_ACTOR'),
   );
   return `Queue entry requested for PR ${pullRequest} after a passing review judgment of ${base}..${head}`;
 }
@@ -101,7 +102,7 @@ function gate() {
 if (import.meta.main) {
   const summary = required('GITHUB_STEP_SUMMARY');
   try {
-    const line = gate();
+    const line = await gate();
     appendFileSync(summary, line + '.\n');
     appendFileSync(required('GITHUB_OUTPUT'), 'enqueue=true\n');
   } catch (error) {

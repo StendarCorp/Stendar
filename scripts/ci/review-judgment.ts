@@ -17,7 +17,13 @@ import {
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
-import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
+import {
+  admit,
+  confirmQueueAccess,
+  ghReader,
+  readQueueFacts,
+  type Refusal,
+} from './queue-admission.ts';
 import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
@@ -268,21 +274,28 @@ export type Judgment =
 
 function readEvaluation(context: Context, live: LiveComparison, openedAt: string) {
   const { repo, pullRequest } = context;
-  return readEvidence(() =>
-    evaluate(
-      context,
-      live,
-      confirmed(() => observedRecord(repo, pullRequest, openedAt)),
-      () => observeEmergency(repo, pullRequest, openedAt),
-    ),
+  return evaluate(
+    context,
+    live,
+    confirmed(() => observedRecord(repo, pullRequest, openedAt)),
+    () => observeEmergency(repo, pullRequest, openedAt),
   );
 }
 
-export function confirmAdmission(context: Context, judged: ReviewEvidence) {
+export async function confirmAdmission(
+  context: Context,
+  judged: ReviewEvidence,
+  dispatcher: string,
+) {
   const { repo, pullRequest, head, base } = context;
   const live = stillOpen(readLiveComparison(repo, pullRequest));
   if (!live.openedAt) throw new Error(`Could not read when PR ${pullRequest} opened`);
-  const { evidence, at } = readEvaluation(context, live, live.openedAt);
+  const evidence = readEvaluation(context, live, live.openedAt);
+  const request = { pullRequest, head, actor: evidence.actor };
+  const admission = await confirmQueueAccess(ghReader(), repo, request, dispatcher);
+  if (admission.kind === 'refused')
+    throw new JudgmentStop('unconfirmed', notAdmitted(admission.reasons));
+  const { evidence: current, at } = readEvidence(() => reviewEvidence(evidence));
   confirmJudged(
     {
       head,
@@ -294,7 +307,7 @@ export function confirmAdmission(context: Context, judged: ReviewEvidence) {
     evidence.authorization,
     at,
   );
-  if (!isDeepStrictEqual(reviewEvidence(evidence), judged))
+  if (!isDeepStrictEqual(current, judged))
     throw new JudgmentStop('unconfirmed', 'Review evidence changed after the admission judgment');
 }
 
@@ -305,7 +318,7 @@ export async function judgeCoverage(
 ): Promise<Judgment> {
   const { cwd, repo, pullRequest, head, base, candidate } = context;
   const { checkPlans } = await import('./review-coverage-plans.ts');
-  const first = readEvaluation(context, live, openedAt);
+  const first = readEvidence(() => readEvaluation(context, live, openedAt));
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);

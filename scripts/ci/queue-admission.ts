@@ -440,6 +440,22 @@ export async function readQueueFacts(
   };
 }
 
+export async function confirmQueueAccess(
+  github: GitHubReader,
+  repository: string,
+  request: QueueRequest,
+  dispatcher: string,
+): Promise<Admission> {
+  const facts = await readQueueFacts(github, repository, request);
+  const admission = admit(request, facts);
+  if (admission.kind === 'refused' || request.actor === dispatcher) return admission;
+  const access = await github.get(accessPath(`/repos/${repository}`, dispatcher));
+  return admit(
+    { ...request, actor: dispatcher },
+    { ...facts, actorAccess: parseAccess(access, dispatcher) },
+  );
+}
+
 const httpStatus = /\(HTTP (\d{3})\)/;
 
 function commandStatus(error: unknown): number | undefined {
