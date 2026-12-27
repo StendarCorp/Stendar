@@ -1,3 +1,6 @@
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -14,7 +17,11 @@ import {
   type StoredRecordKind,
   type TransactionContext,
 } from '@stendar/control/resources';
-import { createRuntimeLogger, daemonLogLayer } from '../../src/composition/daemon.js';
+import {
+  createDaemonLogger,
+  createRuntimeLogger,
+  daemonLogLayer,
+} from '../../src/composition/daemon.js';
 import { daemonLogs } from './daemon-logs.js';
 
 const hour = 3_600_000;
@@ -100,6 +107,68 @@ describe('the log of stored records that cannot be read', () => {
 
     expect(written).toHaveLength(lines);
     expect(tries).toBe(lines + 1);
+  });
+
+  it('names a record again when its line did not reach the log file, and then once', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'stendar-unreadable-records-'));
+    const file = path.join(directory, 'daemon.log');
+    writeFileSync(file, '');
+    const readOnly = openSync(file, 'r');
+    const writable = openSync(file, 'a');
+    try {
+      const logTo = (descriptor: number) =>
+        daemonLogLayer(
+          createDaemonLogger({ env: {}, platform: process.platform, descriptor }),
+          () => undefined,
+        );
+      const log = makeUnreadableLog(() => 0);
+
+      for (const descriptor of [readOnly, writable, writable]) {
+        const context = newContext();
+        const [record, columns] = plan(1);
+        new StoredRows(context, [columns]).each((row) => row.column(record, 'value', z.string()));
+        await Effect.runPromise(Effect.provide(log(context), logTo(descriptor)));
+      }
+    } finally {
+      closeSync(readOnly);
+      closeSync(writable);
+    }
+
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+    rmSync(directory, { recursive: true });
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({
+      msg: unreadablePlan,
+      context: { actionId: actionId(1) },
+    });
+  });
+
+  it('waits a minute after a log that took long to lose a line, so that it cannot hold up every transaction', async () => {
+    const clock = { now: 0 };
+    let tries = 0;
+    const stuck = daemonLogLayer(
+      createRuntimeLogger(() => {
+        tries += 1;
+        clock.now += 1_000;
+        return 'lost';
+      }),
+      () => undefined,
+    );
+    const log = makeUnreadableLog(() => clock.now);
+    const transaction = async () => {
+      const context = newContext();
+      for (const [record, columns] of plans(10)) {
+        new StoredRows(context, [columns]).each((row) => row.column(record, 'value', z.string()));
+      }
+      await Effect.runPromise(Effect.provide(log(context), stuck));
+    };
+
+    for (let turn = 0; turn < 10; turn += 1) await transaction();
+    expect(tries).toBe(1);
+    clock.now += 60_000;
+    await transaction();
+
+    expect(tries).toBe(2);
   });
 
   it('names a damaged record once in an hour, and once more when an hour has passed', async () => {

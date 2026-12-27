@@ -4,11 +4,13 @@ export type LogContext = Record<string, unknown>;
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
+export type LineOutcome = 'written' | 'lost';
+
 export interface Logger {
-  debug(msg: string, context?: LogContext): void;
-  info(msg: string, context?: LogContext): void;
-  warn(msg: string, context?: LogContext): void;
-  error(msg: string, context?: LogContext): void;
+  debug(msg: string, context?: LogContext): LineOutcome;
+  info(msg: string, context?: LogContext): LineOutcome;
+  warn(msg: string, context?: LogContext): LineOutcome;
+  error(msg: string, context?: LogContext): LineOutcome;
   child(bindings: LogContext): Logger;
 }
 
@@ -19,7 +21,7 @@ export interface PathPlaceholder {
 
 export interface ConsoleLoggerOptions {
   readonly level?: LogLevel;
-  readonly write?: (level: LogLevel, payload: string) => void;
+  readonly write?: (level: LogLevel, payload: string) => LineOutcome | void;
   readonly pathPlaceholders?: readonly PathPlaceholder[];
 }
 
@@ -240,20 +242,20 @@ export class ConsoleLogger implements Logger {
     this.redactor = logRedactor(this.pathPlaceholders);
   }
 
-  public debug(msg: string, context?: LogContext): void {
-    this.log('debug', msg, context);
+  public debug(msg: string, context?: LogContext): LineOutcome {
+    return this.log('debug', msg, context);
   }
 
-  public info(msg: string, context?: LogContext): void {
-    this.log('info', msg, context);
+  public info(msg: string, context?: LogContext): LineOutcome {
+    return this.log('info', msg, context);
   }
 
-  public warn(msg: string, context?: LogContext): void {
-    this.log('warn', msg, context);
+  public warn(msg: string, context?: LogContext): LineOutcome {
+    return this.log('warn', msg, context);
   }
 
-  public error(msg: string, context?: LogContext): void {
-    this.log('error', msg, context);
+  public error(msg: string, context?: LogContext): LineOutcome {
+    return this.log('error', msg, context);
   }
 
   public child(bindings: LogContext): Logger {
@@ -263,9 +265,9 @@ export class ConsoleLogger implements Logger {
     );
   }
 
-  private log(level: LogLevel, msg: string, context?: LogContext): void {
+  private log(level: LogLevel, msg: string, context?: LogContext): LineOutcome {
     if (LOG_LEVEL_PRIORITY[level] < LOG_LEVEL_PRIORITY[this.level]) {
-      return;
+      return 'written';
     }
 
     const safeMsg = this.redactor.text(msg);
@@ -288,6 +290,6 @@ export class ConsoleLogger implements Logger {
       });
     }
 
-    this.write(level, payload);
+    return this.write(level, payload) ?? 'written';
   }
 }

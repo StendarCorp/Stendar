@@ -26,6 +26,7 @@ export {
   type LogErrorCode,
   type LogErrorTag,
 } from './log-error-tags.js';
+export { LineLost } from './log-lines.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
 export {
   attemptPart,

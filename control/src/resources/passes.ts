@@ -1,6 +1,7 @@
 import { Cause, Effect } from 'effect';
 import { annotateLog, type HeldLogAnnotations } from './log-annotations.js';
-import { isDamage } from './stored-rows.js';
+import { makeLineWriter } from './log-lines.js';
+import { isDamage, NAMED_AGAIN_AFTER_MILLISECONDS } from './stored-rows.js';
 
 export const holdingFailures = <A, E, R>(
   program: Effect.Effect<A, E, R>,
@@ -18,10 +19,9 @@ export const holdingFailures = <A, E, R>(
       if (isDamage(Cause.squash(cause))) {
         return Effect.succeed(hold.whenHeld);
       }
-      return Effect.logWarning(hold.message, cause).pipe(
-        annotateLog({ ...hold.annotations }),
-        Effect.as(hold.whenHeld),
-      );
+      return makeLineWriter()(
+        Effect.logWarning(hold.message, cause).pipe(annotateLog({ ...hold.annotations })),
+      ).pipe(Effect.as(hold.whenHeld));
     }),
   );
 
@@ -31,16 +31,21 @@ export type SurvivingPasses = <A, E, R>(
 ) => Effect.Effect<A, never, R>;
 
 export const makeSurvivingPasses = (): SurvivingPasses => {
-  const failing = new Set<string>();
+  const failureNamedAt = new Map<string, number>();
+  const write = makeLineWriter();
   return (pass, { whenFailed, message, name = message }) =>
     pass.pipe(
-      Effect.tap(() => Effect.sync(() => failing.delete(name))),
+      Effect.tap(() => Effect.sync(() => failureNamedAt.delete(name))),
       Effect.catchCause((cause) => {
-        if (failing.has(name) || isDamage(Cause.squash(cause))) {
+        const now = performance.now();
+        const namedAt = failureNamedAt.get(name) ?? -Infinity;
+        if (now - namedAt < NAMED_AGAIN_AFTER_MILLISECONDS || isDamage(Cause.squash(cause))) {
           return Effect.succeed(whenFailed);
         }
-        failing.add(name);
-        return Effect.logWarning(message, cause).pipe(Effect.as(whenFailed));
+        return Effect.map(write(Effect.logWarning(message, cause)), (outcome) => {
+          if (outcome === 'written') failureNamedAt.set(name, now);
+          return whenFailed;
+        });
       }),
     );
 };

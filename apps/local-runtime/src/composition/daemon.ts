@@ -28,6 +28,7 @@ import {
 } from '@stendar/connections/assembly';
 import {
   ConsoleLogger,
+  type ConsoleLoggerOptions,
   type Logger as RuntimeLogger,
   type PathPlaceholder,
 } from '@stendar/core/logger';
@@ -184,6 +185,7 @@ import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import {
   closedLogAnnotations,
   identifierLogAnnotation,
+  LineLost,
   listedLogAnnotation,
   LOG_ERROR_TAGS,
   logErrorTag,
@@ -1220,7 +1222,7 @@ export const reportDaemonStartupFailure = (input: {
 };
 
 export const createRuntimeLogger = (
-  write: (level: 'debug' | 'info' | 'warn' | 'error', payload: string) => void,
+  write: NonNullable<ConsoleLoggerOptions['write']>,
 ): RuntimeLogger => new ConsoleLogger({}, { write });
 
 const realDirectory = (directory: string): string => {
@@ -1272,7 +1274,7 @@ export const createDaemonLogger = (input: {
       ]),
       write: (_level, payload) => {
         bound?.(Buffer.byteLength(payload) + 1);
-        writeDiagnosticLine(payload, writer);
+        return writeDiagnosticLine(payload, writer) ? 'written' : 'lost';
       },
     },
   );
@@ -1332,6 +1334,13 @@ const redactedCauseClassification = (cause: Cause.Cause<unknown>): ErrorClassNam
   return {};
 };
 
+const lineAt = (logger: RuntimeLogger, level: string): RuntimeLogger['info'] => {
+  if (level === 'error' || level === 'fatal') return logger.error.bind(logger);
+  if (level === 'warn' || level === 'warning') return logger.warn.bind(logger);
+  if (level === 'debug' || level === 'trace') return logger.debug.bind(logger);
+  return logger.info.bind(logger);
+};
+
 const effectLogger = (logger: RuntimeLogger) =>
   Logger.make(({ logLevel, message, cause, fiber }) => {
     const text = (Array.isArray(message) ? message : [message])
@@ -1348,10 +1357,7 @@ const effectLogger = (logger: RuntimeLogger) =>
       ...(withheld.length === 0 ? {} : { withheldAnnotations: withheld.join(',') }),
     };
     const level = String(logLevel).toLowerCase();
-    if (level === 'error' || level === 'fatal') logger.error(text, context);
-    else if (level === 'warn' || level === 'warning') logger.warn(text, context);
-    else if (level === 'debug' || level === 'trace') logger.debug(text, context);
-    else logger.info(text, context);
+    if (lineAt(logger, level)(text, context) === 'lost') fiber.getRef(LineLost)();
   });
 
 export const daemonLogLayer = (

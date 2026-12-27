@@ -190,6 +190,7 @@ const logAnnotationExports = [
   'annotateLog',
   'closedLogAnnotations',
   'identifierLogAnnotation',
+  'LineLost',
   'listedLogAnnotation',
   'LOG_ERROR_CODES',
   'LOG_ERROR_TAGS',

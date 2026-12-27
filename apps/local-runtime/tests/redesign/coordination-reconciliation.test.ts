@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRuntimeLogger, daemonLogLayer } from '../../src/composition/daemon.js';
 import { daemonLogs } from './daemon-logs.js';
 import {
   ExecutionUncertain,
@@ -2137,6 +2138,90 @@ describe('reconciliation loop', () => {
       });
     },
   );
+
+  it('keeps looking up outcomes and expiring actions when the log breaks on a failed pass, and names that pass at the next failure', async () => {
+    await withWorld(async (world) => {
+      const { venue } = world;
+      await uncertainAfterSubmit(world, 'caller-loop-log');
+      const written: string[] = [];
+      let tries = 0;
+      const breakingOnce = daemonLogLayer(
+        createRuntimeLogger((_level, line) => {
+          tries += 1;
+          if (tries === 1) throw new Error('the log is full');
+          written.push(line);
+        }),
+        () => undefined,
+      );
+      let expiries = 0;
+      const expireOnce = () =>
+        Effect.suspend((): Effect.Effect<ExpiryResult, StorageTransactionError> => {
+          expiries += 1;
+          return Effect.fail(injectedStorageFault());
+        });
+
+      await withTestClock(
+        Effect.gen(function* () {
+          const loop = yield* Effect.forkChild(
+            programs(world).reconciliation.runReconciliationLoop({
+              executionGeneration: world.fence.executionGeneration,
+              expireOnce,
+            }),
+          );
+          yield* settle;
+          for (let tick = 0; tick < 3; tick += 1) {
+            yield* TestClock.adjust(RECONCILIATION_INTERVAL_MILLISECONDS);
+            yield* settle;
+          }
+          yield* Fiber.interrupt(loop);
+        }).pipe(Effect.provide(breakingOnce)),
+      );
+
+      expect(expiries).toBe(4);
+      expect(venue.lookups).toHaveLength(4);
+      expect(tries).toBe(2);
+      expect(written).toHaveLength(1);
+      expect(written[0]).toContain('the pass that ends expired actions failed');
+    });
+  });
+
+  it('says once an hour that a pass still fails', async () => {
+    await withWorld(async (world) => {
+      const logs = daemonLogs();
+      const started = performance.now();
+      const monotonic = vi.spyOn(performance, 'now').mockReturnValue(started);
+      const expireOnce = () => Effect.die(new TypeError('a mistake of ours'));
+      const told: number[] = [];
+
+      await withTestClock(
+        Effect.gen(function* () {
+          const loop = yield* Effect.forkChild(
+            programs(world).reconciliation.runReconciliationLoop({
+              executionGeneration: world.fence.executionGeneration,
+              expireOnce,
+            }),
+          );
+          yield* settle;
+          for (const elapsed of [3_599_999, 3_600_000, 7_199_999, 7_200_000]) {
+            monotonic.mockReturnValue(started + elapsed);
+            yield* TestClock.adjust(RECONCILIATION_INTERVAL_MILLISECONDS);
+            yield* settle;
+            told.push(logs.entries.length);
+          }
+          yield* Fiber.interrupt(loop);
+        }).pipe(Effect.provide(logs.layer)),
+      ).finally(() => monotonic.mockRestore());
+
+      expect(told).toEqual([1, 2, 2, 3]);
+      expect(logs.entries).toMatchObject(
+        logs.entries.map(() => ({
+          level: 'warn',
+          message: 'the pass that ends expired actions failed; the next pass retries',
+          context: { error: 'TypeError' },
+        })),
+      );
+    });
+  });
 });
 
 type ModelStep = readonly [string, ...(string | readonly string[])[]];

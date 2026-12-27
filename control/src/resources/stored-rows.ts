@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { RefusedValueError } from '../contracts/index.js';
 import type { TransactionContext } from './index.js';
 import { annotateLog, type LogAnnotations } from './log-annotations.js';
+import { makeLineWriter } from './log-lines.js';
 import { noteRollback } from './transaction-memory.js';
 
 const UNREADABLE_RECORDS = {
@@ -51,7 +52,7 @@ const UNREADABLE_RECORDS = {
 } as const;
 
 const MAXIMUM_NAMED = 100;
-const NAMED_AGAIN_AFTER_MILLISECONDS = 3_600_000;
+export const NAMED_AGAIN_AFTER_MILLISECONDS = 3_600_000;
 
 export type StoredRecordKind = keyof typeof UNREADABLE_RECORDS;
 
@@ -318,8 +319,14 @@ const lineFor = ({ record, cause, subject }: Damage): Effect.Effect<void> =>
 export const makeUnreadableLog = (monotonicNow: () => number = () => performance.now()) => {
   const named = new Map<StoredRecordKind, Map<string, number>>();
   const saidMoreAt = new Map<StoredRecordKind, number>();
+  const write = makeLineWriter(monotonicNow);
 
-  const written = (damage: Damage): Effect.Effect<void> => {
+  const whenWritten = (line: Effect.Effect<void>, note: () => void): Effect.Effect<void> =>
+    Effect.map(write(line), (outcome) => {
+      if (outcome === 'written') note();
+    });
+
+  const name = (damage: Damage): Effect.Effect<void> => {
     const now = monotonicNow();
     const names = named.get(damage.record) ?? new Map<string, number>();
     named.set(damage.record, names);
@@ -332,19 +339,16 @@ export const makeUnreadableLog = (monotonicNow: () => number = () => performance
       if (now - (saidMoreAt.get(damage.record) ?? -Infinity) < NAMED_AGAIN_AFTER_MILLISECONDS) {
         return Effect.void;
       }
-      return Effect.andThen(
+      return whenWritten(
         Effect.logWarning('more stored records cannot be read than this log names'),
-        Effect.sync(() => saidMoreAt.set(damage.record, now)),
+        () => saidMoreAt.set(damage.record, now),
       );
     }
-    return Effect.andThen(
-      lineFor(damage),
-      Effect.sync(() => names.set(damage.key, now)),
-    );
+    return whenWritten(lineFor(damage), () => names.set(damage.key, now));
   };
 
   return (context: TransactionContext): Effect.Effect<void> =>
     Effect.suspend(() =>
-      Effect.forEach(damageIn.get(context)?.values() ?? [], written, { discard: true }),
+      Effect.forEach(damageIn.get(context)?.values() ?? [], name, { discard: true }),
     ).pipe(Effect.catchCause(() => Effect.void));
 };
