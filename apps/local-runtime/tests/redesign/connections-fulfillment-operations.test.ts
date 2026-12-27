@@ -1142,9 +1142,11 @@ describe('connections enrollment request fulfillment operation', () => {
           expect(harness.diagnostics).toEqual([]);
         } else {
           expectHandlerFailure(harness, result);
-          expect(harness.diagnostics[0]?.errorType).toBe(
-            cleanup === 'deletion failure' ? 'ResourceUnavailable' : 'StorageTransactionError',
-          );
+          expect(harness.diagnostics[0]).toMatchObject({
+            phase: 'handler',
+            errorType:
+              cleanup === 'deletion failure' ? 'ResourceUnavailable' : 'StorageTransactionError',
+          });
         }
         expectPrivateKeyHidden(harness, key, result);
         expect(harness.verifierCalls).toHaveLength(1);
