@@ -19,7 +19,7 @@ import {
 import {
   runtimeInstanceId,
   countIs,
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type ResourceUnavailable,
   type RuntimeInstanceId,
@@ -580,7 +580,7 @@ export const writeSessionLifetime = (
       [input.lifetimeMinutes, input.expectedVersion],
     );
   }
-  return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+  return countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)
     ? 'written'
     : 'stale-version';
 };
@@ -625,9 +625,8 @@ const lifetimeMinutes = (value: number): boolean =>
   value >= minimumSessionLifetimeMinutes &&
   value <= maximumSessionLifetimeMinutes;
 
-const lifetimeFromRow = storedRecord(
-  'user',
-  (row): { readonly minutes: number; readonly version: number } => {
+const lifetimeFromRow = (row: StoredRow) =>
+  row.decode('user', (row): { readonly minutes: number; readonly version: number } => {
     if (
       !Number.isSafeInteger(row.lifetime_minutes) ||
       !lifetimeMinutes(Number(row.lifetime_minutes)) ||
@@ -637,28 +636,28 @@ const lifetimeFromRow = storedRecord(
       throw new RefusedValueError('invalid session lifetime setting');
     }
     return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
-  },
-);
+  });
 
-const activeHumanFromRow = storedRecord('user', (row): ActiveHuman | 'inactive-human' => {
-  if (row.authority_state === 'inactive') return 'inactive-human';
-  if (
-    row.authority_state !== 'active' ||
-    !Number.isSafeInteger(row.authority_epoch) ||
-    Number(row.authority_epoch) < 1 ||
-    !Number.isSafeInteger(row.revocation_version) ||
-    Number(row.revocation_version) < 0 ||
-    !Number.isSafeInteger(row.credential_version) ||
-    Number(row.credential_version) < 1
-  ) {
-    throw new RefusedValueError('invalid human authenticator record');
-  }
-  return {
-    authorityEpoch: Number(row.authority_epoch),
-    revocationVersion: Number(row.revocation_version),
-    credentialVersion: Number(row.credential_version),
-  };
-});
+const activeHumanFromRow = (row: StoredRow) =>
+  row.decode('user', (row): ActiveHuman | 'inactive-human' => {
+    if (row.authority_state === 'inactive') return 'inactive-human';
+    if (
+      row.authority_state !== 'active' ||
+      !Number.isSafeInteger(row.authority_epoch) ||
+      Number(row.authority_epoch) < 1 ||
+      !Number.isSafeInteger(row.revocation_version) ||
+      Number(row.revocation_version) < 0 ||
+      !Number.isSafeInteger(row.credential_version) ||
+      Number(row.credential_version) < 1
+    ) {
+      throw new RefusedValueError('invalid human authenticator record');
+    }
+    return {
+      authorityEpoch: Number(row.authority_epoch),
+      revocationVersion: Number(row.revocation_version),
+      credentialVersion: Number(row.credential_version),
+    };
+  });
 
 const binding = (input: { readonly epoch: number; readonly instanceId: string }) => {
   if (!Number.isSafeInteger(input.epoch) || input.epoch < 1) {

@@ -1,7 +1,7 @@
 import { RefusedValueError } from '../contracts/index.js';
 import { Data } from 'effect';
 import { z } from 'zod';
-import { storedRecord, type StoredRows, type TransactionContext } from '../resources/index.js';
+import { type StoredRows, type TransactionContext, type StoredRow } from '../resources/index.js';
 import type { ConnectorDefinitionDescriptor } from './index.js';
 
 export const CONNECTORS_REVISIONS_FACT_ID = 'connectors.revisions';
@@ -66,18 +66,19 @@ const storedRevisionSchema = z
     firstRecordedAt: row.first_recorded_at,
   }));
 
-const storedRevision = storedRecord(
-  'connection',
-  (row): ConnectorDefinitionDescriptor & { readonly firstRecordedAt: string } => {
-    const parsed = storedRevisionSchema.safeParse(row);
-    if (!parsed.success) {
-      throw new RefusedValueError('stored connector revision row is invalid', {
-        cause: parsed.error,
-      });
-    }
-    return parsed.data;
-  },
-);
+const storedRevision = (row: StoredRow) =>
+  row.decode(
+    'connection',
+    (row): ConnectorDefinitionDescriptor & { readonly firstRecordedAt: string } => {
+      const parsed = storedRevisionSchema.safeParse(row);
+      if (!parsed.success) {
+        throw new RefusedValueError('stored connector revision row is invalid', {
+          cause: parsed.error,
+        });
+      }
+      return parsed.data;
+    },
+  );
 
 const revisionColumns = 'connector_id, revision, definition_digest, first_recorded_at';
 
@@ -134,4 +135,4 @@ export const readConnectorRevisions = (
       context,
       `SELECT ${revisionColumns} FROM ${revisionsTable} ORDER BY connector_id, revision`,
     )
-    .allOrNone(storedRevision);
+    .map((row) => storedRevision(row));

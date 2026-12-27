@@ -350,13 +350,13 @@ export const completeFirstEnrollment = (input: {
         if (failure.reason === 'already-completed') {
           const stored = yield* input.resource.read((context) =>
             Effect.sync(() =>
-              input.access
-                .queryRows(
+              enrollmentReceiptFromRow(
+                input.access.queryRows(
                   context,
                   'SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ? AND status = ?',
                   [prepared.attempt.id, 'consumed'],
-                )
-                .only(enrollmentReceiptFromRow),
+                ).only,
+              ),
             ),
           );
           return { kind: 'already-completed', receipt: stored } as const;

@@ -7,7 +7,7 @@ import {
 import type { AuditRecordInput } from '../../audit/index.js';
 import type { NonHumanCredentialPrincipalContext } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import { storedColumn, type TransactionContext } from '../../resources/index.js';
+import { type TransactionContext, type StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, readOwnership } from './assembly.js';
@@ -87,18 +87,19 @@ export type AssociationOfferRefusal =
   | 'offer-pending'
   | 'terms-changed';
 
-const authorityEpochOfRow = storedColumn('user', 'authority_epoch', z.number().int().nonnegative());
+const authorityEpochOfRow = (row: StoredRow) =>
+  row.column('user', 'authority_epoch', z.number().int().nonnegative());
 
 const authorityEpochOf = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   ownerId: string,
 ): number =>
-  access
-    .queryRows(context, 'SELECT authority_epoch FROM stendar_identity_humans WHERE id = ?', [
+  authorityEpochOfRow(
+    access.queryRows(context, 'SELECT authority_epoch FROM stendar_identity_humans WHERE id = ?', [
       ownerId,
-    ])
-    .only(authorityEpochOfRow);
+    ]).only,
+  );
 
 const credentialEnded = (credential: AssociatedCredential, now: TrustedNow): boolean =>
   credential.revoked || millisecondsOf(credential.expiresAt) <= now.milliseconds;

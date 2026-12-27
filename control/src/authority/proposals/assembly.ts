@@ -28,9 +28,8 @@ import {
 import {
   attemptRead,
   StorageTransactionError,
-  storedColumn,
   StoredFactError,
-  storedRecord,
+  type StoredRow,
   type AttemptedRead,
   type ProductDatabaseResource,
   type StoredRows,
@@ -292,41 +291,43 @@ const parseFallback = (
   };
 };
 
-const termsFromRow = storedRecord('terms', (row): DecisionMaterial => {
-  const terms = DecisionMaterialSchema.parse(
-    parseJsonAnySpelling(z.string().parse(row.material_json)),
-  );
-  if (decisionMaterialDigest(terms) !== row.material_digest) throw invalidAssignment();
-  return terms;
-});
-
-const assignmentFromRow = storedRecord('proposal', (columns, row): ProposalAssignmentRecord => {
-  const stored = StoredAssignmentSchema.safeParse(columns);
-  if (!stored.success) throw invalidAssignment();
-  const assignment = ProposalAssignmentSchema.safeParse({
-    actionId: stored.data.action_id,
-    assignmentVersion: stored.data.assignment_version,
-    actionVersion: stored.data.action_version,
-    decisionEpoch: stored.data.decision_epoch,
-    selectorKey: stored.data.selector_key,
-    routeRevision: stored.data.route_revision,
-    assignedHumanId: stored.data.assigned_human_id,
-    cause: stored.data.cause,
-    status: stored.data.status,
-    assignedAt: stored.data.assigned_at,
+const termsFromRow = (row: StoredRow) =>
+  row.decode('terms', (row): DecisionMaterial => {
+    const terms = DecisionMaterialSchema.parse(
+      parseJsonAnySpelling(z.string().parse(row.material_json)),
+    );
+    if (decisionMaterialDigest(terms) !== row.material_digest) throw invalidAssignment();
+    return terms;
   });
-  if (!assignment.success) throw invalidAssignment();
-  return {
-    ...assignment.data,
-    planDigest: stored.data.plan_digest,
-    materialDigest: stored.data.material_digest,
-    terms: attemptRead(() => termsFromRow(row)),
-    humanAuthorityEpoch: stored.data.human_authority_epoch,
-    fallback: parseFallback(stored.data.fallback_human_id, stored.data.fallback_delay_ms),
-    runtimeInstanceId: stored.data.runtime_instance_id,
-    resolvedAt: stored.data.resolved_at,
-  };
-});
+
+const assignmentFromRow = (row: StoredRow) =>
+  row.decode('proposal', (columns, row): ProposalAssignmentRecord => {
+    const stored = StoredAssignmentSchema.safeParse(columns);
+    if (!stored.success) throw invalidAssignment();
+    const assignment = ProposalAssignmentSchema.safeParse({
+      actionId: stored.data.action_id,
+      assignmentVersion: stored.data.assignment_version,
+      actionVersion: stored.data.action_version,
+      decisionEpoch: stored.data.decision_epoch,
+      selectorKey: stored.data.selector_key,
+      routeRevision: stored.data.route_revision,
+      assignedHumanId: stored.data.assigned_human_id,
+      cause: stored.data.cause,
+      status: stored.data.status,
+      assignedAt: stored.data.assigned_at,
+    });
+    if (!assignment.success) throw invalidAssignment();
+    return {
+      ...assignment.data,
+      planDigest: stored.data.plan_digest,
+      materialDigest: stored.data.material_digest,
+      terms: attemptRead(() => termsFromRow(row)),
+      humanAuthorityEpoch: stored.data.human_authority_epoch,
+      fallback: parseFallback(stored.data.fallback_human_id, stored.data.fallback_delay_ms),
+      runtimeInstanceId: stored.data.runtime_instance_id,
+      resolvedAt: stored.data.resolved_at,
+    };
+  });
 
 export const shownTitle = ({ terms }: Pick<ProposalAssignmentRecord, 'terms'>): string =>
   terms.kind === 'read' ? terms.fact.title : 'Proposal';
@@ -344,10 +345,10 @@ const visibleAssignment = (record: ProposalAssignmentRecord): ProposalAssignment
   assignedAt: record.assignedAt,
 });
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+const countOfRow = (row: StoredRow) => row.column('count', 'count', z.number().int().nonnegative());
 
 const changedRows = (context: TransactionContext, access: ProposalPersistenceAccess): number =>
-  access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
+  countOfRow(access.queryRows(context, 'SELECT changes() AS count').only);
 
 const globalSelectorKey = (): string => {
   const selector = interpretRouteSelector({ kind: 'global' });
@@ -397,13 +398,13 @@ const readAssignmentVersion = (
   actionId: string,
   assignmentVersion: number,
 ): ProposalAssignmentRecord =>
-  access
-    .queryRows(
+  assignmentFromRow(
+    access.queryRows(
       context,
       `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? AND assignment_version = ?`,
       [actionId, assignmentVersion],
-    )
-    .only(assignmentFromRow);
+    ).only,
+  );
 
 export const readActiveProposalAssignment = (
   context: TransactionContext,
@@ -434,13 +435,13 @@ const nextAssignmentVersion = (
   access: ProposalPersistenceAccess,
   actionId: string,
 ): number =>
-  access
-    .queryRows(
+  countOfRow(
+    access.queryRows(
       context,
       `SELECT COALESCE(MAX(assignment_version), 0) AS count FROM ${assignmentsTable} WHERE action_id = ?`,
       [actionId],
-    )
-    .only(countOfRow) + 1;
+    ).only,
+  ) + 1;
 
 const ProposalMaterialSchema = z.json();
 
@@ -626,37 +627,38 @@ const StoredDecisionSchema = z
     ]),
   );
 
-const parseDecision = storedRecord('decision', (row): ProposalDecision => {
-  const stored = StoredDecisionSchema.safeParse(row);
-  if (!stored.success) throw new StoredFactError({ message: 'invalid proposal decision' });
-  const common = {
-    actionId: stored.data.action_id,
-    actionVersion: stored.data.action_version,
-    planDigest: stored.data.plan_digest,
-    materialDigest: stored.data.material_digest,
-    assignmentVersion: stored.data.assignment_version,
-    decisionEpoch: stored.data.decision_epoch,
-    humanId: humanId(stored.data.human_id),
-    proof: storedProof(stored.data),
-    recordedAt: stored.data.recorded_at,
-  };
-  if (stored.data.outcome !== 'approved_once') {
-    return { ...common, outcome: stored.data.outcome };
-  }
-  const approved = {
-    ...common,
-    outcome: 'approved_once' as const,
-    pinnedPolicyRevision: stored.data.pinned_policy_revision,
-  };
-  const validUntil = stored.data.approval_valid_until;
-  if (validUntil === null && stored.data.approval_no_expiry === 1) {
-    return { ...approved, approvalValidUntil: null, approvalNoExpiry: true };
-  }
-  if (validUntil !== null && stored.data.approval_no_expiry === 0) {
-    return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
-  }
-  throw new StoredFactError({ message: 'invalid proposal decision' });
-});
+const parseDecision = (row: StoredRow) =>
+  row.decode('decision', (row): ProposalDecision => {
+    const stored = StoredDecisionSchema.safeParse(row);
+    if (!stored.success) throw new StoredFactError({ message: 'invalid proposal decision' });
+    const common = {
+      actionId: stored.data.action_id,
+      actionVersion: stored.data.action_version,
+      planDigest: stored.data.plan_digest,
+      materialDigest: stored.data.material_digest,
+      assignmentVersion: stored.data.assignment_version,
+      decisionEpoch: stored.data.decision_epoch,
+      humanId: humanId(stored.data.human_id),
+      proof: storedProof(stored.data),
+      recordedAt: stored.data.recorded_at,
+    };
+    if (stored.data.outcome !== 'approved_once') {
+      return { ...common, outcome: stored.data.outcome };
+    }
+    const approved = {
+      ...common,
+      outcome: 'approved_once' as const,
+      pinnedPolicyRevision: stored.data.pinned_policy_revision,
+    };
+    const validUntil = stored.data.approval_valid_until;
+    if (validUntil === null && stored.data.approval_no_expiry === 1) {
+      return { ...approved, approvalValidUntil: null, approvalNoExpiry: true };
+    }
+    if (validUntil !== null && stored.data.approval_no_expiry === 0) {
+      return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
+    }
+    throw new StoredFactError({ message: 'invalid proposal decision' });
+  });
 
 const cardDecisionColumns =
   'action_id, outcome, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, credential_id, host_name, host_version, approval_valid_until, approval_no_expiry, recorded_at';
@@ -690,36 +692,37 @@ const StoredCardDecisionSchema = z
     ]),
   );
 
-const parseCardDecision = storedRecord('decision', (row): ProposalDecision => {
-  const stored = StoredCardDecisionSchema.safeParse(row);
-  if (!stored.success) throw new StoredFactError({ message: 'invalid proposal card decision' });
-  const common = {
-    actionId: stored.data.action_id,
-    actionVersion: stored.data.action_version,
-    planDigest: stored.data.plan_digest,
-    materialDigest: stored.data.material_digest,
-    assignmentVersion: stored.data.assignment_version,
-    decisionEpoch: stored.data.decision_epoch,
-    humanId: humanId(stored.data.human_id),
-    proof: {
-      kind: 'agent_app_card' as const,
-      credentialId: stored.data.credential_id,
-      host: { name: stored.data.host_name, version: stored.data.host_version },
-      methodClass: 'agent-app-card' as const,
-    },
-    recordedAt: stored.data.recorded_at,
-  };
-  if (stored.data.outcome === 'rejected') return { ...common, outcome: 'rejected' };
-  const approved = { ...common, outcome: 'approved_once' as const, pinnedPolicyRevision: null };
-  const validUntil = stored.data.approval_valid_until;
-  if (validUntil === null && stored.data.approval_no_expiry === 1) {
-    return { ...approved, approvalValidUntil: null, approvalNoExpiry: true };
-  }
-  if (validUntil !== null && stored.data.approval_no_expiry === 0) {
-    return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
-  }
-  throw new StoredFactError({ message: 'invalid proposal card decision' });
-});
+const parseCardDecision = (row: StoredRow) =>
+  row.decode('decision', (row): ProposalDecision => {
+    const stored = StoredCardDecisionSchema.safeParse(row);
+    if (!stored.success) throw new StoredFactError({ message: 'invalid proposal card decision' });
+    const common = {
+      actionId: stored.data.action_id,
+      actionVersion: stored.data.action_version,
+      planDigest: stored.data.plan_digest,
+      materialDigest: stored.data.material_digest,
+      assignmentVersion: stored.data.assignment_version,
+      decisionEpoch: stored.data.decision_epoch,
+      humanId: humanId(stored.data.human_id),
+      proof: {
+        kind: 'agent_app_card' as const,
+        credentialId: stored.data.credential_id,
+        host: { name: stored.data.host_name, version: stored.data.host_version },
+        methodClass: 'agent-app-card' as const,
+      },
+      recordedAt: stored.data.recorded_at,
+    };
+    if (stored.data.outcome === 'rejected') return { ...common, outcome: 'rejected' };
+    const approved = { ...common, outcome: 'approved_once' as const, pinnedPolicyRevision: null };
+    const validUntil = stored.data.approval_valid_until;
+    if (validUntil === null && stored.data.approval_no_expiry === 1) {
+      return { ...approved, approvalValidUntil: null, approvalNoExpiry: true };
+    }
+    if (validUntil !== null && stored.data.approval_no_expiry === 0) {
+      return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
+    }
+    throw new StoredFactError({ message: 'invalid proposal card decision' });
+  });
 
 const recordCardDecision = (
   context: TransactionContext,
@@ -862,7 +865,7 @@ export const listRecentProposalDecisionsForHuman = (
       `SELECT ${decisionColumns} FROM ${decisionsTable} WHERE human_id = ? ORDER BY recorded_at DESC, action_id DESC LIMIT ?`,
       [input.humanId, input.limit],
     )
-    .each(parseDecision);
+    .each((row) => parseDecision(row));
 
 export type ProposalChallengeBeginResult =
   | {
@@ -977,9 +980,10 @@ const PositionSchema = z.object({
 
 const sortKey = (column: string): string => `hex(CAST(${column} AS BLOB))`;
 
-const positionFromRow = storedRecord('proposal', (row) =>
-  PositionSchema.parse({ actionId: row.action_position, assignedAt: row.assigned_position }),
-);
+const positionFromRow = (row: StoredRow) =>
+  row.decode('proposal', (row) =>
+    PositionSchema.parse({ actionId: row.action_position, assignedAt: row.assigned_position }),
+  );
 
 const PositionCursorSchema = PositionSchema.extend({
   human: z.string().regex(/^[0-9a-f]{64}$/u),
@@ -1060,7 +1064,7 @@ export const listActiveProposalAssignmentsForHuman = (
     ],
   );
   const page = rows.upTo(input.limit);
-  const read = page.each(assignmentFromRow);
+  const read = page.each((row) => assignmentFromRow(row));
   return {
     kind: 'listed',
     proposals: read.flatMap((record) =>

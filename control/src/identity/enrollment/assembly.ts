@@ -18,8 +18,7 @@ import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
   StorageTransactionError,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   type PassphraseDerivationResource,
   type ProductDatabaseResource,
   type TransactionContext,
@@ -242,10 +241,10 @@ const verifyEd25519 = (
   }
 };
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+const countOfRow = (row: StoredRow) => row.column('count', 'count', z.number().int().nonnegative());
 
 const changedRows = (context: TransactionContext, access: IdentityPersistenceAccess): number =>
-  access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
+  countOfRow(access.queryRows(context, 'SELECT changes() AS count').only);
 
 const nullableInteger = (value: unknown): number | null => {
   if (value === null) return null;
@@ -259,41 +258,42 @@ const nullableText = (value: unknown): string | null => {
   return value;
 };
 
-const parseAttempt = storedRecord('user', (row): AttemptRow => {
-  if (
-    typeof row.id !== 'string' ||
-    !Number.isSafeInteger(row.version) ||
-    (row.status !== 'pending' &&
-      row.status !== 'consumed' &&
-      row.status !== 'cancelled' &&
-      row.status !== 'expired') ||
-    !Buffer.isBuffer(row.client_public_key) ||
-    row.client_public_key.byteLength !== 32 ||
-    !Number.isSafeInteger(row.expires_at_milliseconds) ||
-    row.permitted_operation !== ENROLLMENT_PERMITTED_OPERATION
-  ) {
-    throw new RefusedValueError('invalid enrollment attempt');
-  }
-  return {
-    id: enrollmentAttemptId(row.id),
-    version: Number(row.version),
-    status: row.status,
-    clientPublicKey: row.client_public_key,
-    expiresAtMilliseconds: Number(row.expires_at_milliseconds),
-    payloadDigest: nullableText(row.payload_digest),
-    receipt: row.receipt_json === null ? null : parseEnrollmentReceipt(row.receipt_json),
-    binding: {
-      installationGeneration: nullableInteger(row.installation_generation),
-      installationId: nullableText(row.installation_id),
-      lineageFloor: nullableInteger(row.lineage_floor),
-      admissionEpoch: nullableInteger(row.admission_epoch),
-      admissionInstanceId: nullableText(row.admission_instance_id),
-      schemaHead: nullableText(row.schema_head),
-      installationGenerationCount: 0,
-      migrationHistoryCount: 0,
-    },
-  };
-});
+const parseAttempt = (row: StoredRow) =>
+  row.decode('user', (row): AttemptRow => {
+    if (
+      typeof row.id !== 'string' ||
+      !Number.isSafeInteger(row.version) ||
+      (row.status !== 'pending' &&
+        row.status !== 'consumed' &&
+        row.status !== 'cancelled' &&
+        row.status !== 'expired') ||
+      !Buffer.isBuffer(row.client_public_key) ||
+      row.client_public_key.byteLength !== 32 ||
+      !Number.isSafeInteger(row.expires_at_milliseconds) ||
+      row.permitted_operation !== ENROLLMENT_PERMITTED_OPERATION
+    ) {
+      throw new RefusedValueError('invalid enrollment attempt');
+    }
+    return {
+      id: enrollmentAttemptId(row.id),
+      version: Number(row.version),
+      status: row.status,
+      clientPublicKey: row.client_public_key,
+      expiresAtMilliseconds: Number(row.expires_at_milliseconds),
+      payloadDigest: nullableText(row.payload_digest),
+      receipt: row.receipt_json === null ? null : parseEnrollmentReceipt(row.receipt_json),
+      binding: {
+        installationGeneration: nullableInteger(row.installation_generation),
+        installationId: nullableText(row.installation_id),
+        lineageFloor: nullableInteger(row.lineage_floor),
+        admissionEpoch: nullableInteger(row.admission_epoch),
+        admissionInstanceId: nullableText(row.admission_instance_id),
+        schemaHead: nullableText(row.schema_head),
+        installationGenerationCount: 0,
+        migrationHistoryCount: 0,
+      },
+    };
+  });
 
 const sameBinding = (stored: EnrollmentBinding, current: EnrollmentBinding): boolean =>
   stored.installationGeneration === current.installationGeneration &&
@@ -378,17 +378,14 @@ const parseEnrollmentReceipt = (value: unknown): EnrollmentReceipt => {
   };
 };
 
-export const enrollmentReceiptFromRow = storedRecord(
-  'user',
-  (row): EnrollmentReceipt => parseEnrollmentReceipt(row.receipt_json),
-);
+export const enrollmentReceiptFromRow = (row: StoredRow) =>
+  row.decode('user', (row): EnrollmentReceipt => parseEnrollmentReceipt(row.receipt_json));
 
-const enrolledHumanIdOfRow = storedRecord(
-  'user',
-  (_columns, row): HumanId => humanId(enrollmentReceiptFromRow(row).humanId),
-);
+const enrolledHumanIdOfRow = (row: StoredRow) =>
+  row.decode('user', (_columns, row): HumanId => humanId(enrollmentReceiptFromRow(row).humanId));
 
-const humanIdOfRow = storedRecord('user', (row): HumanId => humanId(z.string().parse(row.id)));
+const humanIdOfRow = (row: StoredRow) =>
+  row.decode('user', (row): HumanId => humanId(z.string().parse(row.id)));
 
 const enrolledHumanId = (
   context: TransactionContext,
@@ -401,10 +398,10 @@ const enrolledHumanId = (
       context,
       "SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'consumed' AND receipt_json IS NOT NULL",
     )
-    .allOrNone(enrolledHumanIdOfRow);
+    .map((row) => enrolledHumanIdOfRow(row));
   if (finishedSetup.length === 1) return finishedSetup[0]!;
   const members = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 2');
-  return members.length === 1 ? members.only(humanIdOfRow) : null;
+  return members.length === 1 ? humanIdOfRow(members.only) : null;
 };
 
 const initializedAdmission = (
@@ -425,9 +422,10 @@ const countQuery = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   sql: string,
-): number => access.queryRows(context, sql).only(countOfRow);
+): number => countOfRow(access.queryRows(context, sql).only);
 
-const generationStateOfRow = storedColumn('runtime', 'state', z.enum(['staged', 'published']));
+const generationStateOfRow = (row: StoredRow) =>
+  row.column('runtime', 'state', z.enum(['staged', 'published']));
 
 const publishedBindingReady = (
   context: TransactionContext,

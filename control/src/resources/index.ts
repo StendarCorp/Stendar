@@ -37,9 +37,7 @@ export {
   logOfThisFiber,
   makeUnreadableLog,
   readableAmong,
-  storedColumn,
   StoredFactError,
-  storedRecord,
   StoredRow,
   StoredRows,
 } from './stored-rows.js';

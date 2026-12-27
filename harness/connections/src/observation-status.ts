@@ -1,4 +1,4 @@
-import { damaged, storedRecord, type TransactionContext } from '@stendar/control/resources';
+import { damaged, type TransactionContext, type StoredRow } from '@stendar/control/resources';
 import {
   ConnectionIdSchema,
   ObservationStatusSchema,
@@ -16,22 +16,23 @@ import {
 const statusColumns =
   'connection_id, health, last_attempt_at, last_success_at, last_failure_at, last_failure_reason, consecutive_failures, next_run_at_milliseconds, refresh_requested_at_milliseconds, updated_at';
 
-const statusFromRow = storedRecord(
-  'connection',
-  (row): ObservationStatus =>
-    parseStored('observation_status', row.connection_id, ObservationStatusSchema, {
-      connectionId: row.connection_id,
-      health: row.health,
-      lastAttemptAt: row.last_attempt_at,
-      lastSuccessAt: row.last_success_at,
-      lastFailureAt: row.last_failure_at,
-      lastFailureReason: row.last_failure_reason,
-      consecutiveFailures: row.consecutive_failures,
-      nextRunAtMilliseconds: row.next_run_at_milliseconds,
-      refreshRequestedAtMilliseconds: row.refresh_requested_at_milliseconds,
-      updatedAt: row.updated_at,
-    }),
-);
+const statusFromRow = (row: StoredRow) =>
+  row.decode(
+    'connection',
+    (row): ObservationStatus =>
+      parseStored('observation_status', row.connection_id, ObservationStatusSchema, {
+        connectionId: row.connection_id,
+        health: row.health,
+        lastAttemptAt: row.last_attempt_at,
+        lastSuccessAt: row.last_success_at,
+        lastFailureAt: row.last_failure_at,
+        lastFailureReason: row.last_failure_reason,
+        consecutiveFailures: row.consecutive_failures,
+        nextRunAtMilliseconds: row.next_run_at_milliseconds,
+        refreshRequestedAtMilliseconds: row.refresh_requested_at_milliseconds,
+        updatedAt: row.updated_at,
+      }),
+  );
 
 export const readObservationStatus = (
   context: TransactionContext,
@@ -151,10 +152,8 @@ export const recordObservationStatus = (
 const activeState = 'active' satisfies ConnectionRecord['state'];
 const clockUncertainReason = 'clock_uncertain' satisfies ObservationStatus['lastFailureReason'];
 
-const connectionIdFromRow = storedRecord(
-  'connection',
-  (row): ConnectionId => ConnectionIdSchema.parse(row.connection_id),
-);
+const connectionIdFromRow = (row: StoredRow) =>
+  row.decode('connection', (row): ConnectionId => ConnectionIdSchema.parse(row.connection_id));
 
 export const listDueObservations = (
   context: TransactionContext,
@@ -166,4 +165,4 @@ export const listDueObservations = (
       `SELECT status.connection_id FROM ${CONNECTIONS_TABLES.observationStatus} AS status JOIN ${CONNECTIONS_TABLES.records} AS connection ON connection.connection_id = status.connection_id WHERE connection.state = ? AND ((status.refresh_requested_at_milliseconds IS NOT NULL AND NOT (status.last_failure_reason IS ? AND status.last_failure_at IS status.last_attempt_at)) OR status.next_run_at_milliseconds <= ?) ORDER BY status.connection_id`,
       [activeState, clockUncertainReason, input.nowMilliseconds],
     )
-    .allOrNone(connectionIdFromRow);
+    .map((row) => connectionIdFromRow(row));

@@ -153,26 +153,11 @@ interface Opened {
   readonly columns: StoredColumns;
 }
 
-let opened: (row: StoredRow) => Opened;
-
 abstract class Sealed {
   readonly equalOnlyToItself = Symbol('sealed');
 
   toJSON(): never {
     throw new TypeError('a stored row is written out only through its decoder');
-  }
-}
-
-export class StoredRow extends Sealed {
-  readonly #opened: Opened;
-
-  static {
-    opened = (row) => row.#opened;
-  }
-
-  constructor(context: TransactionContext, columns: StoredColumns) {
-    super();
-    this.#opened = { context, columns };
   }
 }
 
@@ -190,38 +175,43 @@ const isRefusedValue = (cause: unknown): cause is Error =>
     typeof cause._tag === 'string' &&
     (cause._tag.endsWith('StoredFactError') || refusingTags.includes(cause._tag)));
 
-export const storedRecord =
-  <Fact>(
+export class StoredRow extends Sealed {
+  readonly #context: TransactionContext;
+  readonly #columns: StoredColumns;
+
+  constructor(context: TransactionContext, columns: StoredColumns) {
+    super();
+    this.#context = context;
+    this.#columns = columns;
+  }
+
+  decode<Fact>(
     record: StoredRecordKind,
     decode: (columns: StoredColumns, row: StoredRow) => Fact,
-  ): ((row: StoredRow) => Fact) =>
-  (row) => {
-    const { context, columns } = opened(row);
+  ): Fact {
     try {
-      const fact = decode(columns, row);
-      if (Object.is(fact, columns)) throw new TypeError(`undecoded ${record}`);
+      const fact = decode(this.#columns, this);
+      if (Object.is(fact, this.#columns)) throw new TypeError(`undecoded ${record}`);
       return fact;
     } catch (cause) {
       if (isRefusedValue(cause) && !damageOf.has(cause)) {
-        const subject = subjectAmong(Object.values(columns));
-        const damage = { record, key: keyOf(record, subject, columns), cause, subject };
+        const subject = subjectAmong(Object.values(this.#columns));
+        const damage = { record, key: keyOf(record, subject, this.#columns), cause, subject };
         damageOf.set(cause, damage);
-        note(context, damage);
+        note(this.#context, damage);
       }
       throw cause;
     }
-  };
+  }
 
-export const storedColumn = <Value>(
-  record: StoredRecordKind,
-  column: string,
-  schema: z.ZodType<Value>,
-): ((row: StoredRow) => Value) =>
-  storedRecord(record, (columns) => {
-    const parsed = schema.safeParse(columns[column]);
-    if (!parsed.success) throw new StoredFactError({ message: `invalid ${column}` });
-    return parsed.data;
-  });
+  column<Value>(record: StoredRecordKind, column: string, schema: z.ZodType<Value>): Value {
+    return this.decode(record, (columns) => {
+      const parsed = schema.safeParse(columns[column]);
+      if (!parsed.success) throw new StoredFactError({ message: `invalid ${column}` });
+      return parsed.data;
+    });
+  }
+}
 
 export const attemptRead = <Fact>(
   read: () => Fact,
@@ -270,8 +260,8 @@ export const attemptWrite = <Fact>(
 export const readableAmong = <Fact>(reads: readonly AttemptedRead<Fact>[]): readonly Fact[] =>
   reads.flatMap((read) => (read.kind === 'read' ? [read.fact] : []));
 
-export const countIs = (expected: number): ((row: StoredRow) => boolean) =>
-  storedRecord('count', ({ count }) => count === expected);
+export const countIs = (row: StoredRow, expected: number): boolean =>
+  row.decode('count', ({ count }) => count === expected);
 
 export class StoredRows extends Sealed {
   readonly #context: TransactionContext;
@@ -303,15 +293,15 @@ export class StoredRows extends Sealed {
     return new StoredRows(this.#context, this.#rows.slice(0, limit));
   }
 
-  only<Fact>(decode: (row: StoredRow) => Fact): Fact {
-    return decode(this.atMostOne ?? new StoredRow(this.#context, {}));
+  get only(): StoredRow {
+    return this.atMostOne ?? new StoredRow(this.#context, {});
   }
 
   each<Fact>(decode: (row: StoredRow) => Fact): readonly AttemptedRead<Fact>[] {
     return this.#rows.map((row) => attemptRead(() => decode(row)));
   }
 
-  allOrNone<Fact>(decode: (row: StoredRow, position: number) => Fact): readonly Fact[] {
+  map<Fact>(decode: (row: StoredRow, position: number) => Fact): readonly Fact[] {
     return this.#rows.map((row, position) => decode(row, position));
   }
 }

@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { storedRecord, type TransactionContext } from '@stendar/control/resources';
+import { type TransactionContext, type StoredRow } from '@stendar/control/resources';
 import { ConnectionsIdempotencyBindingSchema, type ConnectionsIdempotencyTarget } from './index.js';
 import {
   CONNECTIONS_TABLES,
@@ -18,21 +18,22 @@ export type ConnectionsIdempotencyClassification =
 const bindingColumns =
   'principal_kind, principal_id, workspace_id, operation_id, operation_contract_digest, idempotency_key, intent_digest, target_kind, target_id, caller_request_id, created_at';
 
-const bindingFromRow = storedRecord(
-  'connection',
-  (row): ConnectionsIdempotencyBinding =>
-    parseStored('idempotency_binding', row.idempotency_key, ConnectionsIdempotencyBindingSchema, {
-      principal: { kind: row.principal_kind, id: row.principal_id },
-      workspaceId: row.workspace_id,
-      operationId: row.operation_id,
-      operationContractDigest: row.operation_contract_digest,
-      idempotencyKey: row.idempotency_key,
-      intentDigest: row.intent_digest,
-      target: { kind: row.target_kind, id: row.target_id },
-      callerRequestId: row.caller_request_id,
-      createdAt: row.created_at,
-    }),
-);
+const bindingFromRow = (row: StoredRow) =>
+  row.decode(
+    'connection',
+    (row): ConnectionsIdempotencyBinding =>
+      parseStored('idempotency_binding', row.idempotency_key, ConnectionsIdempotencyBindingSchema, {
+        principal: { kind: row.principal_kind, id: row.principal_id },
+        workspaceId: row.workspace_id,
+        operationId: row.operation_id,
+        operationContractDigest: row.operation_contract_digest,
+        idempotencyKey: row.idempotency_key,
+        intentDigest: row.intent_digest,
+        target: { kind: row.target_kind, id: row.target_id },
+        callerRequestId: row.caller_request_id,
+        createdAt: row.created_at,
+      }),
+  );
 
 export const lookupConnectionsIdempotencyBinding = (
   context: TransactionContext,

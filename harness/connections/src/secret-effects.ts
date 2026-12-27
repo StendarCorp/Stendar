@@ -3,7 +3,7 @@ import {
   isTerminalSecretEffectState,
   SECRET_EFFECT_KINDS,
   SECRET_EFFECT_STATES,
-  storedRecord,
+  type StoredRow,
   type SecretEffectKind,
   type SecretEffectState,
   type TransactionContext,
@@ -26,22 +26,23 @@ import {
 const secretEffectColumns =
   'secret_effect_id, workspace_id, kind, state, credential_handle, request_id, connection_id, created_at, updated_at, version';
 
-const secretEffectFromRow = storedRecord(
-  'connection',
-  (row): SecretEffectRecord =>
-    parseStored('secret_effect', row.secret_effect_id, SecretEffectRecordSchema, {
-      secretEffectId: row.secret_effect_id,
-      workspaceId: row.workspace_id,
-      kind: row.kind,
-      state: row.state,
-      credentialHandle: row.credential_handle,
-      requestId: row.request_id,
-      connectionId: row.connection_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      version: row.version,
-    }),
-);
+const secretEffectFromRow = (row: StoredRow) =>
+  row.decode(
+    'connection',
+    (row): SecretEffectRecord =>
+      parseStored('secret_effect', row.secret_effect_id, SecretEffectRecordSchema, {
+        secretEffectId: row.secret_effect_id,
+        workspaceId: row.workspace_id,
+        kind: row.kind,
+        state: row.state,
+        credentialHandle: row.credential_handle,
+        requestId: row.request_id,
+        connectionId: row.connection_id,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        version: row.version,
+      }),
+  );
 
 export const readSecretEffect = (
   context: TransactionContext,
@@ -172,4 +173,4 @@ export const listUnfinishedSecretEffects = (
       context,
       `SELECT ${secretEffectColumns} FROM ${CONNECTIONS_TABLES.secretEffects} WHERE ${unfinishedCondition} ORDER BY created_at, secret_effect_id`,
     )
-    .allOrNone(secretEffectFromRow);
+    .map((row) => secretEffectFromRow(row));

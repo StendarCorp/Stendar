@@ -5,8 +5,7 @@ import { z } from 'zod';
 import {
   countIs,
   damaged,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type StorageTransactionError,
   type TransactionContext,
@@ -160,18 +159,19 @@ export const acquireAuthenticationAdmissionController = (): Effect.Effect<
     (controller) => controller.close(),
   );
 
-const failedAttemptCountOfRow = storedColumn('user', 'failed_attempt_count', z.number());
+const failedAttemptCountOfRow = (row: StoredRow) =>
+  row.column('user', 'failed_attempt_count', z.number());
 
-const admissionTokenFromRow = storedRecord('user', (row): AdmissionToken => {
-  if (typeof row.admitted_version !== 'number' || typeof row.admitted_epoch !== 'string') {
-    throw new RefusedValueError('credential verification admission token is invalid');
-  }
-  return { epoch: row.admitted_epoch, version: row.admitted_version };
-});
+const admissionTokenFromRow = (row: StoredRow) =>
+  row.decode('user', (row): AdmissionToken => {
+    if (typeof row.admitted_version !== 'number' || typeof row.admitted_epoch !== 'string') {
+      throw new RefusedValueError('credential verification admission token is invalid');
+    }
+    return { epoch: row.admitted_epoch, version: row.admitted_version };
+  });
 
-const admissionStateFromRow = storedRecord(
-  'user',
-  (row): { readonly notBefore: number | null; readonly version: number } => {
+const admissionStateFromRow = (row: StoredRow) =>
+  row.decode('user', (row): { readonly notBefore: number | null; readonly version: number } => {
     if (row.not_before_milliseconds !== null && typeof row.not_before_milliseconds !== 'number') {
       throw new RefusedValueError('credential verification cooldown is invalid');
     }
@@ -179,8 +179,7 @@ const admissionStateFromRow = storedRecord(
       throw new RefusedValueError('credential verification admission version is missing');
     }
     return { notBefore: row.not_before_milliseconds, version: row.admission_version };
-  },
-);
+  });
 
 export const createAuthenticationThrottle = (input: {
   readonly resource: ProductDatabaseResource;
@@ -244,7 +243,7 @@ export const createAuthenticationThrottle = (input: {
               [id, token.version, token.epoch],
             );
           }
-          if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
+          if (!countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)) {
             throw new TypeError('credential verification completion token is stale');
           }
         }),
@@ -269,13 +268,13 @@ export const createAuthenticationThrottle = (input: {
             if (leftover !== undefined) {
               recordFailedAttempt(context, id, admissionTokenFromRow(leftover), now);
             }
-            const { notBefore, version } = input.access
-              .queryRows(
+            const { notBefore, version } = admissionStateFromRow(
+              input.access.queryRows(
                 context,
                 'SELECT not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle WHERE human_id = ?',
                 [id],
-              )
-              .only(admissionStateFromRow);
+              ).only,
+            );
             if (notBefore !== null && (clockUncertain || now < notBefore)) {
               return { kind: 'cooldown', notBefore } as const;
             }
@@ -284,7 +283,7 @@ export const createAuthenticationThrottle = (input: {
               'UPDATE stendar_identity_authentication_throttle SET admission_version = admission_version + 1, admitted_version = admission_version + 1, admitted_epoch = ? WHERE human_id = ? AND admission_version = ? AND admitted_version IS NULL',
               [epoch, id, version],
             );
-            return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+            return countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)
               ? ({
                   kind: 'admitted',
                   token: { epoch, version: version + 1 },

@@ -51,7 +51,7 @@ import {
 } from '../lifecycle/index.js';
 import {
   damaged,
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type TransactionContext,
   type TrustedClockResource,
@@ -313,15 +313,16 @@ export const policyBudgetCapacityRequests = (input: {
     count: input.facts.count,
   }));
 
-const proposerCredentialFromRow = storedRecord('credential', (row) =>
-  z
-    .object({
-      revoked_at: z.string().nullable(),
-      revocation_version: z.number().int().positive(),
-      expires_at: z.string().refine((instant) => Number.isFinite(Date.parse(instant))),
-    })
-    .parse(row),
-);
+const proposerCredentialFromRow = (row: StoredRow) =>
+  row.decode('credential', (row) =>
+    z
+      .object({
+        revoked_at: z.string().nullable(),
+        revocation_version: z.number().int().positive(),
+        expires_at: z.string().refine((instant) => Number.isFinite(Date.parse(instant))),
+      })
+      .parse(row),
+  );
 
 export const proposerCredentialCurrent = (
   context: TransactionContext,

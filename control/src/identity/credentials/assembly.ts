@@ -11,7 +11,6 @@ import {
 import {
   attemptRead,
   countIs,
-  storedRecord,
   type StoredRow,
   type TransactionContext,
 } from '../../resources/index.js';
@@ -321,33 +320,38 @@ export const sealCredentialSecret = (secret: string): RevealedCredentialSecret |
   return sealed;
 };
 
-const verifierOfRow = storedRecord('credential', ({ verifier }): Uint8Array => {
-  if (verifier instanceof Uint8Array && verifier.byteLength === 32) return new Uint8Array(verifier);
-  throw new RefusedValueError('invalid credential verifier');
-});
+const verifierOfRow = (row: StoredRow) =>
+  row.decode('credential', ({ verifier }): Uint8Array => {
+    if (verifier instanceof Uint8Array && verifier.byteLength === 32)
+      return new Uint8Array(verifier);
+    throw new RefusedValueError('invalid credential verifier');
+  });
 
-const scopesOfRow = storedRecord('credential', (row): readonly string[] =>
-  z.array(z.string()).parse(parseJsonAnySpelling(z.string().parse(row.scopes_json))),
-);
+const scopesOfRow = (row: StoredRow) =>
+  row.decode('credential', (row): readonly string[] =>
+    z.array(z.string()).parse(parseJsonAnySpelling(z.string().parse(row.scopes_json))),
+  );
 
-const credentialIdOfRow = storedRecord('credential', (row): CredentialId => {
-  if (typeof row.id !== 'string') throw new RefusedValueError('stored credential has no ID');
-  return credentialId(row.id);
-});
+const credentialIdOfRow = (row: StoredRow) =>
+  row.decode('credential', (row): CredentialId => {
+    if (typeof row.id !== 'string') throw new RefusedValueError('stored credential has no ID');
+    return credentialId(row.id);
+  });
 
-const listedPrincipalFromRow = storedRecord(
-  'user',
-  (row): ListedPrincipal =>
-    ListedPrincipalSchema.parse({
-      id: row.id,
-      kind: row.kind,
-      displayName: row.display_name,
-      decidingHumanId: row.deciding_human_id,
-      decisionReference: row.decision_reference,
-      createdAt: row.created_at,
-      revocationVersion: row.revocation_version,
-    }),
-);
+const listedPrincipalFromRow = (row: StoredRow) =>
+  row.decode(
+    'user',
+    (row): ListedPrincipal =>
+      ListedPrincipalSchema.parse({
+        id: row.id,
+        kind: row.kind,
+        displayName: row.display_name,
+        decidingHumanId: row.deciding_human_id,
+        decisionReference: row.decision_reference,
+        createdAt: row.created_at,
+        revocationVersion: row.revocation_version,
+      }),
+  );
 
 interface StoredCredential {
   readonly id: CredentialId;
@@ -460,58 +464,60 @@ export const createCredentialOwner = (input: {
       [id, DEFAULT_WORKSPACE_ID],
     ).length === 1;
 
-  const credentialFromRow = storedRecord('credential', (row, sealed): StoredCredential => {
-    if (
-      typeof row.id !== 'string' ||
-      typeof row.principal_id !== 'string' ||
-      (row.kind !== 'agent' && row.kind !== 'automation') ||
-      typeof row.expires_at !== 'string' ||
-      typeof row.issued_at !== 'string' ||
-      typeof row.workspace_id !== 'string' ||
-      !Number.isSafeInteger(row.revocation_version) ||
-      Number(row.revocation_version) < 1 ||
-      !Number.isSafeInteger(row.version) ||
-      Number(row.version) < 1
-    ) {
-      throw new RefusedValueError('invalid credential record');
-    }
-    const scopes = readScopes(sealed, closed);
-    const verifier = attemptRead(() => verifierOfRow(sealed));
-    const osAccount = storedOsAccount(row);
-    if (osAccount.kind === 'malformed') {
-      throw new RefusedValueError('invalid credential operating system account');
-    }
-    return {
-      id: credentialId(row.id),
-      principalId: principalId(row.principal_id),
-      kind: row.kind,
-      verifier: verifier.kind === 'read' ? verifier.fact : undefined,
-      scopes: scopes.scopes,
-      scopesLegal: scopes.legal,
-      expiresAt: row.expires_at,
-      issuedAt: row.issued_at,
-      revocationVersion: Number(row.revocation_version),
-      revoked: row.revoked_at !== null && row.revoked_at !== undefined,
-      version: Number(row.version),
-      workspaceId: row.workspace_id === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_ID : undefined,
-      osAccount: osAccount.kind === 'bound' ? osAccount.account : undefined,
-    };
-  });
-
-  const listedCredentialFromRow = storedRecord(
-    'credential',
-    (row, sealed): ListedCredential =>
-      ListedCredentialSchema.parse({
-        id: row.id,
-        principalId: row.principal_id,
-        scopes: readScopes(sealed, closed).scopes,
+  const credentialFromRow = (row: StoredRow) =>
+    row.decode('credential', (row, sealed): StoredCredential => {
+      if (
+        typeof row.id !== 'string' ||
+        typeof row.principal_id !== 'string' ||
+        (row.kind !== 'agent' && row.kind !== 'automation') ||
+        typeof row.expires_at !== 'string' ||
+        typeof row.issued_at !== 'string' ||
+        typeof row.workspace_id !== 'string' ||
+        !Number.isSafeInteger(row.revocation_version) ||
+        Number(row.revocation_version) < 1 ||
+        !Number.isSafeInteger(row.version) ||
+        Number(row.version) < 1
+      ) {
+        throw new RefusedValueError('invalid credential record');
+      }
+      const scopes = readScopes(sealed, closed);
+      const verifier = attemptRead(() => verifierOfRow(sealed));
+      const osAccount = storedOsAccount(row);
+      if (osAccount.kind === 'malformed') {
+        throw new RefusedValueError('invalid credential operating system account');
+      }
+      return {
+        id: credentialId(row.id),
+        principalId: principalId(row.principal_id),
+        kind: row.kind,
+        verifier: verifier.kind === 'read' ? verifier.fact : undefined,
+        scopes: scopes.scopes,
+        scopesLegal: scopes.legal,
         expiresAt: row.expires_at,
         issuedAt: row.issued_at,
-        revocationVersion: row.revocation_version,
+        revocationVersion: Number(row.revocation_version),
         revoked: row.revoked_at !== null && row.revoked_at !== undefined,
-        ...listedOsAccount(row),
-      }),
-  );
+        version: Number(row.version),
+        workspaceId: row.workspace_id === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_ID : undefined,
+        osAccount: osAccount.kind === 'bound' ? osAccount.account : undefined,
+      };
+    });
+
+  const listedCredentialFromRow = (row: StoredRow) =>
+    row.decode(
+      'credential',
+      (row, sealed): ListedCredential =>
+        ListedCredentialSchema.parse({
+          id: row.id,
+          principalId: row.principal_id,
+          scopes: readScopes(sealed, closed).scopes,
+          expiresAt: row.expires_at,
+          issuedAt: row.issued_at,
+          revocationVersion: row.revocation_version,
+          revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+          ...listedOsAccount(row),
+        }),
+    );
 
   const loadCredential = (
     context: TransactionContext,
@@ -757,7 +763,7 @@ export const createCredentialOwner = (input: {
         'UPDATE stendar_identity_credentials SET scopes_json = ?, version = version + 1 WHERE id = ? AND revoked_at IS NULL AND version = ?',
         [scopesColumn(scopes), request.credentialId, expectedVersion],
       );
-      if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
+      if (!countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)) {
         return {
           kind: 'rejected',
           reason: request.expectedVersion === undefined ? 'revoked' : 'stale-version',
@@ -803,7 +809,7 @@ export const createCredentialOwner = (input: {
       );
       const changes = input.access.queryRows(context, 'SELECT changes() AS count');
       const updated = loadCredential(context, request.credentialId);
-      if (changes.only(countIs(1)) && updated?.revoked === true) {
+      if (countIs(changes.only, 1) && updated?.revoked === true) {
         return {
           kind: 'revoked',
           credentialId: request.credentialId,
@@ -863,15 +869,15 @@ export const createCredentialOwner = (input: {
     listPrincipals: (context: TransactionContext, reader: CredentialReader): ListedPrincipals =>
       ListedPrincipalsSchema.parse({
         kind: 'principals',
-        principals: listPrincipalRows(context, reader).allOrNone(listedPrincipalFromRow),
+        principals: listPrincipalRows(context, reader).map((row) => listedPrincipalFromRow(row)),
       }),
     listCredentials: (
       context: TransactionContext,
       reader: CredentialReader,
       only?: ListedCredentialsOnly,
     ): ListedCredentials => {
-      const credentials = listCredentialRows(context, reader, only).allOrNone(
-        listedCredentialFromRow,
+      const credentials = listCredentialRows(context, reader, only).map((row) =>
+        listedCredentialFromRow(row),
       );
       return ListedCredentialsSchema.parse(
         only?.kind === 'agent-name'
@@ -925,7 +931,7 @@ export const activeCredentialsWithTerms = (
         input.limit,
       ],
     )
-    .allOrNone(credentialIdOfRow);
+    .map((row) => credentialIdOfRow(row));
 };
 
 type CredentialIssueRequest = Parameters<CredentialOwner['issueCredential']>[1];

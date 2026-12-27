@@ -7,7 +7,7 @@ import type {
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import { storedColumn, storedRecord, type TransactionContext } from '../../resources/index.js';
+import { type TransactionContext, type StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
 
@@ -99,48 +99,51 @@ export type Ownership =
       readonly reason: 'no-owner-recorded' | 'owner-inactive' | 'owner-association-missing';
     };
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+const countOfRow = (row: StoredRow) => row.column('count', 'count', z.number().int().nonnegative());
 
 const isEstablishment = (value: unknown): value is OwnerEstablishment =>
   OWNER_ESTABLISHMENTS.some((candidate) => candidate === value);
 
-const associationIdOfRow = storedRecord('credential', (row): string => {
-  if (typeof row.id !== 'string') throw new RefusedValueError('invalid owner association record');
-  return row.id;
-});
+const associationIdOfRow = (row: StoredRow) =>
+  row.decode('credential', (row): string => {
+    if (typeof row.id !== 'string') throw new RefusedValueError('invalid owner association record');
+    return row.id;
+  });
 
-const ownerFromRow = storedRecord(
-  'user',
-  (
-    row,
-  ): {
-    readonly ownerId: HumanId;
-    readonly establishedBy: OwnerEstablishment;
-    readonly active: boolean;
-  } => {
-    if (
-      typeof row.principal_id !== 'string' ||
-      !isEstablishment(row.established_by) ||
-      (row.authority_state !== 'active' && row.authority_state !== 'inactive')
-    ) {
-      throw new RefusedValueError('invalid owner record');
-    }
-    return {
-      ownerId: humanId(row.principal_id),
-      establishedBy: row.established_by,
-      active: row.authority_state === 'active',
-    };
-  },
-);
+const ownerFromRow = (row: StoredRow) =>
+  row.decode(
+    'user',
+    (
+      row,
+    ): {
+      readonly ownerId: HumanId;
+      readonly establishedBy: OwnerEstablishment;
+      readonly active: boolean;
+    } => {
+      if (
+        typeof row.principal_id !== 'string' ||
+        !isEstablishment(row.established_by) ||
+        (row.authority_state !== 'active' && row.authority_state !== 'inactive')
+      ) {
+        throw new RefusedValueError('invalid owner record');
+      }
+      return {
+        ownerId: humanId(row.principal_id),
+        establishedBy: row.established_by,
+        active: row.authority_state === 'active',
+      };
+    },
+  );
 
-const memberAuthorityFromRow = storedRecord('user', (row) =>
-  z
-    .object({
-      authority_state: z.enum(['active', 'inactive']),
-      authority_epoch: z.number().int(),
-    })
-    .parse(row),
-);
+const memberAuthorityFromRow = (row: StoredRow) =>
+  row.decode('user', (row) =>
+    z
+      .object({
+        authority_state: z.enum(['active', 'inactive']),
+        authority_epoch: z.number().int(),
+      })
+      .parse(row),
+  );
 
 const passphraseAssociationOf = (
   context: TransactionContext,
@@ -160,9 +163,9 @@ export const readOwnership = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
 ): Ownership => {
-  const humans = access
-    .queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`)
-    .only(countOfRow);
+  const humans = countOfRow(
+    access.queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`).only,
+  );
   if (humans === 0) return { kind: 'not-enrolled' };
   const row = access.queryRows(
     context,
@@ -220,19 +223,19 @@ export const ownerSelectionCandidacy = (
   access: IdentityPersistenceAccess,
   candidate: HumanId,
 ): OwnerSelectionCandidacy => {
-  const owners = access
-    .queryRows(context, `SELECT COUNT(*) AS count FROM ${ownerTable}`)
-    .only(countOfRow);
+  const owners = countOfRow(
+    access.queryRows(context, `SELECT COUNT(*) AS count FROM ${ownerTable}`).only,
+  );
   if (owners !== 0) {
     return { kind: 'refused', reason: 'owner-already-recorded' };
   }
-  const eligible = access
-    .queryRows(
+  const eligible = countOfRow(
+    access.queryRows(
       context,
       `SELECT COUNT(*) AS count FROM ${humansTable} h WHERE h.id = ? AND ${eligibleMember('h')}`,
       [candidate],
-    )
-    .only(countOfRow);
+    ).only,
+  );
   return eligible === 1 ? { kind: 'eligible' } : { kind: 'refused', reason: 'not-eligible' };
 };
 

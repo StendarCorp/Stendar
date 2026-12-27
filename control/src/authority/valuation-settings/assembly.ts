@@ -8,7 +8,7 @@ import {
 import { safeTokenCheck } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
 import {
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type StoredRows,
   type TransactionContext,
@@ -89,16 +89,17 @@ const storedSettingSchema = ValuationSettingSchema.extend({
   version: ValuationSettingSchema.shape.version.positive(),
 });
 
-const settingFromRow = storedRecord('valuation', (row): ValuationSetting => {
-  const parsed = storedSettingSchema.safeParse({
-    asset: row.asset,
-    connectorId: row.connector_id,
-    enabled: row.enabled === 1 ? true : row.enabled === 0 ? false : row.enabled,
-    version: row.version,
+const settingFromRow = (row: StoredRow) =>
+  row.decode('valuation', (row): ValuationSetting => {
+    const parsed = storedSettingSchema.safeParse({
+      asset: row.asset,
+      connectorId: row.connector_id,
+      enabled: row.enabled === 1 ? true : row.enabled === 0 ? false : row.enabled,
+      version: row.version,
+    });
+    if (!parsed.success) throw new ValuationSettingsStoredFactError({ cause: parsed.error });
+    return parsed.data;
   });
-  if (!parsed.success) throw new ValuationSettingsStoredFactError({ cause: parsed.error });
-  return parsed.data;
-});
 
 export const readValuationSettings = (
   context: TransactionContext,

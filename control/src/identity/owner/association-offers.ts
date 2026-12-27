@@ -2,7 +2,7 @@ import { RefusedValueError } from '../../contracts/index.js';
 import { randomBytes } from 'node:crypto';
 import type { AuditRecordInput } from '../../audit/index.js';
 import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
-import { storedRecord, type TransactionContext } from '../../resources/index.js';
+import { type TransactionContext, type StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';
@@ -154,40 +154,41 @@ const text = (value: unknown, field: string): string => {
 const textOrNull = (value: unknown, field: string): string | null =>
   value === null ? null : text(value, field);
 
-const offerOf = storedRecord('credential', (row): AssociationOffer => {
-  if (!member(ASSOCIATION_OFFER_ACCESS, row.access)) {
-    throw new RefusedValueError('invalid association offer access');
-  }
-  if (!member(ASSOCIATION_OFFER_CONFIRMATIONS, row.confirmation)) {
-    throw new RefusedValueError('invalid association offer confirmation');
-  }
-  if (!member(ASSOCIATION_OFFER_STATES, row.state)) {
-    throw new RefusedValueError('invalid association offer state');
-  }
-  const epoch = row.owner_authority_epoch;
-  if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) {
-    throw new RefusedValueError('invalid association offer authority epoch');
-  }
-  return {
-    id: text(row.id, 'id'),
-    principalId: text(row.principal_id, 'principal'),
-    credentialKind: text(row.credential_kind, 'credential kind'),
-    credentialRef: text(row.credential_ref, 'credential'),
-    access: row.access,
-    expiresAt: textOrNull(row.expires_at, 'expiry'),
-    termsJson: text(row.terms_json, 'terms'),
-    termsDigest: text(row.terms_digest, 'terms digest'),
-    confirmation: row.confirmation,
-    ownerAuthorityEpoch: epoch,
-    createdAt: text(row.created_at, 'creation time'),
-    offerExpiresAt: text(row.offer_expires_at, 'offer expiry'),
-    decisionOperationId: text(row.decision_operation_id, 'decision operation'),
-    decisionInputDigest: text(row.decision_input_digest, 'decision digest'),
-    state: row.state,
-    resolvedAt: textOrNull(row.resolved_at, 'resolution time'),
-    associationId: textOrNull(row.association_id, 'association'),
-  };
-});
+const offerOf = (row: StoredRow) =>
+  row.decode('credential', (row): AssociationOffer => {
+    if (!member(ASSOCIATION_OFFER_ACCESS, row.access)) {
+      throw new RefusedValueError('invalid association offer access');
+    }
+    if (!member(ASSOCIATION_OFFER_CONFIRMATIONS, row.confirmation)) {
+      throw new RefusedValueError('invalid association offer confirmation');
+    }
+    if (!member(ASSOCIATION_OFFER_STATES, row.state)) {
+      throw new RefusedValueError('invalid association offer state');
+    }
+    const epoch = row.owner_authority_epoch;
+    if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) {
+      throw new RefusedValueError('invalid association offer authority epoch');
+    }
+    return {
+      id: text(row.id, 'id'),
+      principalId: text(row.principal_id, 'principal'),
+      credentialKind: text(row.credential_kind, 'credential kind'),
+      credentialRef: text(row.credential_ref, 'credential'),
+      access: row.access,
+      expiresAt: textOrNull(row.expires_at, 'expiry'),
+      termsJson: text(row.terms_json, 'terms'),
+      termsDigest: text(row.terms_digest, 'terms digest'),
+      confirmation: row.confirmation,
+      ownerAuthorityEpoch: epoch,
+      createdAt: text(row.created_at, 'creation time'),
+      offerExpiresAt: text(row.offer_expires_at, 'offer expiry'),
+      decisionOperationId: text(row.decision_operation_id, 'decision operation'),
+      decisionInputDigest: text(row.decision_input_digest, 'decision digest'),
+      state: row.state,
+      resolvedAt: textOrNull(row.resolved_at, 'resolution time'),
+      associationId: textOrNull(row.association_id, 'association'),
+    };
+  });
 
 const columns =
   'id, principal_id, credential_kind, credential_ref, access, expires_at, terms_json, terms_digest, confirmation, owner_authority_epoch, created_at, offer_expires_at, decision_operation_id, decision_input_digest, state, resolved_at, association_id';
@@ -241,7 +242,7 @@ export const listPendingAssociationOffers = (
         input.limit,
       ],
     )
-    .allOrNone(offerOf);
+    .map((row) => offerOf(row));
 
 export const insertAssociationOffer = (
   context: TransactionContext,

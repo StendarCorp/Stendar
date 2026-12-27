@@ -24,8 +24,6 @@ import {
 import {
   attemptRead,
   damaged,
-  storedColumn,
-  storedRecord,
   type AttemptedRead,
   type LogSubject,
   type ProductDatabaseResource,
@@ -534,23 +532,24 @@ const requireIdentifier = <A>(
   }
 };
 
-const planFromRow = storedRecord('plan', (row): StoredPlan => {
-  const id = storedText(row.id);
-  return parseStored('plan', id, StoredPlanSchema, {
-    id: row.id,
-    principalKind: row.principal_kind,
-    principalId: row.principal_id,
-    workspaceId: row.workspace_id,
-    effectType: row.effect_type,
-    envelope: jsonColumn(row.envelope_json, 'plan', id),
-    digest: row.digest,
-    effectFacts: jsonColumn(row.effect_facts_json, 'plan', id),
-    preview: jsonColumn(row.preview_json, 'plan', id),
-    executionPosture: row.execution_posture,
-    validUntil: row.valid_until,
-    createdAt: row.created_at,
+const planFromRow = (row: StoredRow) =>
+  row.decode('plan', (row): StoredPlan => {
+    const id = storedText(row.id);
+    return parseStored('plan', id, StoredPlanSchema, {
+      id: row.id,
+      principalKind: row.principal_kind,
+      principalId: row.principal_id,
+      workspaceId: row.workspace_id,
+      effectType: row.effect_type,
+      envelope: jsonColumn(row.envelope_json, 'plan', id),
+      digest: row.digest,
+      effectFacts: jsonColumn(row.effect_facts_json, 'plan', id),
+      preview: jsonColumn(row.preview_json, 'plan', id),
+      executionPosture: row.execution_posture,
+      validUntil: row.valid_until,
+      createdAt: row.created_at,
+    });
   });
-});
 
 const coverageFromRow = (row: StoredColumns): unknown =>
   row.coverage_kind === 'standing_authorization'
@@ -769,21 +768,27 @@ export const storePlan = (context: TransactionContext, input: StorePlanInput): S
 const idempotencyBindingColumns =
   'principal_kind, principal_id, workspace_id, operation_id, operation_contract_digest, idempotency_key, intent_digest, target_kind, target_id, caller_request_id, created_at';
 
-const idempotencyBindingFromRow = storedRecord(
-  recordKinds.idempotency_binding,
-  (row): IdempotencyBinding =>
-    parseStored('idempotency_binding', storedText(row.idempotency_key), IdempotencyBindingSchema, {
-      principal: { kind: row.principal_kind, id: row.principal_id },
-      workspaceId: row.workspace_id,
-      operationId: row.operation_id,
-      operationContractDigest: row.operation_contract_digest,
-      idempotencyKey: row.idempotency_key,
-      intentDigest: row.intent_digest,
-      target: { kind: row.target_kind, id: row.target_id },
-      callerRequestId: row.caller_request_id,
-      createdAt: row.created_at,
-    }),
-);
+const idempotencyBindingFromRow = (row: StoredRow) =>
+  row.decode(
+    recordKinds.idempotency_binding,
+    (row): IdempotencyBinding =>
+      parseStored(
+        'idempotency_binding',
+        storedText(row.idempotency_key),
+        IdempotencyBindingSchema,
+        {
+          principal: { kind: row.principal_kind, id: row.principal_id },
+          workspaceId: row.workspace_id,
+          operationId: row.operation_id,
+          operationContractDigest: row.operation_contract_digest,
+          idempotencyKey: row.idempotency_key,
+          intentDigest: row.intent_digest,
+          target: { kind: row.target_kind, id: row.target_id },
+          callerRequestId: row.caller_request_id,
+          createdAt: row.created_at,
+        },
+      ),
+  );
 
 export const lookupIdempotencyBinding = (
   context: TransactionContext,
@@ -869,10 +874,11 @@ export const readActionRow = (
   return row === null ? null : actionFromRow(row);
 };
 
-const actionFromRow = storedRecord('action', (row): ActionRow => {
-  const id = storedText(row.id);
-  return parseStored('action', id, ActionRowSchema, actionFactsFromRow(row, id));
-});
+const actionFromRow = (row: StoredRow) =>
+  row.decode('action', (row): ActionRow => {
+    const id = storedText(row.id);
+    return parseStored('action', id, ActionRowSchema, actionFactsFromRow(row, id));
+  });
 
 type ActionLifecycleFields = Pick<ActionRecord, 'state' | 'terminalCause' | 'pendingReason'>;
 
@@ -1129,7 +1135,7 @@ export const transitionAction = (
   );
   const changed = input.access
     .queryRows(context, 'SELECT changes() AS count')
-    .only(storedColumn('count', 'count', nonnegativeInteger));
+    .only.column('count', 'count', nonnegativeInteger);
   if (changed !== 1) throw conflict(readActionVersion(context, input));
   return requireStoredAction(context, input.access, input.actionId);
 };
@@ -1290,7 +1296,7 @@ export const listActionsForPrincipal = (
     ],
   );
   const actions = rows
-    .allOrNone((row) => row)
+    .map((row) => row)
     .slice(0, limit)
     .map(actionFromRow);
   const last = actions[actions.length - 1];
@@ -1311,9 +1317,10 @@ export const listActionsForPrincipal = (
   };
 };
 
-const actionVersionFromRow = storedRecord('action', (row): number =>
-  parseStored('action', storedText(row.id), positiveInteger, row.version),
-);
+const actionVersionFromRow = (row: StoredRow) =>
+  row.decode('action', (row): number =>
+    parseStored('action', storedText(row.id), positiveInteger, row.version),
+  );
 
 export const readActionVersion = (
   context: TransactionContext,
@@ -1338,7 +1345,7 @@ export const listNonTerminalActions = (
       context,
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE state NOT IN (${sqlList(TERMINAL_ACTION_STATES)}) ORDER BY created_at ASC, id ASC`,
     )
-    .each(actionFromRow);
+    .each((row) => actionFromRow(row));
 
 export const listActionsInStates = (
   context: TransactionContext,
@@ -1353,7 +1360,7 @@ export const listActionsInStates = (
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE state IN (${input.states.map(() => '?').join(', ')}) ORDER BY created_at ASC, id ASC`,
       input.states,
     )
-    .each(actionFromRow);
+    .each((row) => actionFromRow(row));
 
 export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
 
@@ -1386,18 +1393,17 @@ export interface WaitingPosition {
   readonly action: WaitingAction | 'unreadable';
 }
 
-const waitingActionFromRow = storedRecord(
-  'action',
-  (row): WaitingAction => WaitingActionSchema.parse(row),
-);
+const waitingActionFromRow = (row: StoredRow) =>
+  row.decode('action', (row): WaitingAction => WaitingActionSchema.parse(row));
 
-const waitingPositionFromRow = storedRecord('action', (columns, row): WaitingPosition => {
-  const waiting = attemptRead(() => waitingActionFromRow(row));
-  return {
-    position: z.number().parse(columns.position),
-    action: waiting.kind === 'read' ? waiting.fact : waiting.kind,
-  };
-});
+const waitingPositionFromRow = (row: StoredRow) =>
+  row.decode('action', (columns, row): WaitingPosition => {
+    const waiting = attemptRead(() => waitingActionFromRow(row));
+    return {
+      position: z.number().parse(columns.position),
+      action: waiting.kind === 'read' ? waiting.fact : waiting.kind,
+    };
+  });
 
 export const waitingActionsBefore = (
   context: TransactionContext,
@@ -1417,7 +1423,7 @@ export const waitingActionsBefore = (
       `WITH waiting AS (${newest} ORDER BY position DESC LIMIT ?) SELECT waiting.position, action.id, action.workspace_id, action.principal_kind, action.principal_id, CASE WHEN json_valid(plan.effect_facts_json) AND json_type(plan.effect_facts_json, '$.bindingId') = 'text' THEN json_extract(plan.effect_facts_json, '$.bindingId') END AS binding_id FROM waiting JOIN ${recordsTable} AS action ON action.rowid = waiting.position LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id ORDER BY waiting.position DESC`,
       [...EXPIRING_ACTION_STATES.flatMap(() => [input.position, input.limit]), input.limit],
     )
-    .allOrNone(waitingPositionFromRow);
+    .map((row) => waitingPositionFromRow(row));
 };
 
 const ExpiryCandidateSchema = z
@@ -1434,25 +1440,26 @@ export type ExpiryCandidate = z.infer<typeof ExpiryCandidateSchema> & {
   readonly planValidUntil: StoredPlan['validUntil'];
 };
 
-const expiryCandidateFromRow = storedRecord('expiry', (row): ExpiryCandidate => {
-  const id = storedText(row.id);
-  const candidate = parseStored('action', id, ExpiryCandidateSchema, {
-    id: row.id,
-    version: row.version,
-    state: row.state,
-    coverageKind: row.coverage_kind,
-    approvalValidity: approvalValidityFromRow(row, id),
+const expiryCandidateFromRow = (row: StoredRow) =>
+  row.decode('expiry', (row): ExpiryCandidate => {
+    const id = storedText(row.id);
+    const candidate = parseStored('action', id, ExpiryCandidateSchema, {
+      id: row.id,
+      version: row.version,
+      state: row.state,
+      coverageKind: row.coverage_kind,
+      approvalValidity: approvalValidityFromRow(row, id),
+    });
+    return {
+      ...candidate,
+      planValidUntil: parseStored(
+        'plan',
+        storedText(row.plan_id),
+        StoredPlanSchema.shape.validUntil,
+        row.plan_valid_until,
+      ),
+    };
   });
-  return {
-    ...candidate,
-    planValidUntil: parseStored(
-      'plan',
-      storedText(row.plan_id),
-      StoredPlanSchema.shape.validUntil,
-      row.plan_valid_until,
-    ),
-  };
-});
 
 const sqliteTimeRoundingMarginMilliseconds = 1_000;
 
@@ -1475,7 +1482,7 @@ export const listExpiryCandidates = (
         possiblyDueHorizonSeconds(input.nowMilliseconds),
       ],
     )
-    .each(expiryCandidateFromRow);
+    .each((row) => expiryCandidateFromRow(row));
 
 export const listOpenActionsForBinding = (
   context: TransactionContext,
@@ -1487,7 +1494,7 @@ export const listOpenActionsForBinding = (
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE plan_id IN (SELECT id FROM ${plansTable} WHERE json_extract(effect_facts_json, '$.bindingId') = ?) AND state NOT IN (${sqlList(TERMINAL_ACTION_STATES)}) ORDER BY created_at ASC, id ASC`,
       [input.bindingId],
     )
-    .allOrNone(actionFromRow)
+    .map((row) => actionFromRow(row))
     .map((action) => ({ actionId: action.record.id, state: action.record.state }));
 
 export const recoverActionByBinding = (
@@ -1558,17 +1565,18 @@ const sameClaim = (stored: ActionClaim, presented: ActionClaim): boolean =>
 
 const claimColumns = 'action_id, admission_epoch, execution_generation, instance_id, claimed_at';
 
-const claimFromRow = storedRecord(
-  'action start',
-  (row): ActionClaim =>
-    parseStored('claim', storedText(row.action_id), ActionClaimSchema, {
-      actionId: row.action_id,
-      admissionEpoch: row.admission_epoch,
-      executionGeneration: row.execution_generation,
-      instanceId: row.instance_id,
-      claimedAt: row.claimed_at,
-    }),
-);
+const claimFromRow = (row: StoredRow) =>
+  row.decode(
+    'action start',
+    (row): ActionClaim =>
+      parseStored('claim', storedText(row.action_id), ActionClaimSchema, {
+        actionId: row.action_id,
+        admissionEpoch: row.admission_epoch,
+        executionGeneration: row.execution_generation,
+        instanceId: row.instance_id,
+        claimedAt: row.claimed_at,
+      }),
+  );
 
 export const readActiveClaim = (
   context: TransactionContext,
@@ -1685,22 +1693,23 @@ export const releaseClaim = (
 const attemptColumns =
   'id, action_id, kind, ordinal, correlation_id, admission_epoch, execution_generation, execution_posture, status, created_at';
 
-const attemptFromRow = storedRecord(
-  'attempt',
-  (row): ActionAttempt =>
-    parseStored('attempt', storedText(row.id), ActionAttemptSchema, {
-      id: row.id,
-      actionId: row.action_id,
-      kind: row.kind,
-      ordinal: row.ordinal,
-      correlationId: row.correlation_id,
-      admissionEpoch: row.admission_epoch,
-      executionGeneration: row.execution_generation,
-      executionPosture: row.execution_posture,
-      status: row.status,
-      createdAt: row.created_at,
-    }),
-);
+const attemptFromRow = (row: StoredRow) =>
+  row.decode(
+    'attempt',
+    (row): ActionAttempt =>
+      parseStored('attempt', storedText(row.id), ActionAttemptSchema, {
+        id: row.id,
+        actionId: row.action_id,
+        kind: row.kind,
+        ordinal: row.ordinal,
+        correlationId: row.correlation_id,
+        admissionEpoch: row.admission_epoch,
+        executionGeneration: row.execution_generation,
+        executionPosture: row.execution_posture,
+        status: row.status,
+        createdAt: row.created_at,
+      }),
+  );
 
 const readAttempt = (
   context: TransactionContext,
@@ -1727,7 +1736,7 @@ export const readActionAttempts = (
     `SELECT ${attemptColumns} FROM ${attemptsTable} WHERE action_id IN (${input.actionIds.map(() => '?').join(', ')}) ORDER BY ordinal ASC, created_at ASC, id ASC`,
     input.actionIds,
   );
-  for (const attempt of rows.allOrNone(attemptFromRow)) {
+  for (const attempt of rows.map((row) => attemptFromRow(row))) {
     attempts.get(attempt.actionId)?.push(attempt);
   }
   return attempts;
@@ -1846,7 +1855,7 @@ const nextCancellationOrdinal = (
       `SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM ${attemptsTable} WHERE action_id = ? AND kind = 'cancellation'`,
       [id],
     )
-    .only(storedColumn('count', 'ordinal', nonnegativeInteger)) + 1;
+    .only.column('count', 'ordinal', nonnegativeInteger) + 1;
 
 export const recordCancellationAttempt = (
   context: TransactionContext,
@@ -1899,21 +1908,22 @@ const resolvableCancellationStates = [
   'ambiguous',
 ] as const;
 
-const cancellationRequestFromRow = storedRecord(
-  'cancellation',
-  (row): CancellationRequest =>
-    parseStored('cancellation_request', storedText(row.id), CancellationRequestSchema, {
-      id: row.id,
-      actionId: row.action_id,
-      requesterKind: row.requester_kind,
-      requesterId: row.requester_id,
-      callerRequestId: row.caller_request_id,
-      state: row.state,
-      attemptId: row.attempt_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    }),
-);
+const cancellationRequestFromRow = (row: StoredRow) =>
+  row.decode(
+    'cancellation',
+    (row): CancellationRequest =>
+      parseStored('cancellation_request', storedText(row.id), CancellationRequestSchema, {
+        id: row.id,
+        actionId: row.action_id,
+        requesterKind: row.requester_kind,
+        requesterId: row.requester_id,
+        callerRequestId: row.caller_request_id,
+        state: row.state,
+        attemptId: row.attempt_id,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }),
+  );
 
 export const readCancellationRequest = (
   context: TransactionContext,
@@ -2113,7 +2123,7 @@ export const listOpenCancellationRequests = (
       context,
       `SELECT ${cancellationRequestColumns} FROM ${cancellationRequestsTable} WHERE state IN (${sqlList(listedCancellationStates)}) ORDER BY created_at ASC, id ASC`,
     )
-    .each(cancellationRequestFromRow);
+    .each((row) => cancellationRequestFromRow(row));
 
 export type WithdrawalCheckResult =
   | { readonly kind: 'allowed'; readonly action: ActionRow }
@@ -2145,14 +2155,15 @@ export const checkWithdrawal = (
 const RESTART_HOLD_SET_EVENT = 'action.restart-hold.set';
 const RESTART_HOLD_ABSENT: RestartHold = { held: false, version: 0 };
 
-const restartHoldFromRow = storedRecord(
-  'runtime',
-  (row): RestartHold =>
-    parseStored('restart_hold', 'singleton', RestartHoldSchema, {
-      held: flag(row.held),
-      version: row.version,
-    }),
-);
+const restartHoldFromRow = (row: StoredRow) =>
+  row.decode(
+    'runtime',
+    (row): RestartHold =>
+      parseStored('restart_hold', 'singleton', RestartHoldSchema, {
+        held: flag(row.held),
+        version: row.version,
+      }),
+  );
 
 export const readRestartHold = (
   context: TransactionContext,
@@ -2172,21 +2183,22 @@ export type RestartHoldSetting = RestartHold & {
   readonly recordedAt: string | null;
 };
 
-const restartHoldSettingFromRow = storedRecord(
-  'runtime',
-  (row): RestartHoldSetting =>
-    parseStored(
-      'restart_hold',
-      'singleton',
-      RestartHoldSchema.extend({ setByHumanId: safeToken, recordedAt: timestamp }),
-      {
-        held: flag(row.held),
-        version: row.version,
-        setByHumanId: row.set_by_human_id,
-        recordedAt: row.recorded_at,
-      },
-    ),
-);
+const restartHoldSettingFromRow = (row: StoredRow) =>
+  row.decode(
+    'runtime',
+    (row): RestartHoldSetting =>
+      parseStored(
+        'restart_hold',
+        'singleton',
+        RestartHoldSchema.extend({ setByHumanId: safeToken, recordedAt: timestamp }),
+        {
+          held: flag(row.held),
+          version: row.version,
+          setByHumanId: row.set_by_human_id,
+          recordedAt: row.recorded_at,
+        },
+      ),
+  );
 
 export const readRestartHoldSetting = (
   context: TransactionContext,
@@ -2274,7 +2286,7 @@ const nextEvidenceSequence = (
       `SELECT COALESCE(MAX(sequence), 0) AS sequence FROM ${outcomeEvidenceTable} WHERE attempt_id = ?`,
       [id],
     )
-    .only(storedColumn('count', 'sequence', nonnegativeInteger)) + 1;
+    .only.column('count', 'sequence', nonnegativeInteger) + 1;
 
 interface Observation {
   readonly attemptId: AttemptId;
@@ -2453,24 +2465,25 @@ const attemptKindOrder = `CASE a.kind ${ACTION_ATTEMPT_KINDS.map(
   (kind, position) => `WHEN '${kind}' THEN ${position}`,
 ).join(' ')} END`;
 
-const recordedEvidenceFromRow = storedRecord('evidence', (row): RecordedOutcomeEvidence => {
-  const id = storedText(row.attempt_id);
-  return parseStored('outcome_evidence', id, RecordedOutcomeEvidenceSchema, {
-    attemptId: row.attempt_id,
-    attemptKind: row.attempt_kind,
-    attemptOrdinal: row.attempt_ordinal,
-    sequence: row.sequence,
-    evidence: {
-      kind: row.evidence_kind,
-      payload: jsonColumn(row.evidence_json, 'outcome_evidence', id),
-      digest: row.evidence_digest,
-      executionPosture: row.execution_posture,
-      sourceSequence: row.source_sequence,
-      observedAt: row.observed_at,
-    },
-    recordedAt: row.recorded_at,
+const recordedEvidenceFromRow = (row: StoredRow) =>
+  row.decode('evidence', (row): RecordedOutcomeEvidence => {
+    const id = storedText(row.attempt_id);
+    return parseStored('outcome_evidence', id, RecordedOutcomeEvidenceSchema, {
+      attemptId: row.attempt_id,
+      attemptKind: row.attempt_kind,
+      attemptOrdinal: row.attempt_ordinal,
+      sequence: row.sequence,
+      evidence: {
+        kind: row.evidence_kind,
+        payload: jsonColumn(row.evidence_json, 'outcome_evidence', id),
+        digest: row.evidence_digest,
+        executionPosture: row.execution_posture,
+        sourceSequence: row.source_sequence,
+        observedAt: row.observed_at,
+      },
+      recordedAt: row.recorded_at,
+    });
   });
-});
 
 export const readEvidenceForAction = (
   context: TransactionContext,
@@ -2482,7 +2495,7 @@ export const readEvidenceForAction = (
       `SELECT e.attempt_id, a.action_id, a.kind AS attempt_kind, a.ordinal AS attempt_ordinal, e.sequence, e.evidence_kind, e.evidence_json, e.evidence_digest, e.execution_posture, e.source_sequence, e.observed_at, e.recorded_at FROM ${outcomeEvidenceTable} e JOIN ${attemptsTable} a ON a.id = e.attempt_id WHERE a.action_id = ? ORDER BY ${attemptKindOrder}, a.ordinal, e.sequence`,
       [input.actionId],
     )
-    .allOrNone(recordedEvidenceFromRow);
+    .map((row) => recordedEvidenceFromRow(row));
 
 const OUTCOME_TARGETS = {
   working: { state: 'executing', terminalCause: null },
@@ -2748,7 +2761,7 @@ export const createActionsOwner = (input: {
             `SELECT COUNT(*) AS count FROM ${recordsTable} WHERE ${visibleActionsClause} AND state IN (${sqlList(RECONCILING_ACTION_STATES)})`,
             visibleActionsParameters(actionCaller(principal)),
           )
-          .only(storedColumn('count', 'count', nonnegativeInteger)),
+          .only.column('count', 'count', nonnegativeInteger),
       ),
     readSnapshot,
     list: (

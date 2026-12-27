@@ -10,8 +10,6 @@ import {
 import {
   attemptRead,
   damaged,
-  storedColumn,
-  storedRecord,
   transactionMemory,
   type LogSubject,
   type StoredRow,
@@ -197,42 +195,44 @@ const storedFactErrorOf = (
 ): ReservationStoredFactError =>
   new ReservationStoredFactError({ fact, id: typeof id === 'string' ? id : '' });
 
-const reservationFromRow = storedRecord('reservation', (row): Reservation => {
-  const parsed = ReservationSchema.safeParse({
-    id: row.id,
-    actionId: row.action_id,
-    capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
-    notional: row.notional,
-    count: row.count,
-    notionalLimit: limitFromRow(row.limit_notional, row.notional_window_milliseconds),
-    countLimit: limitFromRow(row.limit_count, row.count_window_milliseconds),
-    status: row.status,
-    allowanceApplied: flag(row.allowance_applied),
-    createdAt: row.created_at,
-    resolvedAt: row.resolved_at,
+const reservationFromRow = (row: StoredRow) =>
+  row.decode('reservation', (row): Reservation => {
+    const parsed = ReservationSchema.safeParse({
+      id: row.id,
+      actionId: row.action_id,
+      capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
+      notional: row.notional,
+      count: row.count,
+      notionalLimit: limitFromRow(row.limit_notional, row.notional_window_milliseconds),
+      countLimit: limitFromRow(row.limit_count, row.count_window_milliseconds),
+      status: row.status,
+      allowanceApplied: flag(row.allowance_applied),
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
+    });
+    if (!parsed.success) {
+      throw storedFactErrorOf('reservation', row.id);
+    }
+    return parsed.data;
   });
-  if (!parsed.success) {
-    throw storedFactErrorOf('reservation', row.id);
-  }
-  return parsed.data;
-});
 
-const usageFromRow = storedRecord('reservation', (row): Usage => {
-  const parsed = UsageSchema.safeParse({
-    actionId: row.action_id,
-    capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
-    sequence: row.sequence,
-    notional: row.notional,
-    count: row.count,
-    aboveLimit: flag(row.above_limit),
-    source: row.source,
-    recordedAt: row.recorded_at,
+const usageFromRow = (row: StoredRow) =>
+  row.decode('reservation', (row): Usage => {
+    const parsed = UsageSchema.safeParse({
+      actionId: row.action_id,
+      capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
+      sequence: row.sequence,
+      notional: row.notional,
+      count: row.count,
+      aboveLimit: flag(row.above_limit),
+      source: row.source,
+      recordedAt: row.recorded_at,
+    });
+    if (!parsed.success) {
+      throw storedFactErrorOf('usage', row.action_id);
+    }
+    return parsed.data;
   });
-  if (!parsed.success) {
-    throw storedFactErrorOf('usage', row.action_id);
-  }
-  return parsed.data;
-});
 
 const storedTotal = (
   context: TransactionContext,
@@ -250,17 +250,19 @@ const notEnded = `(status IS NULL OR status NOT IN (${sqlList(
   RESERVATION_STATUSES.filter((status) => status !== 'active'),
 )}))`;
 
-const limitNameFromRow = storedRecord('reservation', (row): Capacity => {
-  const parsed = CapacitySchema.safeParse({ kind: row.capacity_kind, ref: row.capacity_ref });
-  if (!parsed.success) throw storedFactErrorOf('usage', row.action_id);
-  return parsed.data;
-});
+const limitNameFromRow = (row: StoredRow) =>
+  row.decode('reservation', (row): Capacity => {
+    const parsed = CapacitySchema.safeParse({ kind: row.capacity_kind, ref: row.capacity_ref });
+    if (!parsed.success) throw storedFactErrorOf('usage', row.action_id);
+    return parsed.data;
+  });
 
-const placeOfRow = storedRecord('reservation', (row) => {
-  const actionId = ReservationActionIdSchema.safeParse(row.action_id);
-  const place = { row: Number(row.place) };
-  return actionId.success ? { ...place, actionId: actionId.data } : place;
-});
+const placeOfRow = (row: StoredRow) =>
+  row.decode('reservation', (row) => {
+    const actionId = ReservationActionIdSchema.safeParse(row.action_id);
+    const place = { row: Number(row.place) };
+    return actionId.success ? { ...place, actionId: actionId.data } : place;
+  });
 
 interface OpenLedger {
   readonly kind: 'open';
@@ -282,7 +284,7 @@ const readLedger = (
   ): readonly Fact[] =>
     access
       .queryRows(context, `SELECT rowid AS place, ${columns} FROM ${table} NOT INDEXED`)
-      .allOrNone((row) => {
+      .map((row) => {
         const read = attemptRead(() => decode(row));
         if (read.kind === 'read') return [read.fact];
         unreadable.push({ table, ...placeOfRow(row) });
@@ -324,7 +326,7 @@ const isStillUnreadable = (
       : [usageColumns, usageFromRow];
   return access
     .queryRows(context, `SELECT ${columns} FROM ${table} WHERE rowid = ?`, [row])
-    .allOrNone((stored) => attemptRead(() => decode(stored)).kind === 'unreadable')
+    .map((stored) => attemptRead(() => decode(stored)).kind === 'unreadable')
     .includes(true);
 };
 
@@ -446,7 +448,7 @@ const countIn = (
 ): number =>
   access
     .queryRows(context, sql, parameters)
-    .only(storedColumn('count', 'count', z.number().int().nonnegative()));
+    .only.column('count', 'count', z.number().int().nonnegative());
 
 const freeSequence = (
   context: TransactionContext,
@@ -545,7 +547,7 @@ const ownRows = (
       .queryRows(context, `SELECT ${columns} FROM ${table} WHERE action_id = ? ORDER BY rowid`, [
         actionId,
       ])
-      .allOrNone((row) => {
+      .map((row) => {
         const name = attemptRead(() => limitNameFromRow(row));
         if (name.kind === 'read') named.set(capacityKey(name.fact), name.fact);
         const read = attemptRead(() => decode(row));

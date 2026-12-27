@@ -39,8 +39,6 @@ import {
   monotonicEpoch,
   runtimeInstanceId,
   StorageTransactionError,
-  storedColumn,
-  storedRecord,
   type RuntimeInstanceId,
   type StoredColumns,
   type StoredRow,
@@ -147,10 +145,8 @@ export const parseLineagePosture = (value: unknown): LineagePosture => {
   throw new RefusedValueError('invalid lineage posture');
 };
 
-const lineagePostureOfRow = storedRecord(
-  'runtime',
-  (row): LineagePosture => parseLineagePosture(row.posture),
-);
+const lineagePostureOfRow = (row: StoredRow) =>
+  row.decode('runtime', (row): LineagePosture => parseLineagePosture(row.posture));
 
 export const readLineagePosture = (
   context: TransactionContext,
@@ -177,7 +173,7 @@ export const recordLineagePosture = (
     "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
     [lineagePostureTableName],
   );
-  if (!tables.only(countIs(1))) {
+  if (!countIs(tables.only, 1)) {
     throw new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID });
   }
   const recorded = readLineagePosture(context, input);
@@ -228,27 +224,31 @@ const bindingInteger = (value: unknown): number => {
   return Number(value);
 };
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+const countOfRow = (row: StoredRow) => row.column('count', 'count', z.number().int().nonnegative());
 
-const generationBindingFromRow = storedRecord('runtime', (row) => ({
-  generation: bindingInteger(row.generation),
-  installationId: bindingText(row.installation_id),
-}));
+const generationBindingFromRow = (row: StoredRow) =>
+  row.decode('runtime', (row) => ({
+    generation: bindingInteger(row.generation),
+    installationId: bindingText(row.installation_id),
+  }));
 
-const epochBindingFromRow = storedRecord('runtime', (row) => ({
-  epoch: bindingInteger(row.epoch),
-  instanceId: bindingText(row.instance_id),
-}));
+const epochBindingFromRow = (row: StoredRow) =>
+  row.decode('runtime', (row) => ({
+    epoch: bindingInteger(row.epoch),
+    instanceId: bindingText(row.instance_id),
+  }));
 
-const lineageFloorOfRow = storedRecord('runtime', (row) => bindingInteger(row.lineage_floor));
+const lineageFloorOfRow = (row: StoredRow) =>
+  row.decode('runtime', (row) => bindingInteger(row.lineage_floor));
 
-const cumulativeHeadOfRow = storedRecord('runtime', (row) => bindingText(row.cumulative_head));
+const cumulativeHeadOfRow = (row: StoredRow) =>
+  row.decode('runtime', (row) => bindingText(row.cumulative_head));
 
 const countQuery = (
   context: TransactionContext,
   access: Pick<LifecyclePersistenceAccess, 'queryRows'>,
   sql: string,
-): number => access.queryRows(context, sql).only(countOfRow);
+): number => countOfRow(access.queryRows(context, sql).only);
 
 export const readEnrollmentBinding = (
   context: TransactionContext,
@@ -292,32 +292,33 @@ export const readEnrollmentBinding = (
   };
 };
 
-const identityGenerationFromRow = storedRecord('runtime', (row): InstallationIdentityGeneration => {
-  if (
-    typeof row.generation !== 'number' ||
-    !Number.isSafeInteger(row.generation) ||
-    row.generation < 1 ||
-    typeof row.installation_id !== 'string' ||
-    typeof row.staging_id !== 'string' ||
-    typeof row.certificate_pem !== 'string' ||
-    typeof row.public_key_fingerprint !== 'string' ||
-    typeof row.not_before !== 'string' ||
-    typeof row.not_after !== 'string' ||
-    (row.state !== 'staged' && row.state !== 'published')
-  ) {
-    throw new RefusedValueError('invalid installation identity generation');
-  }
-  return {
-    generation: row.generation,
-    installationId: installationId(row.installation_id),
-    stagingId: installationIdentityStagingId(row.staging_id),
-    certificatePem: row.certificate_pem,
-    publicKeyFingerprint: row.public_key_fingerprint,
-    notBefore: row.not_before,
-    notAfter: row.not_after,
-    state: row.state,
-  };
-});
+const identityGenerationFromRow = (row: StoredRow) =>
+  row.decode('runtime', (row): InstallationIdentityGeneration => {
+    if (
+      typeof row.generation !== 'number' ||
+      !Number.isSafeInteger(row.generation) ||
+      row.generation < 1 ||
+      typeof row.installation_id !== 'string' ||
+      typeof row.staging_id !== 'string' ||
+      typeof row.certificate_pem !== 'string' ||
+      typeof row.public_key_fingerprint !== 'string' ||
+      typeof row.not_before !== 'string' ||
+      typeof row.not_after !== 'string' ||
+      (row.state !== 'staged' && row.state !== 'published')
+    ) {
+      throw new RefusedValueError('invalid installation identity generation');
+    }
+    return {
+      generation: row.generation,
+      installationId: installationId(row.installation_id),
+      stagingId: installationIdentityStagingId(row.staging_id),
+      certificatePem: row.certificate_pem,
+      publicKeyFingerprint: row.public_key_fingerprint,
+      notBefore: row.not_before,
+      notAfter: row.not_after,
+      state: row.state,
+    };
+  });
 
 export const readInstallationIdentityGenerations = (
   context: TransactionContext,
@@ -328,17 +329,18 @@ export const readInstallationIdentityGenerations = (
       context,
       'SELECT generation, installation_id, staging_id, certificate_pem, public_key_fingerprint, not_before, not_after, state FROM stendar_lifecycle_installation_identity_generations ORDER BY generation',
     )
-    .allOrNone(identityGenerationFromRow);
+    .map((row) => identityGenerationFromRow(row));
 
-const identityStagingFromRow = storedRecord('runtime', (row): InstallationIdentityStagingRecord => {
-  if (typeof row.installation_id !== 'string' || typeof row.staging_id !== 'string') {
-    throw new RefusedValueError('invalid installation identity staging');
-  }
-  return {
-    installationId: installationId(row.installation_id),
-    stagingId: installationIdentityStagingId(row.staging_id),
-  };
-});
+const identityStagingFromRow = (row: StoredRow) =>
+  row.decode('runtime', (row): InstallationIdentityStagingRecord => {
+    if (typeof row.installation_id !== 'string' || typeof row.staging_id !== 'string') {
+      throw new RefusedValueError('invalid installation identity staging');
+    }
+    return {
+      installationId: installationId(row.installation_id),
+      stagingId: installationIdentityStagingId(row.staging_id),
+    };
+  });
 
 export const readInstallationIdentityStaging = (
   context: TransactionContext,
@@ -411,17 +413,18 @@ export const markInstallationIdentityGenerationPublished = (
     "UPDATE stendar_lifecycle_installation_identity_generations SET state = 'published' WHERE generation = ? AND state = 'staged'",
     [input.generation],
   );
-  if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
+  if (!countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)) {
     throw new TypeError('installation identity generation publish transition did not apply');
   }
 };
 
-const latestEpochOfRow = storedRecord('runtime', (row): number => {
-  if (!Number.isSafeInteger(row.epoch) || Number(row.epoch) < 0) {
-    throw new RefusedValueError('invalid admission epoch history');
-  }
-  return Number(row.epoch);
-});
+const latestEpochOfRow = (row: StoredRow) =>
+  row.decode('runtime', (row): number => {
+    if (!Number.isSafeInteger(row.epoch) || Number(row.epoch) < 0) {
+      throw new RefusedValueError('invalid admission epoch history');
+    }
+    return Number(row.epoch);
+  });
 
 export const commitAdmissionEpoch = (
   context: TransactionContext,
@@ -447,12 +450,12 @@ export const commitAdmissionEpoch = (
     }
     families.add(activation.family);
   }
-  const currentEpoch = input.access
-    .queryRows(
+  const currentEpoch = latestEpochOfRow(
+    input.access.queryRows(
       context,
       'SELECT COALESCE(MAX(epoch), 0) AS epoch FROM stendar_lifecycle_admission_epochs',
-    )
-    .only(latestEpochOfRow);
+    ).only,
+  );
   const epoch = currentEpoch + 1;
   if (!Number.isSafeInteger(epoch)) {
     throw damaged(context, 'runtime', new TypeError('invalid admission epoch history'));
@@ -483,20 +486,21 @@ const executionGenerationValue = (value: unknown): number => {
   return value;
 };
 
-const latestGenerationOfRow = storedRecord('runtime', (row): number | null =>
-  row.generation === null ? null : executionGenerationValue(row.generation),
-);
+const latestGenerationOfRow = (row: StoredRow) =>
+  row.decode('runtime', (row): number | null =>
+    row.generation === null ? null : executionGenerationValue(row.generation),
+  );
 
 export const readCurrentExecutionGeneration = (
   context: TransactionContext,
   input: { readonly access: Pick<LifecyclePersistenceAccess, 'queryRows'> },
 ): number | null =>
-  input.access
-    .queryRows(
+  latestGenerationOfRow(
+    input.access.queryRows(
       context,
       'SELECT MAX(generation) AS generation FROM stendar_lifecycle_execution_generations',
-    )
-    .only(latestGenerationOfRow);
+    ).only,
+  );
 
 export const advanceExecutionGeneration = (
   context: TransactionContext,
@@ -530,28 +534,29 @@ const trustedAfterItsLastTrustedTime = (row: StoredColumns): boolean =>
   isInstant(row.last_trusted_wall_clock_milliseconds) &&
   row.wall_clock_milliseconds > row.last_trusted_wall_clock_milliseconds;
 
-const clockCheckpointFromRow = storedRecord('clock', (row): TrustedClockCheckpoint => {
-  if (
-    !isInstant(row.wall_clock_milliseconds) ||
-    typeof row.monotonic_milliseconds !== 'number' ||
-    !Number.isFinite(row.monotonic_milliseconds) ||
-    row.monotonic_milliseconds < 0 ||
-    !isInstant(row.last_trusted_wall_clock_milliseconds) ||
-    typeof row.monotonic_epoch !== 'string' ||
-    row.monotonic_epoch.length === 0 ||
-    (row.status !== 'trusted' && row.status !== 'clock_uncertain') ||
-    trustedAfterItsLastTrustedTime(row)
-  ) {
-    throw new RefusedValueError('invalid trusted clock checkpoint');
-  }
-  return {
-    wallClockMilliseconds: row.wall_clock_milliseconds,
-    monotonicMilliseconds: row.monotonic_milliseconds,
-    monotonicEpoch: monotonicEpoch(row.monotonic_epoch),
-    status: row.status,
-    lastTrustedWallClockMilliseconds: row.last_trusted_wall_clock_milliseconds,
-  };
-});
+const clockCheckpointFromRow = (row: StoredRow) =>
+  row.decode('clock', (row): TrustedClockCheckpoint => {
+    if (
+      !isInstant(row.wall_clock_milliseconds) ||
+      typeof row.monotonic_milliseconds !== 'number' ||
+      !Number.isFinite(row.monotonic_milliseconds) ||
+      row.monotonic_milliseconds < 0 ||
+      !isInstant(row.last_trusted_wall_clock_milliseconds) ||
+      typeof row.monotonic_epoch !== 'string' ||
+      row.monotonic_epoch.length === 0 ||
+      (row.status !== 'trusted' && row.status !== 'clock_uncertain') ||
+      trustedAfterItsLastTrustedTime(row)
+    ) {
+      throw new RefusedValueError('invalid trusted clock checkpoint');
+    }
+    return {
+      wallClockMilliseconds: row.wall_clock_milliseconds,
+      monotonicMilliseconds: row.monotonic_milliseconds,
+      monotonicEpoch: monotonicEpoch(row.monotonic_epoch),
+      status: row.status,
+      lastTrustedWallClockMilliseconds: row.last_trusted_wall_clock_milliseconds,
+    };
+  });
 
 export const readTrustedClockCheckpoint = (
   context: TransactionContext,
@@ -566,13 +571,14 @@ export const readTrustedClockCheckpoint = (
   return row === undefined ? null : clockCheckpointFromRow(row);
 };
 
-const discontinuityCountOfRow = storedRecord('clock', (row): number => {
-  const count = row.discontinuity_count;
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
-    throw new RefusedValueError('invalid trusted clock discontinuity count');
-  }
-  return count;
-});
+const discontinuityCountOfRow = (row: StoredRow) =>
+  row.decode('clock', (row): number => {
+    const count = row.discontinuity_count;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+      throw new RefusedValueError('invalid trusted clock discontinuity count');
+    }
+    return count;
+  });
 
 export const readTrustedClockDiscontinuityCount = (
   context: TransactionContext,
@@ -614,17 +620,22 @@ export const readTrustedTimeOnContext = (
     );
   });
 
-const lastTrustedInstantOfRow = storedRecord('clock', (row): number => {
-  if (!isInstant(row.last_trusted_wall_clock_milliseconds) || trustedAfterItsLastTrustedTime(row)) {
-    throw new RefusedValueError('invalid last trusted time');
-  }
-  return row.last_trusted_wall_clock_milliseconds;
-});
+const lastTrustedInstantOfRow = (row: StoredRow) =>
+  row.decode('clock', (row): number => {
+    if (
+      !isInstant(row.last_trusted_wall_clock_milliseconds) ||
+      trustedAfterItsLastTrustedTime(row)
+    ) {
+      throw new RefusedValueError('invalid last trusted time');
+    }
+    return row.last_trusted_wall_clock_milliseconds;
+  });
 
-const recordedInstantOfRow = storedRecord('clock', (row): number => {
-  if (!isInstant(row.wall_clock_milliseconds)) throw new RefusedValueError('invalid clock time');
-  return row.wall_clock_milliseconds;
-});
+const recordedInstantOfRow = (row: StoredRow) =>
+  row.decode('clock', (row): number => {
+    if (!isInstant(row.wall_clock_milliseconds)) throw new RefusedValueError('invalid clock time');
+    return row.wall_clock_milliseconds;
+  });
 
 const readable = <Fact>(read: () => Fact | undefined): Fact | undefined => {
   const attempted = attemptRead(read);
@@ -782,12 +793,12 @@ export const makeLifecyclePersistence = ({
             "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
             [migrationHistoryDefinition.tableName],
           );
-          if (!historyTables.only(countIs(1))) {
+          if (!countIs(historyTables.only, 1)) {
             const establishedTables = access.queryRows(
               context,
               "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
             );
-            if (!establishedTables.only(countIs(0))) {
+            if (!countIs(establishedTables.only, 0)) {
               throw new MigrationHistoryBlocker({ kind: 'MissingMigrationHistory' });
             }
             return [];
@@ -797,7 +808,7 @@ export const makeLifecyclePersistence = ({
               context,
               `SELECT ordinal, migration_id, unit_id, definition_checksum, previous_head, cumulative_head, compatibility_class, semantics FROM ${migrationHistoryDefinition.tableName} ORDER BY ordinal`,
             )
-            .allOrNone(migrationHistoryEntryFromRow);
+            .map((row) => migrationHistoryEntryFromRow(row));
         },
         catch: historyReadFailure,
       }),
@@ -899,4 +910,5 @@ export const parseMigrationHistoryRow = (row: StoredColumns): MigrationHistoryEn
   };
 };
 
-const migrationHistoryEntryFromRow = storedRecord('runtime', parseMigrationHistoryRow);
+const migrationHistoryEntryFromRow = (row: StoredRow) =>
+  row.decode('runtime', (columns) => parseMigrationHistoryRow(columns));

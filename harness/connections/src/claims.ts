@@ -1,4 +1,4 @@
-import { storedRecord, type TransactionContext } from '@stendar/control/resources';
+import { type TransactionContext, type StoredRow } from '@stendar/control/resources';
 import {
   ENROLLMENT_CLAIM_VALIDITY_MILLISECONDS,
   EnrollmentClaimSchema,
@@ -16,21 +16,22 @@ import {
 const claimColumns =
   'claim_id, request_id, human_id, session_id, admission_epoch, state, claimed_at, expires_at_milliseconds, ended_at';
 
-const claimFromRow = storedRecord(
-  'connection',
-  (row): EnrollmentClaim =>
-    parseStored('enrollment_claim', row.claim_id, EnrollmentClaimSchema, {
-      claimId: row.claim_id,
-      requestId: row.request_id,
-      humanId: row.human_id,
-      sessionId: row.session_id,
-      admissionEpoch: row.admission_epoch,
-      state: row.state,
-      claimedAt: row.claimed_at,
-      expiresAtMilliseconds: row.expires_at_milliseconds,
-      endedAt: row.ended_at,
-    }),
-);
+const claimFromRow = (row: StoredRow) =>
+  row.decode(
+    'connection',
+    (row): EnrollmentClaim =>
+      parseStored('enrollment_claim', row.claim_id, EnrollmentClaimSchema, {
+        claimId: row.claim_id,
+        requestId: row.request_id,
+        humanId: row.human_id,
+        sessionId: row.session_id,
+        admissionEpoch: row.admission_epoch,
+        state: row.state,
+        claimedAt: row.claimed_at,
+        expiresAtMilliseconds: row.expires_at_milliseconds,
+        endedAt: row.ended_at,
+      }),
+  );
 
 export const readEnrollmentClaim = (
   context: TransactionContext,
@@ -65,7 +66,7 @@ export const listExpiredActiveEnrollmentClaims = (
       `SELECT ${claimColumns} FROM ${CONNECTIONS_TABLES.enrollmentClaims} WHERE state = ? AND (admission_epoch <> ? OR expires_at_milliseconds <= ?) ORDER BY expires_at_milliseconds, claim_id`,
       [activeClaimState, input.admissionEpoch, input.nowMilliseconds],
     )
-    .allOrNone(claimFromRow);
+    .map((row) => claimFromRow(row));
 
 export const createEnrollmentClaim = (
   context: TransactionContext,

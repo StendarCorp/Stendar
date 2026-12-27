@@ -25,8 +25,7 @@ import {
   isTerminalSecretEffectState,
   SECRET_EFFECT_KINDS,
   SECRET_EFFECT_STATES,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   type AttemptedRead,
   type SecretEffectKind,
   type SecretEffectState,
@@ -711,42 +710,47 @@ const pairedPhoneStatus = (row: PairedPhoneRow): PairedPhoneStatus => {
   }
 };
 
-const telegramChannelFromRow = storedRecord('chat', (row): TelegramChannel => {
-  const parsed = parseStored('channel', row.channel_id, telegramRowSchema, row);
-  return {
-    kind: 'telegram',
-    channelId: parsed.channel_id,
-    humanId: humanId(parsed.human_id),
-    bot: { botUserId: parsed.bot_user_id, botUsername: parsed.bot_username },
-    credentialHandle: parsed.credential_handle,
-    credentialReplaceRequestId: parsed.credential_replace_request_id,
-    status: telegramStatus(parsed),
-    version: parsed.version,
-    createdAt: parsed.created_at,
-    updatedAt: parsed.updated_at,
-  };
-});
+const telegramChannelFromRow = (row: StoredRow) =>
+  row.decode('chat', (row): TelegramChannel => {
+    const parsed = parseStored('channel', row.channel_id, telegramRowSchema, row);
+    return {
+      kind: 'telegram',
+      channelId: parsed.channel_id,
+      humanId: humanId(parsed.human_id),
+      bot: { botUserId: parsed.bot_user_id, botUsername: parsed.bot_username },
+      credentialHandle: parsed.credential_handle,
+      credentialReplaceRequestId: parsed.credential_replace_request_id,
+      status: telegramStatus(parsed),
+      version: parsed.version,
+      createdAt: parsed.created_at,
+      updatedAt: parsed.updated_at,
+    };
+  });
 
-const pairedPhoneChannelFromRow = storedRecord('chat', (row): PairedPhoneChannel => {
-  const parsed = parseStored('channel', row.channel_id, pairedPhoneRowSchema, row);
-  return {
-    kind: 'paired-phone',
-    channelId: parsed.channel_id,
-    humanId: humanId(parsed.human_id),
-    name: parsed.name,
-    lastContactAt: parsed.last_contact_at,
-    status: pairedPhoneStatus(parsed),
-    version: parsed.version,
-    createdAt: parsed.created_at,
-    updatedAt: parsed.updated_at,
-  };
-});
+const pairedPhoneChannelFromRow = (row: StoredRow) =>
+  row.decode('chat', (row): PairedPhoneChannel => {
+    const parsed = parseStored('channel', row.channel_id, pairedPhoneRowSchema, row);
+    return {
+      kind: 'paired-phone',
+      channelId: parsed.channel_id,
+      humanId: humanId(parsed.human_id),
+      name: parsed.name,
+      lastContactAt: parsed.last_contact_at,
+      status: pairedPhoneStatus(parsed),
+      version: parsed.version,
+      createdAt: parsed.created_at,
+      updatedAt: parsed.updated_at,
+    };
+  });
 
-const channelFromRow = storedRecord(
-  'chat',
-  (columns, row): MessagingChannel =>
-    columns.kind === 'paired-phone' ? pairedPhoneChannelFromRow(row) : telegramChannelFromRow(row),
-);
+const channelFromRow = (row: StoredRow) =>
+  row.decode(
+    'chat',
+    (columns, row): MessagingChannel =>
+      columns.kind === 'paired-phone'
+        ? pairedPhoneChannelFromRow(row)
+        : telegramChannelFromRow(row),
+  );
 
 interface SecretEffectMoveInput {
   readonly access: MessagingPersistenceAccess;
@@ -773,18 +777,19 @@ const secretEffectStore = <Stored extends SecretEffectFields>(
   purpose: SecretEffectPurpose,
   schema: z.ZodType<Stored>,
 ) => {
-  const fromRow = storedRecord('chat setup', (row) =>
-    parseStored('secret_effect', row.secret_effect_id, schema, {
-      secretEffectId: row.secret_effect_id,
-      kind: row.kind,
-      state: row.state,
-      credentialHandle: row.credential_handle,
-      channelId: row.channel_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      version: row.version,
-    }),
-  );
+  const fromRow = (row: StoredRow) =>
+    row.decode('chat setup', (row) =>
+      parseStored('secret_effect', row.secret_effect_id, schema, {
+        secretEffectId: row.secret_effect_id,
+        kind: row.kind,
+        state: row.state,
+        credentialHandle: row.credential_handle,
+        channelId: row.channel_id,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        version: row.version,
+      }),
+    );
 
   const record = (
     context: TransactionContext,
@@ -874,12 +879,12 @@ const secretEffectStore = <Stored extends SecretEffectFields>(
   const listUnfinished = (
     context: TransactionContext,
     input: { readonly access: MessagingPersistenceAccess },
-  ): readonly Stored[] => unfinishedRows(context, input).allOrNone(fromRow);
+  ): readonly Stored[] => unfinishedRows(context, input).map((row) => fromRow(row));
 
   const listReadableUnfinished = (
     context: TransactionContext,
     input: { readonly access: MessagingPersistenceAccess },
-  ): readonly Stored[] => readableAmong(unfinishedRows(context, input).each(fromRow));
+  ): readonly Stored[] => readableAmong(unfinishedRows(context, input).each((row) => fromRow(row)));
 
   return { record, read, move, listUnfinished, listReadableUnfinished };
 };
@@ -1072,7 +1077,7 @@ export const listOpenTelegramChannels = (
       context,
       `${channelSelect} WHERE kind = 'telegram' AND state <> 'disconnected' ORDER BY created_at, channel_id`,
     )
-    .each(telegramChannelFromRow);
+    .each((row) => telegramChannelFromRow(row));
 
 export const listOpenPairedPhones = (
   context: TransactionContext,
@@ -1084,7 +1089,7 @@ export const listOpenPairedPhones = (
       `${channelSelect} WHERE kind = 'paired-phone' AND state <> 'disconnected' AND (? IS NULL OR human_id = ?) ORDER BY created_at, channel_id`,
       [input.humanId ?? null, input.humanId ?? null],
     )
-    .each(pairedPhoneChannelFromRow);
+    .each((row) => pairedPhoneChannelFromRow(row));
 
 interface ChannelBump<Channel extends MessagingChannel> {
   readonly access: MessagingPersistenceAccess;
@@ -1144,7 +1149,7 @@ export const messagingStartCodeExpired = (
   channel.status.state === 'awaiting_start' &&
   Date.parse(channel.status.startCodeExpiresAt) <= nowMilliseconds;
 
-const startCodeHashOfRow = storedColumn('chat', 'start_code_hash', z.string());
+const startCodeHashOfRow = (row: StoredRow) => row.column('chat', 'start_code_hash', z.string());
 
 export const claimMessagingStartCode = (
   context: TransactionContext,
@@ -1397,19 +1402,19 @@ export const replaceMessagingCredential = (
   });
 };
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+const countOfRow = (row: StoredRow) => row.column('count', 'count', z.number().int().nonnegative());
 
 export const countOpenPairedPhones = (
   context: TransactionContext,
   input: { readonly access: MessagingPersistenceAccess; readonly humanId: HumanId },
 ): number =>
-  input.access
-    .queryRows(
+  countOfRow(
+    input.access.queryRows(
       context,
       `SELECT COUNT(*) AS count FROM ${channelsTable} WHERE human_id = ? AND kind = 'paired-phone' AND state <> 'disconnected'`,
       [input.humanId],
-    )
-    .only(countOfRow);
+    ).only,
+  );
 
 export const createPairedPhoneChannel = (
   context: TransactionContext,
@@ -1526,7 +1531,7 @@ export const recordPairedPhoneContact = (
 
 export type PairedPhonePasskeyUse = 'recorded' | 'counter_not_increasing' | 'not_found';
 
-const signCountOfRow = storedColumn('chat', 'passkey_sign_count', z.number());
+const signCountOfRow = (row: StoredRow) => row.column('chat', 'passkey_sign_count', z.number());
 
 export const recordPairedPhonePasskeyUse = (
   context: TransactionContext,
@@ -1617,37 +1622,38 @@ const storedChallengeSchema = z
     ]),
   );
 
-const challengeFromRow = storedRecord('chat setup', (row): PairedPhoneChallengeRecord => {
-  const stored = parseStored(
-    'paired_phone_challenge',
-    row.challenge_id,
-    storedChallengeSchema,
-    row,
-  );
-  const common = {
-    challengeId: stored.challenge_id,
-    channelId: stored.channel_id,
-    challenge: stored.challenge,
-    humanId: humanId(stored.human_id),
-    state: stored.state,
-    issuedAt: stored.issued_at,
-    expiresAt: stored.expires_at,
-  };
-  return stored.purpose === 'registration'
-    ? { ...common, purpose: 'registration' }
-    : {
-        ...common,
-        purpose: 'decision',
-        actionId: stored.action_id,
-        actionVersion: stored.action_version,
-        planDigest: stored.plan_digest,
-        materialDigest: stored.material_digest,
-        assignmentVersion: stored.assignment_version,
-        decisionEpoch: stored.decision_epoch,
-        humanAuthorityEpoch: stored.human_authority_epoch,
-        outcome: stored.outcome,
-      };
-});
+const challengeFromRow = (row: StoredRow) =>
+  row.decode('chat setup', (row): PairedPhoneChallengeRecord => {
+    const stored = parseStored(
+      'paired_phone_challenge',
+      row.challenge_id,
+      storedChallengeSchema,
+      row,
+    );
+    const common = {
+      challengeId: stored.challenge_id,
+      channelId: stored.channel_id,
+      challenge: stored.challenge,
+      humanId: humanId(stored.human_id),
+      state: stored.state,
+      issuedAt: stored.issued_at,
+      expiresAt: stored.expires_at,
+    };
+    return stored.purpose === 'registration'
+      ? { ...common, purpose: 'registration' }
+      : {
+          ...common,
+          purpose: 'decision',
+          actionId: stored.action_id,
+          actionVersion: stored.action_version,
+          planDigest: stored.plan_digest,
+          materialDigest: stored.material_digest,
+          assignmentVersion: stored.assignment_version,
+          decisionEpoch: stored.decision_epoch,
+          humanAuthorityEpoch: stored.human_authority_epoch,
+          outcome: stored.outcome,
+        };
+  });
 
 export const recordPairedPhoneChallenge = (
   context: TransactionContext,
@@ -1802,19 +1808,20 @@ const relaySettingsRowSchema = z.object({
   version: positiveVersion,
 });
 
-const relaySettingsFromRow = storedRecord('chat setup', (row): RelaySettings => {
-  const parsed = parseStored('relay_settings', relaySettingsRowId, relaySettingsRowSchema, row);
-  if (parsed.state === 'disabled') return { state: 'disabled', version: parsed.version };
-  if (parsed.relay_kind === null || parsed.relay_url === null) {
-    throw new MessagingStoredFactError({ fact: 'relay_settings', id: relaySettingsRowId });
-  }
-  return {
-    state: 'enabled',
-    endpoint: { kind: parsed.relay_kind, url: parsed.relay_url },
-    admissionHandle: parsed.admission_handle,
-    version: parsed.version,
-  };
-});
+const relaySettingsFromRow = (row: StoredRow) =>
+  row.decode('chat setup', (row): RelaySettings => {
+    const parsed = parseStored('relay_settings', relaySettingsRowId, relaySettingsRowSchema, row);
+    if (parsed.state === 'disabled') return { state: 'disabled', version: parsed.version };
+    if (parsed.relay_kind === null || parsed.relay_url === null) {
+      throw new MessagingStoredFactError({ fact: 'relay_settings', id: relaySettingsRowId });
+    }
+    return {
+      state: 'enabled',
+      endpoint: { kind: parsed.relay_kind, url: parsed.relay_url },
+      admissionHandle: parsed.admission_handle,
+      version: parsed.version,
+    };
+  });
 
 export const readRelaySettings = (
   context: TransactionContext,
@@ -1860,16 +1867,17 @@ export const writeRelaySettings = (
   return readRelaySettings(context, input);
 };
 
-const referencedHandleOfRow = storedRecord(
-  'chat setup',
-  (row) =>
-    parseStored(
-      'relay_settings',
-      row.handle,
-      z.object({ handle: RelayCredentialHandleSchema }),
-      row,
-    ).handle,
-);
+const referencedHandleOfRow = (row: StoredRow) =>
+  row.decode(
+    'chat setup',
+    (row) =>
+      parseStored(
+        'relay_settings',
+        row.handle,
+        z.object({ handle: RelayCredentialHandleSchema }),
+        row,
+      ).handle,
+  );
 
 export const listReferencedRelayCredentialHandles = (
   context: TransactionContext,
@@ -1881,7 +1889,7 @@ export const listReferencedRelayCredentialHandles = (
         context,
         `SELECT relay_credential_handle AS handle FROM ${channelsTable} WHERE relay_credential_handle IS NOT NULL UNION ALL SELECT admission_handle AS handle FROM ${relaySettingsTable} WHERE admission_handle IS NOT NULL`,
       )
-      .allOrNone(referencedHandleOfRow),
+      .map((row) => referencedHandleOfRow(row)),
   );
 
 const pollPositionSchema = z.object({
@@ -1890,13 +1898,14 @@ const pollPositionSchema = z.object({
   version: positiveVersion,
 });
 
-const pollPositionFromRow = storedRecord('position', (row) =>
-  parseStored('poll_position', row.channel_id, pollPositionSchema, {
-    lastUpdateId: row.last_update_id,
-    lastSuccessfulPollAt: row.last_successful_poll_at,
-    version: row.version,
-  }),
-);
+const pollPositionFromRow = (row: StoredRow) =>
+  row.decode('position', (row) =>
+    parseStored('poll_position', row.channel_id, pollPositionSchema, {
+      lastUpdateId: row.last_update_id,
+      lastSuccessfulPollAt: row.last_successful_poll_at,
+      version: row.version,
+    }),
+  );
 
 const storedPollPosition = (
   context: TransactionContext,
@@ -1908,7 +1917,7 @@ const storedPollPosition = (
       `SELECT channel_id, last_update_id, last_successful_poll_at, version FROM ${pollPositionsTable} WHERE channel_id = ?`,
       [input.channelId],
     )
-    .each(pollPositionFromRow);
+    .each((row) => pollPositionFromRow(row));
   return stored?.kind === 'read' ? stored.fact : null;
 };
 
@@ -2002,24 +2011,25 @@ const deliverySchema = z.discriminatedUnion('state', [
 const deliveryColumns =
   'channel_id, action_id, assignment_version, state, message_id, last_failure, replaced_message_id, created_at, updated_at, version, paused';
 
-const deliveryFromRow = storedRecord(
-  'delivery',
-  (row): MessagingDelivery =>
-    parseStored('delivery', row.action_id, deliverySchema, {
-      channelId: row.channel_id,
-      actionId: row.action_id,
-      assignmentVersion: row.assignment_version,
-      state: row.state,
-      messageId: row.message_id,
-      lastFailure: row.last_failure,
-      ...(row.state === 'sent'
-        ? { replacedMessageId: row.replaced_message_id, paused: row.paused === 1 }
-        : {}),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      version: row.version,
-    }),
-);
+const deliveryFromRow = (row: StoredRow) =>
+  row.decode(
+    'delivery',
+    (row): MessagingDelivery =>
+      parseStored('delivery', row.action_id, deliverySchema, {
+        channelId: row.channel_id,
+        actionId: row.action_id,
+        assignmentVersion: row.assignment_version,
+        state: row.state,
+        messageId: row.message_id,
+        lastFailure: row.last_failure,
+        ...(row.state === 'sent'
+          ? { replacedMessageId: row.replaced_message_id, paused: row.paused === 1 }
+          : {}),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        version: row.version,
+      }),
+  );
 
 interface DeliveryKeyInput {
   readonly access: MessagingPersistenceAccess;
@@ -2055,7 +2065,7 @@ export const listMessagingDeliveries = (
       `SELECT ${deliveryColumns} FROM ${deliveriesTable} WHERE channel_id = ? ORDER BY created_at, action_id, assignment_version`,
       [input.channelId],
     )
-    .each(deliveryFromRow);
+    .each((row) => deliveryFromRow(row));
 
 const writeDelivery = (
   context: TransactionContext,
@@ -2219,32 +2229,33 @@ const referenceSchema = z.object({
 
 export type MessagingReferenceRecord = Readonly<z.infer<typeof referenceSchema>>;
 
-const referenceFromRow = storedRecord(
-  'button',
-  (row): MessagingReferenceRecord =>
-    parseStored('reference', row.reference_id, referenceSchema, {
-      referenceId: row.reference_id,
-      referenceHash: row.reference_hash,
-      channelId: row.channel_id,
-      actionId: row.action_id,
-      actionVersion: row.action_version,
-      planDigest: row.plan_digest,
-      materialDigest: row.material_digest,
-      assignmentVersion: row.assignment_version,
-      decisionEpoch: row.decision_epoch,
-      humanId: row.human_id,
-      humanAuthorityEpoch: row.human_authority_epoch,
-      runtimeInstanceId: row.runtime_instance_id,
-      discontinuityCount: row.discontinuity_count,
-      platformUserId: row.platform_user_id,
-      chatId: row.chat_id,
-      messageId: row.message_id,
-      outcome: row.outcome,
-      state: row.state,
-      issuedAt: row.issued_at,
-      expiresAt: row.expires_at,
-    }),
-);
+const referenceFromRow = (row: StoredRow) =>
+  row.decode(
+    'button',
+    (row): MessagingReferenceRecord =>
+      parseStored('reference', row.reference_id, referenceSchema, {
+        referenceId: row.reference_id,
+        referenceHash: row.reference_hash,
+        channelId: row.channel_id,
+        actionId: row.action_id,
+        actionVersion: row.action_version,
+        planDigest: row.plan_digest,
+        materialDigest: row.material_digest,
+        assignmentVersion: row.assignment_version,
+        decisionEpoch: row.decision_epoch,
+        humanId: row.human_id,
+        humanAuthorityEpoch: row.human_authority_epoch,
+        runtimeInstanceId: row.runtime_instance_id,
+        discontinuityCount: row.discontinuity_count,
+        platformUserId: row.platform_user_id,
+        chatId: row.chat_id,
+        messageId: row.message_id,
+        outcome: row.outcome,
+        state: row.state,
+        issuedAt: row.issued_at,
+        expiresAt: row.expires_at,
+      }),
+  );
 
 export const issueMessagingReference = (
   context: TransactionContext,
@@ -2319,7 +2330,7 @@ export const listPendingMessagingReferences = (
       `SELECT ${referenceColumns} FROM ${referencesTable} WHERE channel_id = ? AND state = 'pending' ORDER BY issued_at, reference_id`,
       [input.channelId],
     )
-    .each(referenceFromRow);
+    .each((row) => referenceFromRow(row));
 
 export const listMessagingReferencesOnMessage = (
   context: TransactionContext,
@@ -2335,7 +2346,7 @@ export const listMessagingReferencesOnMessage = (
       `SELECT ${referenceColumns} FROM ${referencesTable} WHERE channel_id = ? AND message_id = ? ORDER BY issued_at, reference_id`,
       [input.channelId, input.messageId],
     )
-    .each(referenceFromRow);
+    .each((row) => referenceFromRow(row));
 
 export const consumeMessagingReference = (
   context: TransactionContext,
@@ -2448,13 +2459,14 @@ const refusedTapCountSchema = z.object({
 
 export type MessagingRefusedTapCount = Readonly<z.infer<typeof refusedTapCountSchema>>;
 
-const refusedTapsFromRow = storedRecord('count', (row) =>
-  parseStored('refused_tap', row.channel_id, refusedTapCountSchema, {
-    reason: row.reason,
-    minuteStartedAt: row.minute_started_at,
-    count: row.count,
-  }),
-);
+const refusedTapsFromRow = (row: StoredRow) =>
+  row.decode('count', (row) =>
+    parseStored('refused_tap', row.channel_id, refusedTapCountSchema, {
+      reason: row.reason,
+      minuteStartedAt: row.minute_started_at,
+      count: row.count,
+    }),
+  );
 
 export const takeClosedMessagingRefusedTaps = (
   context: TransactionContext,
@@ -2470,7 +2482,7 @@ export const takeClosedMessagingRefusedTaps = (
       `SELECT channel_id, reason, minute_started_at, count FROM ${refusedTapsTable} WHERE channel_id = ? AND minute_started_at < ? ORDER BY minute_started_at, reason`,
       [input.channelId, input.openMinuteStartedAt],
     )
-    .each(refusedTapsFromRow)
+    .each((row) => refusedTapsFromRow(row))
     .flatMap((count) => (count.kind === 'read' ? [count.fact] : []));
   input.access.execute(
     context,

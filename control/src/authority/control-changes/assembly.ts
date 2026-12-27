@@ -19,8 +19,7 @@ import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS, humanId } from '../../identit
 import type { TrustedTimeObservation } from '../../lifecycle/index.js';
 import {
   damaged,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type TransactionContext,
 } from '../../resources/index.js';
@@ -360,38 +359,43 @@ const sampleClock = (clock: {
     };
   });
 
-const requestIdFromRow = storedRecord(
-  'change request',
-  (row): ControlChangeRequestId => controlChangeRequestId(z.string().parse(row.id)),
-);
+const requestIdFromRow = (row: StoredRow) =>
+  row.decode(
+    'change request',
+    (row): ControlChangeRequestId => controlChangeRequestId(z.string().parse(row.id)),
+  );
 
-const visibleRowFromRow = storedRecord('change request', (row) =>
-  z.object({ id: z.string(), rowid: z.number().int() }).parse(row),
-);
+const visibleRowFromRow = (row: StoredRow) =>
+  row.decode('change request', (row) =>
+    z.object({ id: z.string(), rowid: z.number().int() }).parse(row),
+  );
 
-const recordVersionOfRow = storedColumn('change request', 'record_version', z.number().int());
+const recordVersionOfRow = (row: StoredRow) =>
+  row.column('change request', 'record_version', z.number().int());
 
-const issuedCredentialIdFromRow = storedRecord('change request', (row): string => {
-  if (typeof row.credential_id !== 'string') {
-    throw new RefusedValueError('accepted credential request has no issued credential');
-  }
-  return row.credential_id;
-});
+const issuedCredentialIdFromRow = (row: StoredRow) =>
+  row.decode('change request', (row): string => {
+    if (typeof row.credential_id !== 'string') {
+      throw new RefusedValueError('accepted credential request has no issued credential');
+    }
+    return row.credential_id;
+  });
 
-const bindingFromRow = storedRecord('change request', (row): BindingRow => {
-  if (
-    typeof row.intent_digest !== 'string' ||
-    typeof row.request_id !== 'string' ||
-    typeof row.operation_contract_digest !== 'string'
-  ) {
-    throw new RefusedValueError('invalid idempotency binding');
-  }
-  return {
-    intentDigest: row.intent_digest,
-    requestId: row.request_id,
-    operationContractDigest: row.operation_contract_digest,
-  };
-});
+const bindingFromRow = (row: StoredRow) =>
+  row.decode('change request', (row): BindingRow => {
+    if (
+      typeof row.intent_digest !== 'string' ||
+      typeof row.request_id !== 'string' ||
+      typeof row.operation_contract_digest !== 'string'
+    ) {
+      throw new RefusedValueError('invalid idempotency binding');
+    }
+    return {
+      intentDigest: row.intent_digest,
+      requestId: row.request_id,
+      operationContractDigest: row.operation_contract_digest,
+    };
+  });
 
 const expireDuePending = <Proposal extends ControlChangeProposalV2>(
   context: TransactionContext,
@@ -404,7 +408,7 @@ const expireDuePending = <Proposal extends ControlChangeProposalV2>(
     ...parameters,
     new Date(work.time.now).toISOString(),
   ]);
-  for (const id of rows.allOrNone(requestIdFromRow)) {
+  for (const id of rows.map((row) => requestIdFromRow(row))) {
     const loaded = requireRequest(context, work, id, 'pending control-change request disappeared');
     expireIfDue(context, work, loaded);
   }
@@ -418,7 +422,7 @@ const countValue = (
 ): number =>
   access
     .queryRows(context, sql, parameters)
-    .only(storedColumn('count', 'count', z.number().int().nonnegative()));
+    .only.column('count', 'count', z.number().int().nonnegative());
 
 type RequestStore<Proposal extends ControlChangeProposalV2> = Pick<
   Work<Proposal>,
@@ -437,9 +441,10 @@ const parseProposal = <Proposal extends ControlChangeProposalV2>(
 };
 
 const requestFromRow = <Proposal extends ControlChangeProposalV2>(
+  row: StoredRow,
   proposals: ProposalCodec<Proposal>,
 ) =>
-  storedRecord('change request', (row): RequestRow<Proposal> => {
+  row.decode('change request', (row): RequestRow<Proposal> => {
     if (
       typeof row.id !== 'string' ||
       (row.requester_kind !== 'human' &&
@@ -507,7 +512,7 @@ const loadRequest = <Proposal extends ControlChangeProposalV2>(
     `SELECT id, requester_kind, requester_id, workspace_id, kind, category, proposed_revision_json, revision_digest, disclosure_digest, expires_at, state, pending_reason, decision_epoch, record_version, caller_request_id FROM ${store.tables.requests} WHERE id = ?`,
     [requestId],
   ).first;
-  return row === undefined ? null : requestFromRow(store.proposals)(row);
+  return row === undefined ? null : requestFromRow(row, store.proposals);
 };
 
 const requireRequest = <Proposal extends ControlChangeProposalV2>(
@@ -1273,7 +1278,7 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
         CONTROL_CHANGE_SAME_TERMS_LIMIT,
       ],
     )
-    .allOrNone(requestIdFromRow);
+    .map((row) => requestIdFromRow(row));
 
 export const activeGrantsRefusingAcceptance = (
   context: TransactionContext,
@@ -1479,13 +1484,13 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           if (state !== 'accepted' || request.proposal.kind !== 'issue_credential') {
             return { kind: 'not-issued', state };
           }
-          const credentialId = input.access
-            .queryRows(
+          const credentialId = issuedCredentialIdFromRow(
+            input.access.queryRows(
               context,
               `SELECT credential_id FROM ${tables.decisions} WHERE request_id = ? AND outcome = 'accepted'`,
               [request.id],
-            )
-            .only(issuedCredentialIdFromRow);
+            ).only,
+          );
           return { kind: 'issued', credentialId };
         },
       ),
@@ -1525,7 +1530,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
                 identity.id,
                 identity.workspaceId,
               ])
-              .allOrNone(requestIdFromRow)
+              .map((row) => requestIdFromRow(row))
               .map((id) => {
                 const loaded = requireRequest(
                   context,
@@ -1575,7 +1580,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
                   afterRowid,
                   batchSize,
                 ])
-                .allOrNone(visibleRowFromRow);
+                .map((row) => visibleRowFromRow(row));
             const collect = (
               phase: 'pending' | 'terminal',
               afterRowid: number | null,
@@ -1674,11 +1679,13 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
     observeRecordVersion: (recordId: string): Effect.Effect<number, Error> =>
       input.resource.read((context) =>
         Effect.sync(() =>
-          input.access
-            .queryRows(context, `SELECT record_version FROM ${tables.requests} WHERE id = ?`, [
-              recordId,
-            ])
-            .only(recordVersionOfRow),
+          recordVersionOfRow(
+            input.access.queryRows(
+              context,
+              `SELECT record_version FROM ${tables.requests} WHERE id = ?`,
+              [recordId],
+            ).only,
+          ),
         ),
       ),
     recover: (request: {

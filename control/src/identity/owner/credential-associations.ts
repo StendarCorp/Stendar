@@ -2,7 +2,7 @@ import { RefusedValueError } from '../../contracts/index.js';
 import { randomBytes } from 'node:crypto';
 import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
-import { storedRecord, type TransactionContext } from '../../resources/index.js';
+import { type TransactionContext, type StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 
@@ -135,26 +135,27 @@ const scopesOf = (value: unknown): readonly string[] | null => {
   return Object.freeze([...parsed]);
 };
 
-const associationOf = storedRecord('credential', (row): CredentialAssociation => {
-  if (!isAccess(row.access)) throw new RefusedValueError('invalid credential association access');
-  const version = row.version;
-  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
-    throw new RefusedValueError('invalid credential association version');
-  }
-  return {
-    id: text(row.id, 'id'),
-    principalId: text(row.principal_id, 'principal'),
-    credentialKind: text(row.credential_kind, 'credential kind'),
-    credentialRef: text(row.credential_ref, 'credential'),
-    access: row.access,
-    scopes: scopesOf(row.scopes_json),
-    expiresAt: textOrNull(row.expires_at, 'expiry'),
-    createdAt: text(row.created_at, 'creation time'),
-    version,
-    updatedAt: text(row.updated_at, 'update time'),
-    revokedAt: textOrNull(row.revoked_at, 'revocation time'),
-  };
-});
+const associationOf = (row: StoredRow) =>
+  row.decode('credential', (row): CredentialAssociation => {
+    if (!isAccess(row.access)) throw new RefusedValueError('invalid credential association access');
+    const version = row.version;
+    if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
+      throw new RefusedValueError('invalid credential association version');
+    }
+    return {
+      id: text(row.id, 'id'),
+      principalId: text(row.principal_id, 'principal'),
+      credentialKind: text(row.credential_kind, 'credential kind'),
+      credentialRef: text(row.credential_ref, 'credential'),
+      access: row.access,
+      scopes: scopesOf(row.scopes_json),
+      expiresAt: textOrNull(row.expires_at, 'expiry'),
+      createdAt: text(row.created_at, 'creation time'),
+      version,
+      updatedAt: text(row.updated_at, 'update time'),
+      revokedAt: textOrNull(row.revoked_at, 'revocation time'),
+    };
+  });
 
 const columns =
   'id, principal_id, credential_kind, credential_ref, access, scopes_json, expires_at, created_at, version, updated_at, revoked_at';
@@ -217,7 +218,7 @@ export const listCredentialAssociations = (
         input.limit,
       ],
     )
-    .allOrNone(associationOf);
+    .map((row) => associationOf(row));
 
 export const insertCredentialAssociation = (
   context: TransactionContext,

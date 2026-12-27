@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { storedColumn, storedRecord, type TransactionContext } from '@stendar/control/resources';
+import { type TransactionContext, type StoredRow } from '@stendar/control/resources';
 import type { ConnectionsIdempotencyBinding } from './idempotency.js';
 import { randomHex } from './identifiers.js';
 import {
@@ -21,30 +21,31 @@ import {
 const requestColumns =
   'request_id, workspace_id, kind, connector_id, rail, label, target_connection_id, requester_kind, requester_id, state, active_claim_id, last_failure_reason, fulfilled_connection_id, created_at, expires_at, expires_at_milliseconds, updated_at, version';
 
-const requestFromRow = storedRecord(
-  'connection',
-  (row): EnrollmentRequest =>
-    parseStored('enrollment_request', row.request_id, EnrollmentRequestSchema, {
-      requestId: row.request_id,
-      workspaceId: row.workspace_id,
-      kind: row.kind,
-      connectorId: row.connector_id,
-      rail: row.rail,
-      label: row.label,
-      targetConnectionId: row.target_connection_id,
-      requesterKind: row.requester_kind,
-      requesterId: row.requester_id,
-      state: row.state,
-      activeClaimId: row.active_claim_id,
-      lastFailureReason: row.last_failure_reason,
-      fulfilledConnectionId: row.fulfilled_connection_id,
-      createdAt: row.created_at,
-      expiresAt: row.expires_at,
-      expiresAtMilliseconds: row.expires_at_milliseconds,
-      updatedAt: row.updated_at,
-      version: row.version,
-    }),
-);
+const requestFromRow = (row: StoredRow) =>
+  row.decode(
+    'connection',
+    (row): EnrollmentRequest =>
+      parseStored('enrollment_request', row.request_id, EnrollmentRequestSchema, {
+        requestId: row.request_id,
+        workspaceId: row.workspace_id,
+        kind: row.kind,
+        connectorId: row.connector_id,
+        rail: row.rail,
+        label: row.label,
+        targetConnectionId: row.target_connection_id,
+        requesterKind: row.requester_kind,
+        requesterId: row.requester_id,
+        state: row.state,
+        activeClaimId: row.active_claim_id,
+        lastFailureReason: row.last_failure_reason,
+        fulfilledConnectionId: row.fulfilled_connection_id,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+        expiresAtMilliseconds: row.expires_at_milliseconds,
+        updatedAt: row.updated_at,
+        version: row.version,
+      }),
+  );
 
 export const readEnrollmentRequest = (
   context: TransactionContext,
@@ -305,7 +306,7 @@ export const listEnrollmentRequests = (
     [...parameters, input.limit + 1],
   );
   const items = rows
-    .allOrNone((row) => row)
+    .map((row) => row)
     .slice(0, input.limit)
     .map(requestFromRow);
   const last = items.at(-1);
@@ -320,7 +321,8 @@ export const listEnrollmentRequests = (
 
 const pendingState = 'pending' satisfies EnrollmentRequestState;
 
-const pendingCountOfRow = storedColumn('count', 'pending', z.number().int().nonnegative());
+const pendingCountOfRow = (row: StoredRow) =>
+  row.column('count', 'pending', z.number().int().nonnegative());
 
 export const countPendingEnrollmentRequests = (
   context: TransactionContext,
@@ -330,13 +332,13 @@ export const countPendingEnrollmentRequests = (
     readonly nowMilliseconds: number;
   },
 ): number =>
-  input.access
-    .queryRows(
+  pendingCountOfRow(
+    input.access.queryRows(
       context,
       `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE requester_kind = ? AND requester_id = ? AND state = ? AND expires_at_milliseconds > ?`,
       [input.requester.kind, input.requester.id, pendingState, input.nowMilliseconds],
-    )
-    .only(pendingCountOfRow);
+    ).only,
+  );
 
 export const countWaitingEnrollmentRequests = (
   context: TransactionContext,
@@ -346,18 +348,20 @@ export const countWaitingEnrollmentRequests = (
     readonly nowMilliseconds: number | null;
   },
 ): number =>
-  (input.nowMilliseconds === null
-    ? input.access.queryRows(
-        context,
-        `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ?`,
-        [input.workspaceId, pendingState],
-      )
-    : input.access.queryRows(
-        context,
-        `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ? AND expires_at_milliseconds > ?`,
-        [input.workspaceId, pendingState, input.nowMilliseconds],
-      )
-  ).only(pendingCountOfRow);
+  pendingCountOfRow(
+    (input.nowMilliseconds === null
+      ? input.access.queryRows(
+          context,
+          `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ?`,
+          [input.workspaceId, pendingState],
+        )
+      : input.access.queryRows(
+          context,
+          `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ? AND expires_at_milliseconds > ?`,
+          [input.workspaceId, pendingState, input.nowMilliseconds],
+        )
+    ).only,
+  );
 
 export const listOverduePendingEnrollmentRequests = (
   context: TransactionContext,
@@ -377,7 +381,7 @@ export const listOverduePendingEnrollmentRequests = (
       `SELECT ${requestColumns} FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE state = ? AND expires_at_milliseconds <= ?${requesterCondition} ORDER BY expires_at_milliseconds, request_id`,
       [pendingState, input.nowMilliseconds, ...requesterParameters],
     )
-    .allOrNone(requestFromRow);
+    .map((row) => requestFromRow(row));
 };
 
 interface PendingRequestChangeInput {

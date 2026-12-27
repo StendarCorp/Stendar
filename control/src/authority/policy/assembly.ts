@@ -6,9 +6,8 @@ import {
 } from '../../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
 import {
-  storedColumn,
   StoredFactError,
-  storedRecord,
+  type StoredRow,
   type StoredRows,
   type TransactionContext,
 } from '../../resources/index.js';
@@ -80,28 +79,26 @@ export class PolicyChangeRejected extends ControlChangeAcceptanceRejected {
   }
 }
 
-const revisionOfRow = storedColumn(
-  'policy',
-  'revision',
-  z.number().int().gt(BUILT_IN_POLICY_REVISION.revision),
-);
+const revisionOfRow = (row: StoredRow) =>
+  row.column('policy', 'revision', z.number().int().gt(BUILT_IN_POLICY_REVISION.revision));
 
-const documentFromRow = storedRecord('policy', (row): PolicyRevisionDocument => {
-  if (typeof row.document_json !== 'string' || typeof row.document_digest !== 'string') {
-    throw new StoredFactError({ message: 'invalid stored policy revision' });
-  }
-  let document: unknown;
-  try {
-    document = parseCanonicalJson(row.document_json);
-  } catch {
-    throw new StoredFactError({ message: 'invalid stored policy revision' });
-  }
-  const parsed = PolicyRevisionDocumentSchema.safeParse(document);
-  if (!parsed.success || canonicalJsonSha256(parsed.data) !== row.document_digest) {
-    throw new StoredFactError({ message: 'invalid stored policy revision' });
-  }
-  return parsed.data;
-});
+const documentFromRow = (row: StoredRow) =>
+  row.decode('policy', (row): PolicyRevisionDocument => {
+    if (typeof row.document_json !== 'string' || typeof row.document_digest !== 'string') {
+      throw new StoredFactError({ message: 'invalid stored policy revision' });
+    }
+    let document: unknown;
+    try {
+      document = parseCanonicalJson(row.document_json);
+    } catch {
+      throw new StoredFactError({ message: 'invalid stored policy revision' });
+    }
+    const parsed = PolicyRevisionDocumentSchema.safeParse(document);
+    if (!parsed.success || canonicalJsonSha256(parsed.data) !== row.document_digest) {
+      throw new StoredFactError({ message: 'invalid stored policy revision' });
+    }
+    return parsed.data;
+  });
 
 const activeRow = (context: TransactionContext, access: PolicyPersistenceAccess) =>
   access.queryRows(

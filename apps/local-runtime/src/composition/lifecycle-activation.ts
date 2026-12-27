@@ -207,7 +207,7 @@ const lineagePostureTablePresent = (
           "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
           [lineagePostureTableName],
         );
-      return tables.only(countIs(1));
+      return countIs(tables.only, 1);
     }),
   );
 

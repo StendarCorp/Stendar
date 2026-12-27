@@ -28,7 +28,7 @@ import {
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
 import {
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type TransactionContext,
 } from '../../resources/index.js';
@@ -423,13 +423,11 @@ const storedVersionSchema = z.object({
   revoked_at: z.string().nullable(),
 });
 
-const credentialVersionFromRow = storedRecord('credential', (row) =>
-  storedVersionSchema.parse(row),
-);
+const credentialVersionFromRow = (row: StoredRow) =>
+  row.decode('credential', (row) => storedVersionSchema.parse(row));
 
-const grantVersionFromRow = storedRecord('approval setting', (row) =>
-  storedVersionSchema.parse(row),
-);
+const grantVersionFromRow = (row: StoredRow) =>
+  row.decode('approval setting', (row) => storedVersionSchema.parse(row));
 
 const actionVersionMatches = (
   context: TransactionContext,
