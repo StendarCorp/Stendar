@@ -383,6 +383,23 @@ type Submission = Effect.Effect<readonly ProviderEvidence[], ExecutionUncertain>
 
 type ScopedCall = Pick<ActionScopedAccess, 'actionId' | 'bindingId' | 'correlationId'>;
 
+const expectedSubmission = (actionId: string) => ({
+  actionId,
+  bindingId,
+  correlationId: actionId,
+  envelope: matching.objectContaining({
+    accountId: 'venue-account-1',
+    baseAsset: 'VTK',
+    quoteAsset: 'USD',
+    side: 'buy',
+    quantity: '10',
+    orderType: 'limit',
+    limitPrice: '1',
+    worstPrice: null,
+    timeInForce: 'good_til_cancelled',
+  }),
+});
+
 interface LookupCall {
   readonly bindingId: string;
   readonly correlationId: string;
@@ -1043,7 +1060,7 @@ describe('reconciliation after a submission attempt', () => {
       expect(await usageRows(harness, actionId)).toEqual(usageAfterFirst);
       expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
       expect(venue.lookups).toEqual([{ bindingId, correlationId: actionId }]);
-      expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+      expect(venue.submits).toEqual([expectedSubmission(actionId)]);
     });
   });
 
@@ -1168,7 +1185,7 @@ describe('reconciliation after a submission attempt', () => {
           { evidence: { actionId, attemptId: attempt.id, kind: 'submission' } },
         ]);
         await checkInterruptedStep(harness, actionId, step('Commit', 'committed'), reservation.id);
-        expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+        expect(venue.submits).toEqual([expectedSubmission(actionId)]);
         await checkInterruptedStep(harness, actionId, step('Submit'), reservation.id);
         expect(await auditsOf(harness, 'action.outcome.recorded')).toEqual([]);
         return { harness, fence, actionId, attempt, reservationId: reservation.id };
@@ -1279,7 +1296,7 @@ describe('reconciliation after a submission attempt', () => {
         refused: 0,
         skipped: 0,
       });
-      expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+      expect(venue.submits).toEqual([expectedSubmission(actionId)]);
       expect(venue.lookups).toEqual(
         interruptedWalk.walk
           .filter((entry) => entry.step[0] === 'Lookup')
@@ -1771,7 +1788,7 @@ describe('reconciliation after a submission attempt', () => {
         { kind: 'cancellation', status: 'resolved' },
         { kind: 'submission', status: 'resolved' },
       ]);
-      expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+      expect(venue.submits).toEqual([expectedSubmission(actionId)]);
       const closed = (await auditsOf(harness, 'action.outcome.recorded')).filter((audit) => {
         const evidence = audit.evidence as { readonly state?: string; readonly actionId?: string };
         return evidence.state === 'cancelled' && evidence.actionId === actionId;
