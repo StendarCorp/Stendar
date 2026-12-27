@@ -32,9 +32,9 @@ After the runner's own setup, the helper issues a seven-day agent credential wit
 The feature passes when all of these hold:
 
 - Before the first prompt, the transcript shows the heading, the registered name, both IDs, the issue date, the scope and both expiries. It lists only `audit.read` and discloses same-computer confirmation. The pending offer matches the issued credential, the requested expiry and that one operation.
-- Before acceptance the agent reads its offer with the same digest, reads only records that name it, the owner lists no association for the credential, and the owner's offer list for the credential holds that one pending offer.
+- Before acceptance the agent inspects the same pending offer that the owner lists for the credential. Both views show the original ID, digest, owner, authority epoch and confirmation method. Each matches the issued credential, the requested expiry and only `audit.read`. The agent reads only records that name it. The owner lists no association for the credential.
 - The acceptance with a wrong digest is refused as `terms-digest-mismatch` and is not retryable.
-- After acceptance the owner's offer list for the credential is empty, the owner's association list holds exactly one association for the credential, the accepted one, as `unrestricted`, and the credential's read includes the member's `identity.human.enrolled` record.
+- After acceptance the owner lists no waiting offers for the credential and one active, unrestricted association for the same agent and credential. The association has the accepted ID, the requested end date, the effective scope `audit:read` and only `audit.read` in `sharedAccess`. Its effective expiry is the earlier credential expiry. The credential's read includes the member's `identity.human.enrolled` record.
 - The audit holds one owner, one `identity.owner.association.offer.created` under the owner, one `identity.owner.association.offer.accepted` under the principal that the inventory names for that credential, one `identity.owner.association.created` under the owner, and every `identity.owner.association.used` under the association.
 
 Evidence:

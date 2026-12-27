@@ -58,7 +58,11 @@ const offerSchema = z.object({
   termsDigest: z.string().regex(/^[0-9a-f]{64}$/u),
   confirmation: z.string(),
   state: z.string(),
-  terms: z.object({
+  terms: z.strictObject({
+    revision: z.number().int(),
+    ownerId: z.string().min(1),
+    ownerAuthorityEpoch: z.number().int().nonnegative(),
+    access: z.string(),
     credentialId: z.string(),
     agentId: z.string(),
     agentDisplayName: z.string(),
@@ -88,7 +92,17 @@ const offersListedSchema = z.object({
 const listedSchema = z.object({
   kind: z.literal('listed'),
   associations: z.array(
-    z.object({ associationId: z.string(), credentialId: z.string(), access: z.string() }),
+    z.object({
+      associationId: z.string(),
+      credentialId: z.string(),
+      agentId: z.string().nullable(),
+      access: z.string(),
+      state: z.string(),
+      effectiveScopes: z.array(z.string()),
+      sharedAccess: z.array(z.string()),
+      expiresAt: z.string().nullable(),
+      effectiveExpiresAt: z.string().nullable(),
+    }),
   ),
 });
 
@@ -367,20 +381,31 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
         ];
       }
       const offer = offered.data.offer;
+      const expected = {
+        revision: 2,
+        ownerId: offer.terms.ownerId,
+        ownerAuthorityEpoch: offer.terms.ownerAuthorityEpoch,
+        access: 'unrestricted',
+        credentialId,
+        agentId: credential.principalId,
+        agentDisplayName: readerName,
+        credentialIssuedAt: credential.issuedAt,
+        credentialScopes: credential.scopes,
+        credentialExpiresAt: credential.expiresAt,
+        expiresAt,
+      };
+      const pending = {
+        offerId: offer.offerId,
+        termsDigest: offer.termsDigest,
+        confirmation: 'same-computer',
+        state: 'pending',
+        terms: { ...expected, ownerView: readerScope.operations },
+      };
       const results: InvariantResult[] = [
         verdictOf('owner-unrestricted-terms-confirmed', [
           ...termsShownBeforeOffer(
             offering.transcript,
-            {
-              credentialId,
-              agentId: credential.principalId,
-              agentDisplayName: readerName,
-              credentialIssuedAt: credential.issuedAt,
-              credentialScopes: credential.scopes,
-              credentialExpiresAt: credential.expiresAt,
-              expiresAt,
-              operations: readerScope.operations,
-            },
+            { ...expected, operations: readerScope.operations },
             offer.terms,
           ),
           ...(offer.confirmation === 'same-computer' && offer.state === 'pending'
@@ -418,9 +443,11 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       );
       results.push(
         verdictOf('owner-unrestricted-awaits-acceptance', [
-          ...(inspectedOffer.success && inspectedOffer.data.offer.termsDigest === offer.termsDigest
+          ...(inspected.status === 0 &&
+          inspectedOffer.success &&
+          isDeepStrictEqual(inspectedOffer.data.offer, pending)
             ? []
-            : ['the agent could not read the offer it was given']),
+            : ['the inspected offer did not match the pending offer and expected terms']),
           ...(beforeRecords === undefined
             ? ['the credential could not read before accepting']
             : ownViewFailures(beforeRecords, credentialId)),
@@ -429,11 +456,10 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
             ? []
             : ['the credential had an association before it accepted']),
           ...(waiting.success &&
-          waiting.data.offers.length === 1 &&
-          waiting.data.offers[0]?.offerId === offer.offerId &&
-          waiting.data.offers[0].state === 'pending'
+          !waiting.data.more &&
+          isDeepStrictEqual(waiting.data.offers, [pending])
             ? []
-            : ['the owner could not find the waiting offer by its credential']),
+            : ['the owner did not list exactly the pending offer with the expected terms']),
         ]),
       );
 
@@ -489,17 +515,26 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
             ? []
             : ['the owner still found a waiting offer for the credential after it was accepted']),
           ...(accepted.success &&
+          accepted.data.offerId === offer.offerId &&
           listingAfter.success &&
-          listingAfter.data.associations.filter((entry) => entry.credentialId === credentialId)
-            .length === 1 &&
-          listingAfter.data.associations.some(
-            (entry) =>
-              entry.credentialId === credentialId &&
-              entry.associationId === accepted.data.associationId &&
-              entry.access === 'unrestricted',
+          isDeepStrictEqual(
+            listingAfter.data.associations.filter((entry) => entry.credentialId === credentialId),
+            [
+              {
+                associationId: accepted.data.associationId,
+                credentialId,
+                agentId: credential.principalId,
+                access: 'unrestricted',
+                state: 'active',
+                effectiveScopes: credential.scopes,
+                sharedAccess: readerScope.operations,
+                expiresAt,
+                effectiveExpiresAt: credential.expiresAt,
+              },
+            ],
           )
             ? []
-            : ['the owner could not find the accepted offer as an unrestricted association']),
+            : ['the accepted association did not match the credential, access and expiry']),
           ...(afterRecords === undefined
             ? ['the credential could not read after accepting']
             : ownerViewFailures(afterRecords, credentialId)),
