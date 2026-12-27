@@ -1,10 +1,60 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 
+import {
+  ControlChangeCreateInputSchema,
+  ControlChangeCreateInputV2Schema,
+  ControlChangeRecoveryInputSchema,
+} from '@stendar/control/authority/control-changes';
+import { safeTokenCheck } from '@stendar/control/contracts/persistence-checks';
 import { operationToolEntries, toolListing } from '../../ai/mcp/src/server.ts';
 import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
 import { docsPages, readDocsPage } from './docs-pages.ts';
 
 const toolListOwner = 'guides/mcp.md';
+
+const documentedKeyLimit = (): number => {
+  const paragraph = readDocsPage(toolListOwner)
+    .split('\n\n')
+    .find((text) => text.includes('`idempotencyKey`') && text.includes('control request'));
+  const limits = paragraph?.match(/\b\d+\b/gu);
+  expect(limits).toHaveLength(1);
+  return Number(limits?.[0]);
+};
+
+it('documents a common idempotency key limit that control requests, recovery and stop storage admit', () => {
+  const limit = documentedKeyLimit();
+  const db = new DatabaseSync(':memory:');
+  try {
+    const accepted = db.prepare(
+      `SELECT ${safeTokenCheck('idempotency_key')} AS accepted FROM (SELECT ? AS idempotency_key)`,
+    );
+    for (const length of [limit, limit + 1]) {
+      const key = 'a'.repeat(length);
+      const fits = length === limit;
+      expect(ControlChangeCreateInputSchema.shape.idempotencyKey.safeParse(key).success).toBe(fits);
+      expect(ControlChangeCreateInputV2Schema.shape.idempotencyKey.safeParse(key).success).toBe(
+        fits,
+      );
+      expect(ControlChangeRecoveryInputSchema.shape.idempotencyKey.safeParse(key).success).toBe(
+        fits,
+      );
+      expect(accepted.get(key)).toEqual({ accepted: Number(fits) });
+    }
+  } finally {
+    db.close();
+  }
+});
+
+it('limits the upgrade refusal to a matching record and warns about a new stop after resume', () => {
+  const guide = readDocsPage(toolListOwner);
+  const advice = guide
+    .split('\n\n')
+    .find((paragraph) => paragraph.includes('](#lost-answers)') && /upgrade/iu.test(paragraph));
+  expect(advice).toMatch(/original record.*contract.*refus/iu);
+  expect(advice).toMatch(/after.*resum.*same key.*stop.*again.*upgrade/iu);
+  expect(advice).toContain('`authority.emergency.list`');
+});
 
 interface RegisteredTool {
   readonly name: string;
@@ -40,9 +90,21 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     expect(appOnlyTools.length).toBeGreaterThan(0);
   });
 
-  it('lists exactly the agent tools on the page that owns the tool list', () => {
-    expect(listedTools(readDocsPage(toolListOwner)).toSorted()).toEqual(agentTools.toSorted());
+  it('keeps the registered agent tools together at the stable guide link', () => {
+    const section = readDocsPage(toolListOwner)
+      .split(/^## Agent tools\s*$/mu)[1]
+      ?.split(/^## /mu)[0];
+    expect(listedTools(section ?? '').toSorted()).toEqual(agentTools.toSorted());
   });
+
+  it.each(['getting-started/how-it-works.md', 'guides/glossary.md'])(
+    'links %s to the tool list instead of maintaining a second copy',
+    (page) => {
+      const text = readDocsPage(page);
+      expect(text).toContain('](/guides/mcp/#agent-tools)');
+      expect(listedTools(text)).toEqual([]);
+    },
+  );
 
   it('lists exactly the agent tools and names every app-only tool on each page that lists tools', () => {
     const pages = pagesListingTools();

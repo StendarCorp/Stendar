@@ -6,6 +6,7 @@ import { reviewPrompt } from '../src/integration/proposal-terms.js';
 import type { TerminalSize, TypedAnswer } from './pty-driver.js';
 
 export const acceptRequest = 'Accept this request? Type yes to continue: ';
+const markerEchoRows = 2;
 const approveProposal = 'Approve this proposal? Type yes to continue: ';
 const typeEnable = 'Type enable to continue: ';
 const noPerActionLimit = 'Type no per-action limit to allow it: ';
@@ -146,7 +147,12 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     answers: [{ after: markerConfirmationPrompt, type: `${markerConfirmationPhrase}\r` }],
     consented: ['login.marker.confirmed'],
     shortTerminal: { rows: 1, columns: 80 },
-    echoTerminal: { rows: 2, columns: 55 },
+    echoTerminal: {
+      rows: markerEchoRows,
+      columns: Math.floor(
+        (markerConfirmationPrompt.length + markerConfirmationPhrase.length) / markerEchoRows,
+      ),
+    },
   },
   {
     site: 'setup-route',
