@@ -52,7 +52,27 @@ it(
         expect(shown).toContain(`Credential issued: 2026-12-0${digit}T00:00:00.000Z`);
         expect(shown).toContain('Credential scopes: actions:read, audit:read');
         expect(shown).toContain('Credential expires: 2027-01-01T00:00:00.000Z');
-        expect(shown).toContain('Association ends: 2027-01-20T00:00:00.000Z');
+        const lines = shown.split(/\r?\n/u);
+        const start = lines.indexOf('Association ends: 2027-01-20T00:00:00.000Z');
+        expect(start).toBeGreaterThan(0);
+        const end = lines.indexOf(
+          'It cannot change who owns this installation or make owner decisions for you.',
+        );
+        expect(end).toBeGreaterThan(0);
+        expect(
+          lines
+            .slice(end + 1)
+            .join('')
+            .trim(),
+        ).toBe(
+          'You confirm this offer on this computer. The audit records it as a same-computer confirmation, which is weaker than one from a separate device.',
+        );
+        expect(lines.slice(start + 1, end)).toEqual([
+          'The agent could use your owner view in 3 operations:',
+          '  action.list',
+          '  action.read',
+          '  audit.read',
+        ]);
       }
     } finally {
       await harness.remove();
