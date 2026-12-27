@@ -16,6 +16,7 @@ import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   StorageTransactionError,
   passphraseDerivationProfiles,
+  type StoredRow,
   type PassphraseDerivationResource,
   type ProductDatabaseResource,
   type TransactionContext,
@@ -238,8 +239,10 @@ const verifyEd25519 = (
   }
 };
 
+const countOfRow = (row: StoredRow) => row.decode('count', ({ count }) => Number(count));
+
 const changedRows = (context: TransactionContext, access: IdentityPersistenceAccess): number => {
-  const count = Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
+  const count = countOfRow(access.queryRows(context, 'SELECT changes() AS count').only);
   if (!Number.isSafeInteger(count) || count < 0)
     throw new TypeError('invalid enrollment write count');
   return count;
@@ -257,41 +260,42 @@ const nullableText = (value: unknown): string | null => {
   return value;
 };
 
-const parseAttempt = (row: Readonly<Record<string, unknown>>): AttemptRow => {
-  if (
-    typeof row.id !== 'string' ||
-    !Number.isSafeInteger(row.version) ||
-    (row.status !== 'pending' &&
-      row.status !== 'consumed' &&
-      row.status !== 'cancelled' &&
-      row.status !== 'expired') ||
-    !Buffer.isBuffer(row.client_public_key) ||
-    row.client_public_key.byteLength !== 32 ||
-    !Number.isSafeInteger(row.expires_at_milliseconds) ||
-    row.permitted_operation !== ENROLLMENT_PERMITTED_OPERATION
-  ) {
-    throw new TypeError('invalid enrollment attempt');
-  }
-  return {
-    id: enrollmentAttemptId(row.id),
-    version: Number(row.version),
-    status: row.status,
-    clientPublicKey: row.client_public_key,
-    expiresAtMilliseconds: Number(row.expires_at_milliseconds),
-    payloadDigest: nullableText(row.payload_digest),
-    receiptJson: nullableText(row.receipt_json),
-    binding: {
-      installationGeneration: nullableInteger(row.installation_generation),
-      installationId: nullableText(row.installation_id),
-      lineageFloor: nullableInteger(row.lineage_floor),
-      admissionEpoch: nullableInteger(row.admission_epoch),
-      admissionInstanceId: nullableText(row.admission_instance_id),
-      schemaHead: nullableText(row.schema_head),
-      installationGenerationCount: 0,
-      migrationHistoryCount: 0,
-    },
-  };
-};
+const parseAttempt = (row: StoredRow) =>
+  row.decode('enrollment', (row): AttemptRow => {
+    if (
+      typeof row.id !== 'string' ||
+      !Number.isSafeInteger(row.version) ||
+      (row.status !== 'pending' &&
+        row.status !== 'consumed' &&
+        row.status !== 'cancelled' &&
+        row.status !== 'expired') ||
+      !Buffer.isBuffer(row.client_public_key) ||
+      row.client_public_key.byteLength !== 32 ||
+      !Number.isSafeInteger(row.expires_at_milliseconds) ||
+      row.permitted_operation !== ENROLLMENT_PERMITTED_OPERATION
+    ) {
+      throw new TypeError('invalid enrollment attempt');
+    }
+    return {
+      id: enrollmentAttemptId(row.id),
+      version: Number(row.version),
+      status: row.status,
+      clientPublicKey: row.client_public_key,
+      expiresAtMilliseconds: Number(row.expires_at_milliseconds),
+      payloadDigest: nullableText(row.payload_digest),
+      receiptJson: nullableText(row.receipt_json),
+      binding: {
+        installationGeneration: nullableInteger(row.installation_generation),
+        installationId: nullableText(row.installation_id),
+        lineageFloor: nullableInteger(row.lineage_floor),
+        admissionEpoch: nullableInteger(row.admission_epoch),
+        admissionInstanceId: nullableText(row.admission_instance_id),
+        schemaHead: nullableText(row.schema_head),
+        installationGenerationCount: 0,
+        migrationHistoryCount: 0,
+      },
+    };
+  });
 
 const sameBinding = (stored: EnrollmentBinding, current: EnrollmentBinding): boolean =>
   stored.installationGeneration === current.installationGeneration &&
@@ -310,7 +314,7 @@ const readAttempt = (
     context,
     'SELECT id, version, status, client_public_key, installation_generation, installation_id, lineage_floor, admission_epoch, admission_instance_id, schema_head, permitted_operation, expires_at_milliseconds, payload_digest, receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ?',
     [attemptId],
-  )[0];
+  ).first;
   return row === undefined ? null : parseAttempt(row);
 };
 
@@ -321,7 +325,7 @@ const pendingAttempt = (
   const row = access.queryRows(
     context,
     "SELECT id, version, status, client_public_key, installation_generation, installation_id, lineage_floor, admission_epoch, admission_instance_id, schema_head, permitted_operation, expires_at_milliseconds, payload_digest, receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'pending'",
-  )[0];
+  ).first;
   return row === undefined ? null : parseAttempt(row);
 };
 
@@ -375,6 +379,15 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
   };
 };
 
+const receiptHumanIdOfRow = (row: StoredRow) =>
+  row.decode(
+    'enrollment',
+    ({ receipt_json: receipt }) => parseEnrollmentReceipt(String(receipt)).humanId,
+  );
+
+const memberIdOfRow = (row: StoredRow) =>
+  row.decode('user', ({ id }): HumanId | null => (typeof id === 'string' ? humanId(id) : null));
+
 const enrolledHumanId = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
@@ -386,11 +399,10 @@ const enrolledHumanId = (
       context,
       "SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'consumed' AND receipt_json IS NOT NULL",
     )
-    .map((row) => parseEnrollmentReceipt(String(row.receipt_json)).humanId);
+    .map((row) => receiptHumanIdOfRow(row));
   if (finishedSetup.length === 1) return humanId(finishedSetup[0]!);
   const members = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 2');
-  const only = members.length === 1 ? members[0]?.id : undefined;
-  return typeof only === 'string' ? humanId(only) : null;
+  return members.length === 1 ? memberIdOfRow(members.only) : null;
 };
 
 const initializedAdmission = (
@@ -412,12 +424,15 @@ const countQuery = (
   access: IdentityPersistenceAccess,
   sql: string,
 ): number => {
-  const count = Number(access.queryRows(context, sql)[0]?.count);
+  const count = countOfRow(access.queryRows(context, sql).only);
   if (!Number.isSafeInteger(count) || count < 0) {
     throw new TypeError('invalid enrollment count');
   }
   return count;
 };
+
+const generationPublishedOfRow = (row: StoredRow) =>
+  row.decode('installation identity generation', ({ state }): boolean => state === 'published');
 
 const publishedBindingReady = (
   context: TransactionContext,
@@ -432,12 +447,13 @@ const publishedBindingReady = (
   ) {
     return false;
   }
-  const generation = access.queryRows(
-    context,
-    'SELECT state FROM stendar_lifecycle_installation_identity_generations WHERE generation = ?',
-    [binding.installationGeneration],
-  )[0];
-  return generation?.state === 'published';
+  return generationPublishedOfRow(
+    access.queryRows(
+      context,
+      'SELECT state FROM stendar_lifecycle_installation_identity_generations WHERE generation = ?',
+      [binding.installationGeneration],
+    ).only,
+  );
 };
 
 const expirePendingAttempt = (

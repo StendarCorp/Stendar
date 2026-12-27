@@ -228,10 +228,8 @@ const staleGeneration = { kind: 'stale_generation' } as const satisfies OutcomeR
 const zero = parseDecimal('0');
 
 const generationReads = (access: FinancialCoordinationAccess) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) => {
-    const row = access.queryRows(context, sql, parameters)[0];
-    return row === undefined ? undefined : Object.values(row)[0];
-  },
+  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+    access.queryRows(context, sql, parameters).only,
 });
 
 const interpret = (step: RecordingStep): OutcomeInterpretation => {
