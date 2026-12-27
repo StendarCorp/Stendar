@@ -15,7 +15,14 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, assert, describe, expect, it } from 'vitest';
 
-import { recordProcess, signalProcessGroup } from '../../control/src/resources/process-signal.ts';
+import {
+  childExit,
+  processRunning,
+  recordProcess,
+  signalProcess,
+  signalProcessGroup,
+  type RecordedProcess,
+} from '../../control/src/resources/process-signal.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { exitedProcess, neverAssignedPid } from '../../tests/processes.js';
 import { deriveCiWorkflows } from '../ci/repository-facts.ts';
@@ -352,9 +359,9 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const root = commit(
       fixture(
         workflowWith(
-          '      - run: echo scan-started && sleep 30\n',
-          '      - run: echo static-started && sleep 30\n',
-          '      - run: echo model-started && sleep 30\n',
+          '      - run: echo scan-started $$ && exec sleep 30\n',
+          '      - run: echo static-started $$ && exec sleep 30\n',
+          '      - run: echo model-started $$ && exec sleep 30\n',
         ),
       ),
     );
@@ -435,22 +442,41 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const exited = new Promise((done) => {
       killed.on('exit', done);
     });
-    await new Promise<void>((started) => {
-      let output = '';
-      killed.stdout.on('data', (chunk: Buffer) => {
-        output += chunk.toString();
-        if (['scan', 'static', 'model'].every((name) => output.includes(`${name}-started\n`)))
-          started();
-      });
+    const steps: RecordedProcess[] = [];
+    let output = '';
+    killed.stdout.on('data', (chunk: Buffer) => {
+      output += chunk.toString();
     });
-    signalProcessGroup(leader, 'SIGKILL');
-    await exited;
-    expect(worktrees(root)).toHaveLength(9);
-    writeFileSync(
-      join(root, WORKFLOW_PATH),
-      workflowWith('      - name: Passes\n        run: exit 0\n', "      - run: 'true'\n"),
-    );
-    commit(root);
+    try {
+      await expect
+        .poll(() => output.match(/-started [0-9]+\n/gu)?.length, { timeout: 5_000 })
+        .toBe(3);
+      for (const [, pid] of output.matchAll(/-started ([0-9]+)\n/gu)) {
+        const step = recordProcess(Number(pid));
+        assert(step);
+        steps.push(step);
+      }
+      signalProcess(leader, 'SIGKILL');
+      await exited;
+      expect(worktrees(root)).toHaveLength(9);
+      writeFileSync(
+        join(root, WORKFLOW_PATH),
+        workflowWith('      - name: Passes\n        run: exit 0\n', "      - run: 'true'\n"),
+      );
+      commit(root);
+      const concurrent = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: temporary },
+      });
+      expect(concurrent.status).toBe(0);
+      expect(worktrees(root)).toHaveLength(9);
+    } finally {
+      signalProcessGroup(leader, 'SIGKILL');
+      for (const step of steps) signalProcess(step, 'SIGKILL');
+      await exited;
+    }
+    await expect.poll(() => steps.some(processRunning)).toBe(false);
 
     const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
       cwd: root,
@@ -499,6 +525,85 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
 
     expect(result.status, result.stdout).toBe(0);
     expect(readdirSync(temporary)).toEqual([]);
+    expect(worktrees(root)).toHaveLength(1);
+  });
+
+  it('stops active checks and their descendants on runner-only termination before removing checkouts', async () => {
+    const out = outputs();
+    const step = (name: string) => `      - name: ${name}
+        run: |
+          sleep 30 &
+          echo "$$ $!" > "${out}/${name}"
+          wait
+      - run: touch "${out}/late"
+`;
+    const root = commit(fixture(workflowWith(step('scan'), step('static'), step('model'))));
+    const child = spawn(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      detached: true,
+      stdio: 'ignore',
+    });
+    const leader = child.pid && recordProcess(child.pid);
+    assert(leader);
+    const exited = childExit(child);
+    const active: RecordedProcess[] = [];
+    try {
+      await expect.poll(() => readdirSync(out).length, { timeout: 5_000 }).toBe(3);
+      for (const name of ['scan', 'static', 'model']) {
+        for (const pid of readFileSync(join(out, name), 'utf8').trim().split(' ')) {
+          const owned = recordProcess(Number(pid));
+          assert(owned);
+          active.push(owned);
+        }
+      }
+      signalProcess(leader, 'SIGTERM');
+      const status = await exited;
+      expect(active.filter(processRunning)).toEqual([]);
+      expect(status).toEqual({ code: 143, signal: null });
+      expect(readdirSync(out).sort()).toEqual(['model', 'scan', 'static']);
+      expect(worktrees(root)).toHaveLength(1);
+    } finally {
+      signalProcessGroup(leader, 'SIGKILL');
+      for (const owned of active) signalProcess(owned, 'SIGKILL');
+      await exited;
+    }
+  });
+
+  it('waits for concurrent installed checks after a step receives a signal and orders failures', () => {
+    const out = outputs();
+    const root = commit(
+      fixture(
+        workflowWith(
+          "      - run: 'true'\n",
+          `      - name: Install dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Installed check
+        run: |
+          touch "${out}/ready"
+          for i in {1..100}; do
+            if test -e "${out}/tests"; then touch "${out}/overlap"; exit 1; fi
+            sleep 0.02
+          done
+          exit 2
+      - name: Test the Doctor and MCP documentation against the workspace
+        run: |
+          touch "${out}/tests"
+          kill -TERM $$
+      - name: Final step
+        run: touch "${out}/finished"
+`,
+        ),
+      ),
+    );
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(
+      'static checks failed: Installed check; Test the Doctor and MCP documentation against the workspace\n',
+    );
+    expect(readdirSync(out).sort()).toEqual(['finished', 'overlap', 'ready', 'tests']);
     expect(worktrees(root)).toHaveLength(1);
   });
 
