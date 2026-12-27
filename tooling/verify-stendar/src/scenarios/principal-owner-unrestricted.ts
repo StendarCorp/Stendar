@@ -78,6 +78,7 @@ const acceptedSchema = z.object({
   kind: z.literal('accepted'),
   associationId: z.string().min(1),
   offerId: z.string().min(1),
+  expiresAt: z.string().nullable(),
 });
 const rejectedSchema = z.object({
   kind: z.literal('rejected'),
@@ -165,6 +166,7 @@ export const termsShownBeforeOffer = (
 export const offerAuditFailures = (
   records: readonly AuditRecord[],
   input: {
+    readonly ownerId: string;
     readonly associationId: string;
     readonly credentialId: string;
     readonly agentId: string;
@@ -184,6 +186,8 @@ export const offerAuditFailures = (
     );
   const failures: string[] = [];
   if (owners.length !== 1 || ownerId === null) failures.push('the audit did not hold one owner');
+  if (ownerId !== input.ownerId)
+    failures.push('the offered owner did not match the established owner');
   if (named(offerCreated).length !== 1 || named(offerCreated)[0]?.actorId !== ownerId) {
     failures.push('the offer was not recorded once under the owner');
   }
@@ -485,7 +489,7 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
         termsDigest: offer.termsDigest,
       });
       context.writeEvidence('76-unrestricted-accept.json', commandEvidence(accept));
-      const accepted = acceptedSchema.safeParse(outputOf(accept));
+      const accepted = acceptedSchema.safeParse(accept.status === 0 ? outputOf(accept) : undefined);
       const offersAfter = await context.runCliResult(
         ['owner', 'associations', 'offers', 'list', '--credential', credentialId, '--automation'],
         `${context.passphrase}\n`,
@@ -516,6 +520,7 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
             : ['the owner still found a waiting offer for the credential after it was accepted']),
           ...(accepted.success &&
           accepted.data.offerId === offer.offerId &&
+          accepted.data.expiresAt === expiresAt &&
           listingAfter.success &&
           isDeepStrictEqual(
             listingAfter.data.associations.filter((entry) => entry.credentialId === credentialId),
@@ -547,6 +552,7 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
           'owner-unrestricted-attribution',
           accepted.success
             ? offerAuditFailures(audit, {
+                ownerId: offer.terms.ownerId,
                 associationId: accepted.data.associationId,
                 credentialId,
                 agentId: credential.principalId,

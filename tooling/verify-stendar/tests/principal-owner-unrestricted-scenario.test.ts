@@ -54,7 +54,8 @@ const complete = [
   record('identity.owner.association.created', 'h1', ['ncr_1']),
   record('identity.owner.association.used', 'cra_1', ['ncr_1']),
 ];
-const input = { associationId: 'cra_1', credentialId: 'ncr_1', agentId: 'p1' };
+const identity = { associationId: 'cra_1', credentialId: 'ncr_1', agentId: 'p1' };
+const input = { ...identity, ownerId: 'h1' };
 
 const pending = {
   offerId: 'cao_1',
@@ -64,13 +65,19 @@ const pending = {
   terms,
 };
 const association = {
-  ...input,
+  ...identity,
   access: 'unrestricted',
   state: 'active',
   effectiveScopes: ['audit:read'],
   sharedAccess: ['audit.read'],
   expiresAt: '2027-01-31T00:00:00.000Z',
   effectiveExpiresAt: '2027-01-08T00:00:00.000Z',
+};
+const receipt = {
+  kind: 'accepted',
+  offerId: pending.offerId,
+  associationId: input.associationId,
+  expiresAt: expected.expiresAt,
 };
 const unused = (): never => {
   throw new Error('Unexpected command in the unrestricted offer scenario');
@@ -83,6 +90,8 @@ const checkViews = async (views: {
   readonly inspected?: typeof pending;
   readonly listed?: typeof pending;
   readonly accepted?: typeof association;
+  readonly receipt?: Omit<typeof receipt, 'expiresAt'> & { readonly expiresAt?: string | null };
+  readonly acceptanceStatus?: number;
 }) => {
   let accepted = false;
   const reader = {
@@ -166,11 +175,10 @@ const checkViews = async (views: {
             return invoked({ kind: 'rejected', reason: 'terms-digest-mismatch', retryable: false });
           }
           accepted = true;
-          return invoked({
-            kind: 'accepted',
-            offerId: pending.offerId,
-            associationId: input.associationId,
-          });
+          return {
+            ...invoked(views.receipt ?? receipt),
+            status: views.acceptanceStatus ?? 0,
+          };
         default:
           return unused();
       }
@@ -182,6 +190,22 @@ const checkViews = async (views: {
 describe('principal owner unrestricted checks', () => {
   it('accepts consistent offer views and the earlier credential expiry', async () => {
     expect(await checkViews({})).toEqual([]);
+  });
+
+  it.each([
+    { receipt: { ...receipt, expiresAt: expected.credentialExpiresAt } },
+    { receipt: { ...receipt, expiresAt: null } },
+    { receipt: { kind: 'accepted', associationId: input.associationId, offerId: pending.offerId } },
+    { acceptanceStatus: 1 },
+  ])('rejects an invalid acceptance even when the owner listing is correct %j', async (change) => {
+    expect(await checkViews(change)).toContain('owner-unrestricted-owner-view');
+  });
+
+  it('checks the owner against the audit even when every offer view agrees', async () => {
+    const wrong = { ...pending, terms: { ...terms, ownerId: 'h2' } };
+    expect(await checkViews({ offered: wrong, inspected: wrong, listed: wrong })).toEqual([
+      'owner-unrestricted-attribution',
+    ]);
   });
 
   it('checks the issued credential even if all offer views agree on the wrong recipient', async () => {
