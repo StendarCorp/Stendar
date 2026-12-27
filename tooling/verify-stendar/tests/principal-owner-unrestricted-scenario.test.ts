@@ -92,6 +92,7 @@ const checkViews = async (views: {
   readonly accepted?: typeof association;
   readonly receipt?: Omit<typeof receipt, 'expiresAt'> & { readonly expiresAt?: string | null };
   readonly acceptanceStatus?: number;
+  readonly moreOffersAfterAcceptance?: boolean;
 }) => {
   let accepted = false;
   const reader = {
@@ -158,7 +159,7 @@ const checkViews = async (views: {
           ? reply({
               kind: 'listed',
               offers: accepted ? [] : [views.listed ?? pending],
-              more: false,
+              more: accepted && views.moreOffersAfterAcceptance === true,
             })
           : reply({
               kind: 'listed',
@@ -190,6 +191,12 @@ const checkViews = async (views: {
 describe('principal owner unrestricted checks', () => {
   it('accepts consistent offer views and the earlier credential expiry', async () => {
     expect(await checkViews({})).toEqual([]);
+  });
+
+  it('rejects an empty page that reports more waiting offers after acceptance', async () => {
+    expect(await checkViews({ moreOffersAfterAcceptance: true })).toEqual([
+      'owner-unrestricted-owner-view',
+    ]);
   });
 
   it.each([

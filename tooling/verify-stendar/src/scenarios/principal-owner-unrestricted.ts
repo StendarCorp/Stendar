@@ -515,9 +515,11 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       results.push(
         verdictOf('owner-unrestricted-owner-view', [
           ...(accepted.success ? [] : ['the agent could not accept the offer']),
-          ...(waitingAfter.success && waitingAfter.data.offers.length === 0
+          ...(waitingAfter.success &&
+          !waitingAfter.data.more &&
+          waitingAfter.data.offers.length === 0
             ? []
-            : ['the owner still found a waiting offer for the credential after it was accepted']),
+            : ['the owner could not confirm that no waiting offers remained after acceptance']),
           ...(accepted.success &&
           accepted.data.offerId === offer.offerId &&
           accepted.data.expiresAt === expiresAt &&
