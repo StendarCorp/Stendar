@@ -3,9 +3,9 @@ import { passed, reviewPolicyFixture } from './review-policy-fixture.ts';
 
 type Fixture = ReturnType<typeof reviewPolicyFixture>;
 
-function judgment(fixture: Fixture) {
+function judgment(fixture: Fixture, env: Record<string, string> = {}) {
   fixture.enforce('enforced');
-  const result = fixture.admission();
+  const result = fixture.admission(env);
   passed(result);
   const output = /^judgment=(.+)$/m.exec(result.output)?.[1];
   if (!output) throw new Error('The judge supplied no judgment');
@@ -30,6 +30,58 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
     fixture.decide('hold', fixture.head, 82);
     expect(stopped(fixture.gate(judged))).toContain('Review of PR 7 is on hold');
   });
+
+  it.each([
+    [
+      'outside hold',
+      (f: Fixture) => f.pullRequestAt(f.head, { labels: [{ name: 'outside-review' }] }),
+      'carries outside-review',
+    ],
+    [
+      'failed check',
+      (f: Fixture) => f.requiredCheck('failure'),
+      'required check ci has not passed',
+    ],
+    [
+      'pending check',
+      (f: Fixture) => f.requiredCheck('pending'),
+      'required check ci has not passed',
+    ],
+    ['draft conversion', (f: Fixture) => f.pullRequestAt(f.head, { draft: true }), 'is a draft'],
+    [
+      'changed target',
+      (f: Fixture) => f.pullRequestAt(f.head, { base: { ref: 'other', repo: { id: 1 } } }),
+      'targets other',
+    ],
+  ] as const)('confines a late %s to the affected PR', (_, change, reason) => {
+    const fixture = reviewPolicyFixture();
+    const other = fixture.pullRequest(8, { 'notes/other.md': 'other' });
+    other.decide('primary-ready');
+    fixture.decide('primary-ready');
+    const judged = judgment(fixture);
+    const eligible = judgment(fixture, { REVIEW_PR: '8', REVIEW_HEAD: other.head });
+    change(fixture);
+    expect(stopped(fixture.gate(judged))).toContain(reason);
+    const unaffected = fixture.gate(eligible, { QUEUE_PULL_REQUEST: '8', QUEUE_HEAD: other.head });
+    passed(unaffected);
+    expect(unaffected.output).toBe('enqueue=true\n');
+  });
+
+  it.each(['author', 'dispatcher', 'operator'])(
+    'rechecks write access for the %s after judgment',
+    (actor) => {
+      const fixture = reviewPolicyFixture();
+      fixture.pullRequestAt(fixture.head, { user: { login: 'author' } });
+      fixture.api('collaborators/author/permission', { permission: 'write' });
+      fixture.api('collaborators/dispatcher/permission', { permission: 'write' });
+      fixture.decide('primary-ready');
+      const judged = judgment(fixture);
+      const dispatch = { GITHUB_TRIGGERING_ACTOR: 'dispatcher' };
+      expect(fixture.gate(judged, dispatch).output).toBe('enqueue=true\n');
+      fixture.api(`collaborators/${actor}/permission`, { permission: 'read' });
+      expect(stopped(fixture.gate(judged, dispatch))).toContain('has read access');
+    },
+  );
 
   it('requires a fresh judgment even when a newer decision gives the same verdict', () => {
     const fixture = reviewPolicyFixture();

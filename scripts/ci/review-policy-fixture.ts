@@ -316,6 +316,7 @@ fi
         GITHUB_OUTPUT: output,
         GITHUB_REPOSITORY: 'org/app',
         GITHUB_ACTOR: 'operator',
+        GITHUB_TRIGGERING_ACTOR: 'operator',
         GITHUB_RUN_ATTEMPT: '1',
         GITHUB_REF: 'refs/heads/main',
         GITHUB_SHA: base,
