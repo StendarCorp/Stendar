@@ -135,10 +135,11 @@ export function writeStaticChecks(
     'scripts/ci/run-static-checks.ts',
     readFileSync(new URL('../ci/run-static-checks.ts', import.meta.url), 'utf8'),
   );
-  repo.write(
+  for (const resource of [
     'control/src/resources/process-signal.ts',
-    readFileSync(join(workspaceRoot, 'control/src/resources/process-signal.ts'), 'utf8'),
-  );
+    'control/src/resources/termination.ts',
+  ])
+    repo.write(resource, readFileSync(join(workspaceRoot, resource), 'utf8'));
   const checks = readStaticChecks(workspaceRoot);
   const chosen = checks.filter((check) => names.includes(check.name));
   const rootScripts = (
@@ -163,7 +164,7 @@ export function writeStaticChecks(
     permissions: {},
     steps: [
       { run: 'true' },
-      ...(name === 'pull-request-static' || name === 'pull-request-types'
+      ...(name === 'pull-request-static'
         ? [{ name: 'Install dependencies', run: 'corepack pnpm install --frozen-lockfile' }]
         : []),
       ...chosen
@@ -179,7 +180,6 @@ export function writeStaticChecks(
       jobs: {
         'secret-scan': job('secret-scan'),
         'pull-request-static': job('pull-request-static'),
-        'pull-request-types': job('pull-request-types'),
         'pull-request-model': job('pull-request-model'),
       },
     }),

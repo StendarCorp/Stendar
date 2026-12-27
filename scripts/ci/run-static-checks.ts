@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
 import { spawn, spawnSync } from 'node:child_process';
+import { addAbortListener } from 'node:events';
 import {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -13,10 +15,15 @@ import {
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, sep } from 'node:path';
 import process from 'node:process';
-import { isDeepStrictEqual } from 'node:util';
 import { load } from 'js-yaml';
 
-import { processRunning, recordProcess } from '../../control/src/resources/process-signal.ts';
+import {
+  processRunning,
+  processStat,
+  recordProcess,
+  stopChild,
+} from '../../control/src/resources/process-signal.ts';
+import { holdTermination } from '../../control/src/resources/termination.ts';
 
 export const WORKFLOW_PATH = '.github/workflows/ci.yml';
 
@@ -72,22 +79,6 @@ export const withoutImplicitInstall = (): Record<string, string | undefined> => 
   pnpm_config_verify_deps_before_run: 'false',
 });
 
-const staticSetup = {
-  'Start the job clock': setup,
-  Checkout: setup,
-  'Setup pnpm': setup,
-  'Setup Node.js': setup,
-  'Install the pinned Corepack': setup,
-  'Restore the pnpm store': setup,
-  'Restore native compiler cache': setup,
-  'Install Linux native dependency headers': setup,
-  'Locate the pnpm store': setup,
-  'Install dependencies':
-    'verify:change installs a merged tree itself, and otherwise runs in a checkout installed before the run',
-  'Select affected work': setup,
-  'Check the job stayed inside its time budget': setup,
-};
-
 export const notChecks = {
   'secret-scan': {
     'Start the job clock': setup,
@@ -104,18 +95,26 @@ export const notChecks = {
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-static': {
-    ...staticSetup,
+    'Start the job clock': setup,
+    Checkout: setup,
+    'Setup pnpm': setup,
+    'Setup Node.js': setup,
+    'Install the pinned Corepack': setup,
+    'Restore the pnpm store': setup,
+    'Install Linux native dependency headers': setup,
+    'Locate the pnpm store': setup,
+    'Install dependencies':
+      'verify:change installs a merged tree itself, and otherwise runs in a checkout installed before the run',
+    'Select affected work': setup,
     'Check executable verification for changed interfaces':
       'verify:change already ran the feature verification check on the proposed change',
     'Lint workspace': 'verify:change lints the whole merged tree in its own step',
     'Format workspace': 'verify:change checks the format of the whole merged tree in its own step',
-    'Check the generated daemon log error names':
-      'verify:change runs the generated daemon log error names check in its own step',
-  },
-  'pull-request-types': {
-    ...staticSetup,
     'Typecheck affected packages': 'verify:change typechecks the merged tree in its own step',
     'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
+    'Check the generated daemon log error names':
+      'verify:change runs the generated daemon log error names check in its own step',
+    'Check the job stayed inside its time budget': setup,
   },
   'pull-request-model': {
     'Start the job clock': setup,
@@ -130,13 +129,6 @@ export const notChecks = {
 
 const installCommand = 'corepack pnpm install --frozen-lockfile';
 
-const nativeCompilers = {
-  CC: 'ccache gcc',
-  CXX: 'ccache g++',
-  CCACHE_DIR: '${{ runner.temp }}/ccache',
-  CCACHE_COMPILERCHECK: 'content',
-};
-
 const installs = (step: unknown): boolean => {
   const run = field(step, 'run');
   return (
@@ -144,12 +136,7 @@ const installs = (step: unknown): boolean => {
     step !== null &&
     typeof run === 'string' &&
     run.trim() === installCommand &&
-    Object.keys(step).every(
-      (key) =>
-        key === 'name' ||
-        key === 'run' ||
-        (key === 'env' && isDeepStrictEqual(field(step, key), nativeCompilers)),
-    )
+    Object.keys(step).every((key) => key === 'name' || key === 'run')
   );
 };
 
@@ -228,7 +215,21 @@ const checkoutPrefix = 'stendar-static-checks-';
 const staticCheckout = (directory: string): boolean =>
   basename(directory) === 'checkout' && basename(dirname(directory)).startsWith(checkoutPrefix);
 
+const activeGroupFile = (directory: string) => join(dirname(directory), 'active-group');
+
+const checkoutInUse = (directory: string): boolean => {
+  const path = activeGroupFile(directory);
+  if (!existsSync(path)) return false;
+  const group = Number(readFileSync(path, 'utf8'));
+  if (!Number.isSafeInteger(group) || group <= 0 || process.platform !== 'linux') return true;
+  return readdirSync('/proc').some((entry) => {
+    const member = processStat(Number(entry));
+    return member?.processGroup === group && processRunning(member);
+  });
+};
+
 const removeStaticCheckout = (cwd: string, directory: string, ...force: string[]): void => {
+  if (checkoutInUse(directory)) return;
   removeWorktree(cwd, directory, ...force);
   rmSync(dirname(directory), { recursive: true, force: true });
 };
@@ -366,11 +367,15 @@ export async function runStaticChecks(
   const checks = readStaticChecks(cwd);
   const failed = new Set<StaticCheck>();
   const checkouts = new Map<string, Checkout>();
+  const controller = new AbortController();
+  const hold = holdTermination(() => controller.abort());
   const runTogether = async (groups: Map<string, StaticCheck[]>) => {
     const results = await Promise.allSettled(
       [...groups.values()].map(async (steps) => {
         for (const step of steps) {
-          if (!(await runCheck(cwd, compared, step, checkouts))) failed.add(step);
+          if (controller.signal.aborted) break;
+          if (!(await runCheck(cwd, compared, step, checkouts, controller.signal)))
+            failed.add(step);
         }
       }),
     );
@@ -382,14 +387,19 @@ export async function runStaticChecks(
     const installed = checks.filter((check) => check.packages);
     await runTogether(
       Map.groupBy(installed, (check) =>
-        check.job === 'pull-request-types' || check.run.startsWith('corepack pnpm exec vitest run ')
+        check.name === 'Test the Doctor and MCP documentation against the workspace' ||
+        check.run.startsWith('corepack pnpm exec vitest run ')
           ? 'tests'
           : 'checks',
       ),
     );
   } finally {
-    for (const checkout of checkouts.values())
-      if (checkout.directory) removeStaticCheckout(cwd, checkout.directory, '--force');
+    try {
+      for (const checkout of checkouts.values())
+        if (checkout.directory) removeStaticCheckout(cwd, checkout.directory, '--force');
+    } finally {
+      hold.release();
+    }
   }
   const names = checks.filter((check) => failed.has(check)).map((check) => check.name);
   if (names.length) process.stdout.write(`static checks failed: ${names.join('; ')}\n`);
@@ -401,6 +411,7 @@ async function runCheck(
   compared: ComparedCommits,
   check: StaticCheck,
   checkouts: Map<string, Checkout>,
+  signal: AbortSignal,
 ): Promise<boolean> {
   process.stdout.write(`static check (${check.job}): ${check.name}\n`);
   const missing = [...new Set(Object.values(check.commits))].filter(
@@ -427,18 +438,31 @@ async function runCheck(
   const env = check.packages ? withoutImplicitInstall() : withoutInstalledPackages();
   if (check.job === 'pull-request-model') env.STENDAR_FORMAL_DIR = 'formal';
   for (const [name, commit] of Object.entries(check.commits)) env[name] = compared[commit];
-  return new Promise<boolean>((done) => {
-    const child = spawn('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
-      cwd: checkout.directory,
-      env,
-      stdio: 'inherit',
-    });
-    child.once('error', (error) => {
-      process.stderr.write(`${check.name}: ${error.message}\n`);
-      done(false);
-    });
-    child.once('close', (status) => done(status === 0));
+  const active =
+    !check.packages && checkout.directory ? activeGroupFile(checkout.directory) : undefined;
+  if (active) writeFileSync(active, 'starting', { mode: 0o600 });
+  const group = process.platform === 'linux';
+  const child = spawn('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
+    cwd: checkout.directory,
+    env,
+    stdio: 'inherit',
+    detached: group,
   });
+  const outcome = Promise.withResolvers<boolean>();
+  child.once('error', (error) => {
+    process.stderr.write(`${check.name}: ${error.message}\n`);
+    outcome.resolve(false);
+  });
+  child.once('close', (status) => outcome.resolve(status === 0));
+  const abort = addAbortListener(signal, () => outcome.resolve(false));
+  try {
+    if (active && child.pid !== undefined) writeFileSync(active, String(child.pid));
+    return await outcome.promise;
+  } finally {
+    abort[Symbol.dispose]();
+    if (child.pid !== undefined) await stopChild(child, { group });
+    if (active) rmSync(active);
+  }
 }
 
 if (import.meta.main) {

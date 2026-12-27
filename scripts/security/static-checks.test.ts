@@ -50,7 +50,8 @@ function fixture(workflow: string) {
   mkdirSync(join(root, '.github/workflows'), { recursive: true });
   copyFileSync(runnerPath, join(root, 'scripts/ci/run-static-checks.ts'));
   mkdirSync(join(root, dirname(processSignalPath)), { recursive: true });
-  copyFileSync(join(repositoryRoot, processSignalPath), join(root, processSignalPath));
+  for (const resource of [processSignalPath, 'control/src/resources/termination.ts'])
+    copyFileSync(join(repositoryRoot, resource), join(root, resource));
   symlinkSync(join(repositoryRoot, 'node_modules'), join(root, 'node_modules'));
   writeFileSync(join(root, '.gitignore'), 'node_modules\n');
   writeFileSync(join(root, WORKFLOW_PATH), workflow);
@@ -88,15 +89,15 @@ const workflowWith = (
   pullRequestStatic: string,
   pullRequestModel = "      - run: 'true'\n",
 ) =>
-  `jobs:\n  secret-scan:\n    steps:\n${secretScan}  pull-request-static:\n    steps:\n${pullRequestStatic}  pull-request-types:\n    steps: []\n  pull-request-model:\n    steps:\n${pullRequestModel}`;
+  `jobs:\n  secret-scan:\n    steps:\n${secretScan}  pull-request-static:\n    steps:\n${pullRequestStatic}  pull-request-model:\n    steps:\n${pullRequestModel}`;
 
 describe('verify:change reads the pull request static checks from ci.yml', () => {
-  it('reads the check steps of the pull request jobs and leaves out their setup and the steps verify:change runs itself', () => {
+  it('reads the check steps of both pull request jobs and leaves out their setup and the steps verify:change runs itself', () => {
     const names = readStaticChecks(repositoryRoot).map((check) => `${check.job}: ${check.name}`);
 
     expect(names).toContain('secret-scan: Check open-source readiness classifications');
     expect(names).toContain(
-      'pull-request-types: Test the Doctor and MCP documentation against the workspace',
+      'pull-request-static: Test the Doctor and MCP documentation against the workspace',
     );
     expect(names).toContain('pull-request-static: Check agent skill sources');
     expect(names).toContain(
@@ -108,16 +109,11 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(names).not.toContain('secret-scan: Scan git history');
   });
 
-  it('recognizes the frozen install in both static jobs and no install in the other jobs', () => {
+  it('counts the dependency install of the pull request static job and no install in the other jobs', () => {
     const installed = readStaticChecks(repositoryRoot).map((check) => [check.job, check.packages]);
 
     expect(new Set(installed.map((entry) => entry.join(' ')))).toEqual(
-      new Set([
-        'secret-scan false',
-        'pull-request-static true',
-        'pull-request-types true',
-        'pull-request-model false',
-      ]),
+      new Set(['secret-scan false', 'pull-request-static true', 'pull-request-model false']),
     );
   });
 
