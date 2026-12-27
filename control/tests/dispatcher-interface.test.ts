@@ -11,6 +11,7 @@ import {
   ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
   POST_HANDLER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  requireGrantEvidence,
   isPostHandlerInvocationRejectionCode,
   type OperationContract,
   type OperationDefinition,
@@ -32,6 +33,9 @@ import {
   type OperationReference,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
+import { OwnerGrantWithdrawn } from '@stendar/control/identity/owner/assembly';
+import { storageTransactionError } from '@stendar/control/resources';
+import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pemPrivateKeyFixture = [
@@ -683,6 +687,79 @@ describe('trusted-principal dispatcher seam', () => {
       postHandlerCases.map(({ code }) => code).sort(),
     );
   });
+
+  it.each(['direct', 'wrapped'])(
+    'reports a committed write that throws the withdrawal from an earlier admission (%s)',
+    async (form) => {
+      const contract = contractFor({
+        operationId: 'fixture.owner.update',
+        audience: 'human',
+        principalClass: 'human-session',
+        scopes: ['fixture.human'],
+        output: z.object({ updated: z.boolean() }).strict(),
+      });
+      let withdrawn: OwnerGrantWithdrawn | undefined;
+      let commits = 0;
+      const registry = makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...contract,
+            stateEffect: { kind: 'mutation' },
+            access: { ...contract.access, ownerDecision: 'required' },
+          },
+          handler: async (_input, _context, grant) => {
+            if (withdrawn === undefined) {
+              withdrawn = new OwnerGrantWithdrawn(requireGrantEvidence(grant), 'authority-stale');
+            } else {
+              commits += 1;
+            }
+            throw form === 'direct' ? withdrawn : storageTransactionError(withdrawn);
+          },
+        }),
+      ]);
+      const dispatcher = makeOperationDispatcher({
+        registry,
+        disclosureProfiles: passThroughDisclosure,
+        grantAuthorization: ownerDecidesEveryGrant,
+        diagnosticReference: () => 'diagnostic_update',
+      });
+      const operation = referenceFor(registry, contract.operationId);
+      const invoke = (id: string) =>
+        withDiagnostics(
+          dispatcher.dispatch({
+            principal: humanPrincipal,
+            operation,
+            input: { value: 'private update' },
+            trace: traceFor(id),
+          }),
+        );
+
+      expect(await invoke('first')).toMatchObject({
+        result: { kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' },
+        diagnostics: [],
+      });
+      expect(commits).toBe(0);
+
+      const retry = await invoke('retry');
+      expect(commits).toBe(1);
+      expect(retry).toMatchObject({
+        result: {
+          kind: 'disclosure-failure',
+          code: 'DISCLOSURE_FAILED',
+          diagnosticReference: 'diagnostic_update',
+        },
+        diagnostics: [
+          {
+            diagnosticReference: 'diagnostic_update',
+            operationId: 'fixture.owner.update',
+            phase: 'handler',
+            errorType: form === 'direct' ? 'OwnerGrantWithdrawn' : 'StorageTransactionError',
+          },
+        ],
+      });
+      expect(JSON.stringify(retry)).not.toMatch(/authority-stale|private update/u);
+    },
+  );
 
   it.each(['ordinary', 'unreadable prototype'])(
     'records a handler failure and refuses the next request if the owner decision has expired (%s)',
