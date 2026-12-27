@@ -22,6 +22,7 @@ import {
   proveFix,
   provedOrOutOfScope,
   reviewFixProof,
+  scriptPasses,
   type FixProof,
   type ProveFixInput,
 } from './prove-fix.ts';
@@ -727,6 +728,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         const install = installRunner({ cwd: tree, evidenceDirectory });
         if (install.status !== 0 || install.error) throw new Error('Merged install failed');
       }
+      let scripts: ProveFixInput['scripts'];
       let scriptRun: Omit<ReportInput, 'tree' | 'files'> | undefined;
       result.reason = 'script-tests-failed';
       if (touchesRoots(paths, scriptTestTargets)) {
@@ -734,7 +736,11 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         result.evidence.scriptTests = scriptTests.log ?? null;
         if (scriptTests.status !== 0 || scriptTests.error) throw new Error('Script tests failed');
         const { status, report } = scriptTests;
-        if (report !== undefined) scriptRun = { status, report };
+        if (report !== undefined) {
+          scriptRun = { status, report };
+          if (fixScope.kind === 'applicable')
+            scripts = scriptPasses({ tree, files: fixScope.tests, ...scriptRun });
+        }
       }
       result.reason = 'authored-files-evidence-invalid';
       const authoredFiles = authoredFilesRunner({ cwd: tree, evidenceDirectory });
@@ -833,6 +839,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
             head: result.head,
             merged: result.merged,
             scope: fixScope,
+            scripts,
             evidenceDirectory,
           }),
         );

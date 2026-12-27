@@ -7,6 +7,7 @@ import { Schema } from 'effect';
 
 import { testCandidate } from '../security/check-test-discovery.ts';
 import { firstParentMessages, trailerValuesInMessage } from './change-trailers.ts';
+import { shownRun } from './model-replays.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 import { reviewReader, type ReviewReader } from './review-git.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
@@ -14,6 +15,7 @@ import {
   pnpmIn,
   readTestRun,
   runTestFiles,
+  testGroups,
   type ReportInput,
   type TestEntry,
   type TestOutcome,
@@ -317,6 +319,20 @@ export const readTestReport = (input: ReportInput): TestEntry[] => evidenceIn(re
 const runChangedTests: RunTests = (input) =>
   runTestFiles(input, withoutImplicitInstall()).flatMap(evidenceIn);
 
+export function scriptPasses(input: ReportInput) {
+  const scripts = input.files.filter((file) => file.startsWith('scripts/'));
+  if (!scripts.length || input.status !== 0) return undefined;
+  const root = testGroups(input.tree, scripts).get('') ?? [];
+  const run = readTestRun({ ...input, files: root });
+  if (!run.reported || run.anyFailed) return undefined;
+  const entries = Map.groupBy(run.entries, (entry) => entry.file);
+  const passes = new Map<string, readonly TestEntry[]>();
+  for (const [file, tests] of entries) {
+    if (shownRun(file, run).problem === null) passes.set(file, tests);
+  }
+  return passes.size ? { report: input.report, passes } : undefined;
+}
+
 export interface ProveFixInput {
   readonly cwd: string;
   readonly tree: string;
@@ -328,6 +344,7 @@ export interface ProveFixInput {
   readonly install?: TreeStep | undefined;
   readonly build?: TreeStep | undefined;
   readonly runTests?: RunTests | undefined;
+  readonly scripts?: ReturnType<typeof scriptPasses>;
 }
 
 export function proveFix({
@@ -341,9 +358,10 @@ export function proveFix({
   install = installTree,
   build = buildTree(tree),
   runTests = runChangedTests,
+  scripts,
 }: ProveFixInput): FixProof {
   const evidence = (name: string): string => join(evidenceDirectory, name);
-  const logs = [evidence('fix-proof-head.log')];
+  const logs = scripts ? [scripts.report] : [];
   const outcome = (judged: Pick<FixProof, 'verdict' | 'detail' | 'tests'>): FixProof => ({
     ...judged,
     base,
@@ -352,12 +370,16 @@ export function proveFix({
     exemptions: [],
     logs,
   });
-  const headRun = runTests({
-    tree,
-    files: scope.tests,
-    report: evidence('fix-proof-head'),
-    log: evidence('fix-proof-head.log'),
-  });
+  const onHead = (files: readonly string[], name: string) => {
+    if (files.length === 0) return [];
+    const log = evidence(name + '.log');
+    logs.push(log);
+    return runTests({ tree, files, report: evidence(name), log });
+  };
+  const fresh = scripts?.passes ?? new Map<string, readonly TestEntry[]>();
+  const pending = scope.tests.filter((file) => !fresh.has(file));
+  let headRun = onHead(pending, 'fix-proof-head');
+  for (const tests of fresh.values()) headRun.push(...tests);
   if (headRun.some((entry) => failing(entry.outcome)))
     return outcome(judgeFixProof({ head: headRun, base: [] }));
   const baseTree = evidence('base');
@@ -395,23 +417,32 @@ export function proveFix({
         detail: 'the workspace build fails on the base with the changed test files laid over it',
         tests: judgeFixProof({ head: headRun, base: [] }).tests,
       });
-    const baseRuns: TestEntry[][] = [];
-    for (let run = 1; run <= baseRunsRequired; run += 1) {
-      const entries = runTests({
+    const replay = (files: readonly string[], run: number) =>
+      runTests({
         tree: baseTree,
-        files: scope.tests,
+        files,
         report: evidence(`fix-proof-base-${run}`),
         log: baseLog,
       });
-      baseRuns.push(entries);
-      if (!entries.some((entry) => entry.outcome === 'assertion-failed')) break;
+    const first = replay(scope.tests, 1);
+    if (fresh.size) {
+      const byFile = Map.groupBy(first, (entry) => entry.file);
+      const confirm = [...fresh.keys()].filter(
+        (file) => !isDeepStrictEqual(fresh.get(file), byFile.get(file)),
+      );
+      if (confirm.length) {
+        const checked = onHead(confirm, 'fix-proof-confirm');
+        headRun = [...headRun.filter((entry) => !confirm.includes(entry.file)), ...checked];
+        if (checked.some((entry) => failing(entry.outcome)))
+          return outcome(judgeFixProof({ head: headRun, base: [first] }));
+      }
     }
-    return outcome(
-      judgeFixProof({
-        head: headRun,
-        base: Array.from({ length: baseRunsRequired }, (_, index) => baseRuns[index] ?? []),
-      }),
+    const failed = new Set(
+      first.filter((entry) => entry.outcome === 'assertion-failed').map((entry) => entry.file),
     );
+    const repeat = scope.tests.filter((file) => failed.has(file));
+    const second = repeat.length ? replay(repeat, 2) : [];
+    return outcome(judgeFixProof({ head: headRun, base: [first, second] }));
   };
   const removeBase = () =>
     spawnSync('git', ['worktree', 'remove', '--force', baseTree], { cwd, encoding: 'utf8' });

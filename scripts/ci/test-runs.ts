@@ -172,10 +172,7 @@ const owningWorkspace = (workspaces: readonly string[], file: string): string =>
 
 export const reportOf = (report: string, group: number): string => `${report}.${group}.json`;
 
-export function runTestFiles(
-  { tree, files, report, log }: TestRunInput,
-  env: NodeJS.ProcessEnv,
-): readonly TestRun[] {
+export function testGroups(tree: string, files: readonly string[]) {
   const workspaces = enumerateWorkspacePackages(
     tree,
     readFileSync(join(tree, 'pnpm-workspace.yaml'), 'utf8'),
@@ -185,6 +182,14 @@ export function runTestFiles(
     const workspace = owningWorkspace(workspaces, file);
     groups.set(workspace, [...(groups.get(workspace) ?? []), file]);
   }
+  return groups;
+}
+
+export function runTestFiles(
+  { tree, files, report, log }: TestRunInput,
+  env: NodeJS.ProcessEnv,
+): readonly TestRun[] {
+  const groups = testGroups(tree, files);
   return [...groups].map(([workspace, group], index) => {
     const groupReport = reportOf(report, index);
     const prefix = workspace ? `${workspace}/` : '';
