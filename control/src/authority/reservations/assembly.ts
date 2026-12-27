@@ -7,7 +7,7 @@ import {
   nullableDecimalCheck,
   sqlList,
 } from '../../contracts/persistence-checks.js';
-import type { TransactionContext } from '../../resources/index.js';
+import type { StoredRow, StoredRows, TransactionContext } from '../../resources/index.js';
 import type { StandingAuthorizationId } from '../standing-authorizations/index.js';
 import {
   ActualUsageSchema,
@@ -61,7 +61,7 @@ export interface ReservationPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -159,8 +159,6 @@ const reservationColumns =
 const usageColumns =
   'action_id, capacity_kind, capacity_ref, sequence, notional, count, above_limit, source, recorded_at';
 
-type Row = Readonly<Record<string, unknown>>;
-
 const timestampSchema = UsageSchema.shape.recordedAt;
 const windowSchema = NotionalLimitSchema.shape.windowMilliseconds;
 const instantSchema = z.number().int().nonnegative();
@@ -180,48 +178,50 @@ const flag = (value: unknown): unknown => (value === 0 ? false : value === 1 ? t
 const limitFromRow = (limit: unknown, windowMilliseconds: unknown): unknown =>
   limit === null && windowMilliseconds === null ? null : { limit, windowMilliseconds };
 
-const reservationFromRow = (row: Row): Reservation => {
-  const parsed = ReservationSchema.safeParse({
-    id: row.id,
-    actionId: row.action_id,
-    capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
-    notional: row.notional,
-    count: row.count,
-    notionalLimit: limitFromRow(row.limit_notional, row.notional_window_milliseconds),
-    countLimit: limitFromRow(row.limit_count, row.count_window_milliseconds),
-    status: row.status,
-    allowanceApplied: flag(row.allowance_applied),
-    createdAt: row.created_at,
-    resolvedAt: row.resolved_at,
-  });
-  if (!parsed.success) {
-    throw new ReservationStoredFactError({
-      fact: 'reservation',
-      id: typeof row.id === 'string' ? row.id : '',
+const reservationFromRow = (row: StoredRow) =>
+  row.decode('reservation', (row): Reservation => {
+    const parsed = ReservationSchema.safeParse({
+      id: row.id,
+      actionId: row.action_id,
+      capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
+      notional: row.notional,
+      count: row.count,
+      notionalLimit: limitFromRow(row.limit_notional, row.notional_window_milliseconds),
+      countLimit: limitFromRow(row.limit_count, row.count_window_milliseconds),
+      status: row.status,
+      allowanceApplied: flag(row.allowance_applied),
+      createdAt: row.created_at,
+      resolvedAt: row.resolved_at,
     });
-  }
-  return parsed.data;
-};
+    if (!parsed.success) {
+      throw new ReservationStoredFactError({
+        fact: 'reservation',
+        id: typeof row.id === 'string' ? row.id : '',
+      });
+    }
+    return parsed.data;
+  });
 
-const usageFromRow = (row: Row): Usage => {
-  const parsed = UsageSchema.safeParse({
-    actionId: row.action_id,
-    capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
-    sequence: row.sequence,
-    notional: row.notional,
-    count: row.count,
-    aboveLimit: flag(row.above_limit),
-    source: row.source,
-    recordedAt: row.recorded_at,
-  });
-  if (!parsed.success) {
-    throw new ReservationStoredFactError({
-      fact: 'usage',
-      id: typeof row.action_id === 'string' ? row.action_id : '',
+const usageFromRow = (row: StoredRow) =>
+  row.decode('reservation', (row): Usage => {
+    const parsed = UsageSchema.safeParse({
+      actionId: row.action_id,
+      capacity: { kind: row.capacity_kind, ref: row.capacity_ref },
+      sequence: row.sequence,
+      notional: row.notional,
+      count: row.count,
+      aboveLimit: flag(row.above_limit),
+      source: row.source,
+      recordedAt: row.recorded_at,
     });
-  }
-  return parsed.data;
-};
+    if (!parsed.success) {
+      throw new ReservationStoredFactError({
+        fact: 'usage',
+        id: typeof row.action_id === 'string' ? row.action_id : '',
+      });
+    }
+    return parsed.data;
+  });
 
 const activeForAction = (
   context: TransactionContext,
@@ -234,7 +234,7 @@ const activeForAction = (
       `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE action_id = ? AND status = 'active' ORDER BY rowid`,
       [actionId],
     )
-    .map(reservationFromRow);
+    .map((row) => reservationFromRow(row));
 
 const activeForCapacity = (
   context: TransactionContext,
@@ -247,7 +247,7 @@ const activeForCapacity = (
       `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE capacity_kind = ? AND capacity_ref = ? AND status = 'active' ORDER BY rowid`,
       [capacity.kind, capacity.ref],
     )
-    .map(reservationFromRow);
+    .map((row) => reservationFromRow(row));
 
 const heldReservation = (
   context: TransactionContext,
@@ -298,7 +298,7 @@ const windowTotals = (
       `SELECT ${usageColumns} FROM ${usageTable} WHERE capacity_kind = ? AND capacity_ref = ?`,
       [input.capacity.kind, input.capacity.ref],
     )
-    .map(usageFromRow);
+    .map((row) => usageFromRow(row));
   for (const usage of usageRows) {
     if (
       input.windowMilliseconds !== null &&
@@ -367,14 +367,18 @@ const appendUsage = (
     now: Date.parse(input.recordedAt),
     excludeActionId: null,
   });
-  const next = access.queryRows(
-    context,
-    `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${usageTable} WHERE action_id = ? AND capacity_kind = ? AND capacity_ref = ?`,
-    [input.actionId, input.capacity.kind, input.capacity.ref],
-  )[0]?.next;
-  if (typeof next !== 'number' || !Number.isSafeInteger(next)) {
-    throw new ReservationStoredFactError({ fact: 'usage', id: input.actionId });
-  }
+  const next = access
+    .queryRows(
+      context,
+      `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${usageTable} WHERE action_id = ? AND capacity_kind = ? AND capacity_ref = ?`,
+      [input.actionId, input.capacity.kind, input.capacity.ref],
+    )
+    .only.decode('count', ({ next: sequence }): number => {
+      if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence)) {
+        throw new ReservationStoredFactError({ fact: 'usage', id: input.actionId });
+      }
+      return sequence;
+    });
   const usage: Usage = {
     actionId: input.actionId,
     capacity: input.capacity,
@@ -673,7 +677,7 @@ export const listReservationsForAction = (
       `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE action_id = ? ORDER BY rowid`,
       [parseInput(ReservationActionIdSchema, input.actionId, 'actionId')],
     )
-    .map(reservationFromRow);
+    .map((row) => reservationFromRow(row));
 
 export const sumUsageForAction = (
   context: TransactionContext,
@@ -694,7 +698,7 @@ export const sumUsageForAction = (
         capacity.ref,
       ],
     )
-    .map(usageFromRow);
+    .map((row) => usageFromRow(row));
   return {
     notional: scaledToDecimal(
       rows.reduce((total, usage) => total + decimalToScaled(usage.notional), 0n),

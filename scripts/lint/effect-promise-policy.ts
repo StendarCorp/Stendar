@@ -9,6 +9,7 @@ import {
 } from './plugin-api.ts';
 import {
   binding,
+  decodingCall,
   hasDescendant,
   memberName,
   nameOrValue,
@@ -266,7 +267,9 @@ const callsOf = (fn: Node, sourceCode: SourceCode): Node[] => {
   return usesOf(declaration, sourceCode).flatMap((use) => {
     const callee = outermost(use);
     const call = callee.parent;
-    return call?.type === 'CallExpression' && call.callee === callee ? [call] : [];
+    if (call?.type === 'CallExpression' && call.callee === callee) return [call];
+    const decoding = decodingCall(callee);
+    return decoding ? [decoding] : [];
   });
 };
 
@@ -284,6 +287,8 @@ const reachesDefect = (value: Node, sourceCode: SourceCode, seen: Set<Node>): bo
       : parent?.type === 'ReturnStatement'
         ? enclosingFunction(parent)
         : undefined;
+  const decoding = returnedFrom && decodingCall(returnedFrom);
+  if (decoding) return reachesDefect(decoding, sourceCode, seen);
   return (
     returnedFrom !== undefined &&
     callsOf(returnedFrom, sourceCode).some((call) => reachesDefect(call, sourceCode, seen))

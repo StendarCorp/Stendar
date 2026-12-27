@@ -93,6 +93,7 @@ import {
   ownerGrant,
   recordFixtureOwnerOn,
 } from '../../../../control/tests/support/owner-decision.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -334,7 +335,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
           }),

@@ -31,6 +31,7 @@ import { standingAuthorizationId } from '@stendar/control/authority/standing-aut
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -189,10 +190,12 @@ const allowance = (
 
 const reservationRows = (harness: Harness, actionId: string) =>
   read(harness, (context) =>
-    harness.access.queryRows(
-      context,
-      'SELECT status, resolved_at, allowance_applied FROM stendar_authority_reservations WHERE action_id = ? ORDER BY rowid',
-      [actionId],
+    columnsOf(
+      harness.access.queryRows(
+        context,
+        'SELECT status, resolved_at, allowance_applied FROM stendar_authority_reservations WHERE action_id = ? ORDER BY rowid',
+        [actionId],
+      ),
     ),
   );
 
@@ -201,18 +204,22 @@ const activeHolds = (harness: Harness, actionId: string) =>
 
 const usageRows = (harness: Harness) =>
   read(harness, (context) =>
-    harness.access.queryRows(
-      context,
-      'SELECT action_id, capacity_kind, capacity_ref, sequence, notional, count, above_limit, source, recorded_at FROM stendar_authority_usage ORDER BY rowid',
+    columnsOf(
+      harness.access.queryRows(
+        context,
+        'SELECT action_id, capacity_kind, capacity_ref, sequence, notional, count, above_limit, source, recorded_at FROM stendar_authority_usage ORDER BY rowid',
+      ),
     ),
   );
 
 const countReservations = async (harness: Harness): Promise<unknown> =>
   (
     await read(harness, (context) =>
-      harness.access.queryRows(
-        context,
-        'SELECT count(*) AS total FROM stendar_authority_reservations',
+      columnsOf(
+        harness.access.queryRows(
+          context,
+          'SELECT count(*) AS total FROM stendar_authority_reservations',
+        ),
       ),
     )
   )[0]?.total;
