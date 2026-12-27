@@ -130,6 +130,57 @@ describe('Checks for the judged decision', { timeout: 60_000 }, () => {
     },
   );
 
+  it.each([
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'in_progress', conclusion: null },
+    { status: 'completed', conclusion: 'success', run_attempt: 2 },
+  ])('requires a fresh handoff after a prequeue with $status and $conclusion', (state) => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const group = fixture.queue();
+    const { check, job } = delivery(fixture, 40);
+    const handoff = check(4, 'handoff');
+    const failed = { ...check(5, 'prequeue'), ...state };
+    const retry = check(6, 'prequeue');
+    for (const id of [4, 5, 6, 7, 8]) job(id, 'success');
+    fixture.api(history, listing(failed, handoff));
+    const stopped = fixture.admission();
+    expect(stopped.status).toBe(1);
+    expect(stopped.output).toBe('');
+    fixture.api(history, listing(retry, failed, handoff));
+    const retried = fixture.candidate(group);
+    expect(retried.status).toBe(1);
+    expect(retried.output).toBe('');
+    fixture.api(
+      history,
+      listing(check(8, 'prequeue'), check(7, 'handoff'), retry, failed, handoff),
+    );
+    expect(passed(fixture.candidate(group))).toContain('Emergency exception for PR 7');
+  });
+
+  it('checks for a failed prequeue on the next history page before accepting a retry', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.decide('primary-ready');
+    const { check, job } = delivery(fixture);
+    job(6, 'success');
+    job(8, 'success');
+    const retry = { ...check(8, 'prequeue'), run_number: 108 };
+    const unrelated = Array.from({ length: 99 }, (_, i) => ({
+      ...check(8, 'diagnostic'),
+      id: 200 - i,
+      run_number: 107 - i,
+    }));
+    const failed = { ...check(7, 'prequeue'), conclusion: 'failure' };
+    fixture.api(history, { total_count: 102, workflow_runs: [retry, ...unrelated] });
+    fixture.api(history + '&page=2', {
+      total_count: 102,
+      workflow_runs: [failed, check(6, 'handoff')],
+    });
+    const result = fixture.admission();
+    expect(result.status).toBe(1);
+    expect(result.output).toBe('');
+  });
+
   it('rejects a diagnostic, a stale decision, an earlier prequeue run and a skipped observer', () => {
     const fixture = reviewPolicyFixture();
     fixture.decide('primary-ready');

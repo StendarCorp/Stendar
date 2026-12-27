@@ -70,11 +70,17 @@ function fixture() {
   const check = (id: number, purpose: string) => ({
     ...main,
     id,
+    run_number: id,
+    created_at: `2026-01-01T00:${id}:00Z`,
+    updated_at: `2026-01-01T00:${id}:30Z`,
     path: '.github/workflows/review-handoff.yml',
     display_title: `Review ${purpose} PR 7 ${head} decision 20`,
   });
   put('21', check(21, 'handoff'));
   put('22', check(22, 'prequeue'));
+  const checks = (...runs: unknown[]) => ({ total_count: runs.length, workflow_runs: runs });
+  put('checks', checks(check(21, 'handoff')));
+  put('next-checks', checks(check(22, 'prequeue'), check(21, 'handoff')));
   const job = (id: number) => ({
     id,
     run_id: id,
@@ -138,9 +144,12 @@ case "$4" in
   */runs/20/artifacts*) cat artifacts ;;
   */artifacts/44/zip) cat zip ;;
   */review-coverage.yml/runs*) cat history ;;
+  */review-handoff.yml/runs*) cat checks ;;
+  */runs/18/attempts/1/jobs*) cat jobs18 ;;
   */runs/21/attempts/1/jobs*) cat jobs21 ;;
+  */runs/24/attempts/1/jobs*) cat jobs24 ;;
   */runs/22/attempts/1/jobs*)
-    for file in live history pr 21; do
+    for file in live history pr 21 checks; do
       if test -e "next-$file"; then cp "next-$file" "$file"; fi
     done
     cat jobs22 ;;
@@ -177,7 +186,7 @@ esac
         return { workflow: line.slice(0, split), body };
       });
   }
-  return { decision, receipt, run, put, publish, requests, record, check, job, live, pr };
+  return { decision, receipt, run, put, publish, requests, record, check, checks, job, live, pr };
 }
 
 function success(result: ReturnType<ReturnType<typeof fixture>['run']>): unknown {
@@ -227,6 +236,66 @@ describe('review delivery through GitHub', () => {
       prequeueRun: 22,
     });
     expect(requests()).toEqual([handoff('handoff'), handoff('prequeue')]);
+  });
+
+  it.each(['queue', 'check-only'])(
+    '%s refuses to reuse a receipt after a failed prequeue and accepts a fresh handoff',
+    (operation) => {
+      const { run, put, requests, receipt, checks, check, job } = fixture();
+      const old = check(18, 'handoff');
+      const failure = { ...check(19, 'prequeue'), conclusion: 'failure' };
+      put('18', old);
+      put('jobs18', { total_count: 1, jobs: [job(18)] });
+      put('checks', checks(failure, old));
+      const refused = run(operation, JSON.stringify({ ...receipt, handoffRun: 18 }));
+      expect(refused.status).toBe(1);
+      expect(refused.stdout).toBe('');
+      expect(requests()).toEqual([]);
+      const fresh = check(21, 'handoff');
+      put('checks', checks(fresh, failure, old));
+      put('next-checks', checks(check(22, 'prequeue'), fresh, failure, old));
+      const resumed = success(run('resume', '7', head, '20'));
+      expect(resumed).toEqual(receipt);
+      expect(success(run(operation, JSON.stringify(resumed)))).toEqual({
+        ...receipt,
+        prequeueRun: 22,
+        ...(operation === 'queue' ? { queueRun: 23 } : {}),
+      });
+    },
+  );
+
+  it.each([
+    { status: 'in_progress', conclusion: null },
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'completed', conclusion: 'success' },
+  ])(
+    'refuses to queue when another prequeue appears during delivery with $status and $conclusion',
+    (state) => {
+      const { run, put, requests, receipt, checks, check, job } = fixture();
+      put('jobs24', { total_count: 1, jobs: [job(24)] });
+      put(
+        'next-checks',
+        checks({ ...check(24, 'prequeue'), ...state }, check(22, 'prequeue'), check(21, 'handoff')),
+      );
+      const result = run('queue', JSON.stringify(receipt));
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(requests()).toEqual([handoff('prequeue')]);
+    },
+  );
+
+  it('withholds a superseded handoff receipt and refuses to use it for a manual entry', () => {
+    const { run, put, requests, receipt, checks, check, job } = fixture();
+    put('checks', checks(check(24, 'handoff'), check(21, 'handoff')));
+    put('jobs24', { total_count: 1, jobs: [job(24)] });
+    for (const result of [
+      run('resume', '7', head, '20'),
+      run('check-only', JSON.stringify(receipt)),
+    ]) {
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+    }
+    expect(requests()).toEqual([handoff('handoff')]);
   });
 
   it.each(['hold', 'emergency'])(
