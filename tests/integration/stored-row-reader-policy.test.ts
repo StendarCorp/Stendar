@@ -17,13 +17,13 @@ interface Rows {
   readonly filter: (holds: (row: Row) => boolean) => Rows;
   readonly some: (holds: (row: Row) => boolean) => boolean;
 }
-interface Spend {
+export interface Spend {
   readonly kind: 'spent' | 'rejected';
 }
-interface Sessions {
+export interface Sessions {
   readonly spendDecisionChallenge: (challengeId: string) => Spend;
 }
-interface Resource {
+export interface Resource {
   readonly write: <A>(operation: (context: string, refuse: (value: A) => never) => A) => A;
 }
 export declare const rows: Rows;
@@ -237,6 +237,65 @@ export const decide = (sessions: Sessions, challengeId: string): string => {
     );
 
     expect(result.hits, result.output).toBe(0);
+    expect(result.status, result.output).toBe(0);
+  });
+
+  const neverReturning = `export const fail = (): never => {
+  throw new Rejected();
+};`;
+  const failingStep = (started: string, above = '') =>
+    decidePath(`${above}void ${started}((count) => (count === undefined ? fail() : count));
+  const settled = sessions.spendDecisionChallenge(challengeId);`);
+
+  it.each([
+    ['imported by its own name', '', 'Effect.map'],
+    ['imported under another name', "import { Effect as Run } from 'effect';", 'Run.map'],
+    ['kept under another name', 'const Run = Effect;', 'Run.map'],
+    ['of the module itself', "import * as Run from 'effect/Effect';", 'Run.map'],
+    ['of the whole package', "import * as Library from 'effect';", 'Library.Effect.map'],
+    ['whose step is imported directly', "import { map } from 'effect/Effect';", 'map'],
+    ['handed on by another module', "import { Run } from './effects.js';", 'Run.map'],
+    ['of a stream', "import { Stream } from 'effect';", 'Stream.map'],
+  ])(
+    'accepts a helper that never returns before the settle in a step of an effect %s',
+    (_name, imported, step) => {
+      const result = lintModule(settling, `${imported}${neverReturning}${failingStep(step)}`);
+
+      expect(result.hits, result.output).toBe(0);
+      expect(result.status, result.output).toBe(0);
+    },
+  );
+
+  it.each([
+    [
+      'the rows',
+      "import { Effect as Run } from 'effect';\nexport const other = Run.succeed(1);",
+      'rows.map',
+      '',
+    ],
+    ['rows under the name of an effect', '', 'Effect.map', 'const Effect = rows;\n  '],
+  ])(
+    'rejects a helper that never returns before the settle in a callback that runs at once on %s',
+    (_name, imported, step, above) => {
+      const result = lintModule(
+        settling,
+        `${imported}${neverReturning}${failingStep(step, above)}`,
+      );
+
+      expect(result.hits, result.output).toBe(1);
+      expect(result.output).toContain('a helper that never returns');
+    },
+  );
+
+  it('rejects a helper that never returns before the settle in the reader of an imported row', () => {
+    const result = lintModule(
+      settling,
+      `import { stored } from './stored.js';${neverReturning}${decidePath(`stored.decode('record', ({ id }: { readonly id: string }) => (id === '' ? fail() : id));
+  const settled = sessions.spendDecisionChallenge(challengeId);`)}`,
+    );
+
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('a helper that never returns');
   });
 
   it('accepts a refusal by a reader before a path that settles nothing', () => {
@@ -246,6 +305,7 @@ export const decide = (sessions: Sessions, challengeId: string): string => {
     );
 
     expect(result.hits, result.output).toBe(0);
+    expect(result.status, result.output).toBe(0);
   });
 });
 

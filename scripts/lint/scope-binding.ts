@@ -226,3 +226,19 @@ export function decodingCall(fn: Node): NodeOf<'CallExpression'> | undefined {
     ? call
     : undefined;
 }
+
+export function importedName(
+  node: Node | null | undefined,
+  sourceCode: SourceCode,
+  visited: Set<Node> = new Set(),
+): boolean {
+  const current = unwrapped(node);
+  if (!current || visited.has(current)) return false;
+  visited.add(current);
+  if (current.type === 'MemberExpression') return importedName(current.object, sourceCode, visited);
+  if (current.type !== 'Identifier') return false;
+  const definition = binding(current, sourceCode)?.defs[0];
+  if (definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator')
+    return importedName(definition.node.init, sourceCode, visited);
+  return definition?.type === 'ImportBinding';
+}

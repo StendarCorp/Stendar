@@ -1,4 +1,5 @@
-import type { Node, Plugin } from './plugin-api.ts';
+import type { Node, Plugin, SourceCode } from './plugin-api.ts';
+import { importedName } from './scope-binding.ts';
 
 const settleNames: ReadonlySet<string> = new Set([
   'spendDecisionChallenge',
@@ -210,22 +211,23 @@ function neverReturningType(node: Node): boolean {
   return declared.returnType?.typeAnnotation.type === 'TSNeverKeyword';
 }
 
-function runsArguments(node: Node): boolean {
-  if (node.type !== 'CallExpression' || effectMethod(node)) return false;
+function runsArguments(node: Node, sourceCode: SourceCode): boolean {
+  if (node.type !== 'CallExpression') return false;
   const name = calleeName(node);
-  return name !== undefined && callingMethods.has(name);
+  if (name === undefined || !callingMethods.has(name)) return false;
+  return name === 'decode' || !importedName(node.callee, sourceCode);
 }
 
-function runsInPlace(fn: Node): boolean {
+function runsInPlace(fn: Node, sourceCode: SourceCode): boolean {
   if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return false;
   if (fn.async || fn.generator) return false;
-  return passedTo(fn) && fn.parent !== null && runsArguments(fn.parent);
+  return passedTo(fn) && fn.parent !== null && runsArguments(fn.parent, sourceCode);
 }
 
-function runningFunctions(node: Node): readonly Node[] {
+function runningFunctions(node: Node, sourceCode: SourceCode): readonly Node[] {
   const fn = enclosingFunction(node);
   if (fn === undefined) return [];
-  return runsInPlace(fn) ? [fn, ...runningFunctions(fn)] : [fn];
+  return runsInPlace(fn, sourceCode) ? [fn, ...runningFunctions(fn, sourceCode)] : [fn];
 }
 
 function functionName(node: Node): string | undefined {
@@ -264,7 +266,7 @@ const plugin: Plugin = {
           if (first === undefined || node.start < first) firstEffects.set(owner, node.start);
         };
         const noteExit = (node: Node, what: string) => {
-          const running = runningFunctions(node);
+          const running = runningFunctions(node, context.sourceCode);
           const leaving = node.type === 'ReturnStatement' ? running.slice(0, 1) : running;
           for (const owner of leaving) exits.push({ node, owner, what });
         };
@@ -317,7 +319,7 @@ const plugin: Plugin = {
           CallExpression(node) {
             const name = calleeName(node);
             const owner = enclosingFunction(node);
-            if (runsArguments(node)) {
+            if (runsArguments(node, context.sourceCode)) {
               for (const argument of node.arguments) {
                 if (argument.type === 'Identifier')
                   handed.push({ node: argument, name: argument.name });
@@ -413,7 +415,7 @@ const plugin: Plugin = {
             const raisers = new Set<string>();
             for (const entry of raised) {
               if (entry.node.type !== 'ThrowStatement') continue;
-              for (const fn of runningFunctions(entry.node)) {
+              for (const fn of runningFunctions(entry.node, context.sourceCode)) {
                 const name = owners.get(fn);
                 if (name !== undefined) raisers.add(name);
               }
@@ -424,7 +426,7 @@ const plugin: Plugin = {
               grown = false;
               for (const call of invoked) {
                 if (!raisers.has(call.name)) continue;
-                for (const fn of runningFunctions(call.node)) {
+                for (const fn of runningFunctions(call.node, context.sourceCode)) {
                   const name = owners.get(fn);
                   if (name === undefined || raisers.has(name)) continue;
                   raisers.add(name);
@@ -438,7 +440,7 @@ const plugin: Plugin = {
             }
             for (const call of invoked) {
               if (!never.has(call.name)) continue;
-              for (const owner of runningFunctions(call.node)) {
+              for (const owner of runningFunctions(call.node, context.sourceCode)) {
                 exits.push({
                   node: call.node,
                   owner,
