@@ -2,42 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compareReviewPlans } from './compare-review-plans.ts';
-import { githubJson, readArtifact } from './review-artifacts.ts';
-import { fullSha, type ReviewDecision } from './review-decision.ts';
-import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
-import { fieldOf } from './unknown-fields.ts';
-
-export function planArtifact(repo: string, id: number) {
-  return readArtifact(repo, id, 'stendar-review-plan', 'stendar-review-plan.json');
-}
-
-function prPlan(repo: string, id: number, directory: string) {
-  const path = `repos/${repo}/actions/runs/${id}`;
-  const run = githubJson(path);
-  if (requireRun(run, repo, 'pull_request', 'ci.yml').id !== id)
-    throw new UnavailableEvidence('The CI run does not match the requested run');
-  const artifact = planArtifact(repo, id);
-  const plan: unknown = JSON.parse(artifact.toString('utf8'));
-  const base = fieldOf(plan, 'base');
-  const head = fieldOf(plan, 'head');
-  const count = fieldOf(plan, 'reviewerCount');
-  if (!fullSha(base) || !fullSha(head))
-    throw new UnavailableEvidence('Expected full plan base and head SHAs');
-  if (fieldOf(run, 'head_sha') !== head)
-    throw new Error('The CI run does not cover the reviewed head');
-  if (count !== 1 && count !== 2) throw new UnavailableEvidence('Unknown reviewer count');
-  const file = join(directory, `${id}.json`);
-  writeFileSync(file, artifact);
-  return { file, base, head, count } as const;
-}
+import type { ReviewDecision } from './review-decision.ts';
+import { prPlan, readPrPlans } from './review-plan-evidence.ts';
+import type { Candidate } from './review-run.ts';
 
 export function reviewedHead(repo: string, run: number) {
-  const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
-  try {
-    return prPlan(repo, run, directory).head;
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return prPlan(repo, run).head;
 }
 
 export function checkPlans(
@@ -45,21 +15,15 @@ export function checkPlans(
   decision: ReviewDecision,
   candidate?: Candidate & { readonly plan: Buffer; readonly main: string },
 ) {
-  const { prRun, reviewedRun = prRun, base, head, groupTree } = decision;
+  const { base, head, groupTree } = decision;
+  const { current, original, identities } = readPrPlans(repo, decision);
   const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
   try {
-    const current = prPlan(repo, prRun, directory);
-    if (current.base !== base || current.head !== head)
-      throw new Error('The current PR plan does not cover the requested base and head');
-    const original = reviewedRun === prRun ? current : prPlan(repo, reviewedRun, directory);
-    const args = [
-      candidate ? 'queue' : 'pr',
-      process.cwd(),
-      base,
-      head,
-      original.file,
-      current.file,
-    ];
+    const currentPath = join(directory, 'current.json');
+    const originalPath = join(directory, 'original.json');
+    writeFileSync(currentPath, current.contents);
+    writeFileSync(originalPath, original.contents);
+    const args = [candidate ? 'queue' : 'pr', process.cwd(), base, head, originalPath, currentPath];
     if (candidate) {
       const queuePath = join(directory, 'queue.json');
       writeFileSync(queuePath, candidate.plan);
@@ -70,6 +34,7 @@ export function checkPlans(
     if (candidate && groupTree) args.push('--group-tree', groupTree);
     const { requiredPrProof } = compareReviewPlans(args);
     return {
+      identities,
       count: original.count,
       reviewed: { base: original.base, head: original.head },
       needsFixProof: requiredPrProof !== undefined,

@@ -2,14 +2,13 @@ import { appendFileSync } from 'node:fs';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
 import { mergeGroupCi, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
-import { planArtifact } from './review-coverage-plans.ts';
+import { planArtifact } from './review-plan-evidence.ts';
 import { fullSha } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
 import { reason, reviewGitText } from './review-git.ts';
 import {
   judgeCoverage,
   notAdmitted,
-  reviewEvidence,
   type QueuedCandidate,
   type ReviewEvidence,
 } from './review-judgment.ts';
@@ -28,7 +27,7 @@ function required(key: string) {
 function savedPlan(repo: string, head: string) {
   const path = `repos/${repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${head}&per_page=100`;
   const run = mergeGroupCi(githubJson(path), repo, head);
-  return run === undefined ? undefined : planArtifact(repo, run);
+  return run === undefined ? undefined : planArtifact(repo, run).contents;
 }
 
 async function plannedCandidate(repo: string): Promise<QueuedCandidate> {
@@ -144,7 +143,7 @@ async function judge(): Promise<Judged> {
         base,
         head,
         runAttempt: Number(required('GITHUB_RUN_ATTEMPT')),
-        ...(readEnforcement(cwd) === 'enforced' ? { evidence: reviewEvidence(evaluation) } : {}),
+        ...(readEnforcement(cwd) === 'enforced' ? { evidence: judged.evidence } : {}),
       };
   return { summary, judgment };
 }

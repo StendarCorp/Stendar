@@ -31,6 +31,10 @@ export const githubPages = (path: string) => (page: number) =>
   githubJson(page === 1 ? path : `${path}&page=${page}`);
 
 export function readArtifact(repo: string, runId: number, name: string, filename: string): Buffer {
+  return verifiedArtifact(repo, runId, name, filename).contents;
+}
+
+export function verifiedArtifact(repo: string, runId: number, name: string, filename: string) {
   const actions = `repos/${repo}/actions`;
   const listing = githubJson(`${actions}/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`);
   const artifacts = fieldOf(listing, 'artifacts');
@@ -58,7 +62,8 @@ export function readArtifact(repo: string, runId: number, name: string, filename
     const options = { ...limits, env: { PATH: process.env.PATH } };
     if (!execFileSync('unzip', ['-Z1', path], options).equals(Buffer.from(`${filename}\n`)))
       throw new UnavailableEvidence(`Expected only ${filename} in artifact ${id}`);
-    return execFileSync('unzip', ['-p', path], options);
+    const contents = execFileSync('unzip', ['-p', path], options);
+    return { id, digest, contents };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

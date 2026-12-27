@@ -26,6 +26,7 @@ import {
 } from './queue-admission.ts';
 import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
 import { reason } from './review-git.ts';
+import { readPrPlans } from './review-plan-evidence.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
@@ -176,11 +177,14 @@ type Evaluation = {
   readonly exception: ListedException | undefined;
 };
 
-export function reviewEvidence(evaluation: Evaluation) {
+function reviewEvidence(
+  evaluation: Evaluation,
+  plans: ReturnType<typeof readPrPlans>['identities'],
+) {
   return {
     record: evaluation.record ?? null,
     exception: evaluation.exception ?? null,
-    digest: hash('sha256', JSON.stringify(evaluation)),
+    digest: hash('sha256', JSON.stringify({ evaluation, plans })),
   };
 }
 
@@ -263,6 +267,7 @@ export type Judgment =
   | {
       readonly kind: 'ready';
       readonly evaluation: Evaluation;
+      readonly evidence: ReviewEvidence;
       readonly count: 1 | 2;
       readonly needsFixProof: boolean;
     }
@@ -290,12 +295,14 @@ export async function confirmAdmission(
   const { repo, pullRequest, head, base } = context;
   const live = stillOpen(readLiveComparison(repo, pullRequest));
   if (!live.openedAt) throw new Error(`Could not read when PR ${pullRequest} opened`);
-  const evidence = readEvaluation(context, live, live.openedAt);
-  const request = { pullRequest, head, actor: evidence.actor };
+  const evaluation = readEvaluation(context, live, live.openedAt);
+  const request = { pullRequest, head, actor: evaluation.actor };
   const admission = await confirmQueueAccess(ghReader(), repo, request, dispatcher);
   if (admission.kind === 'refused')
     throw new JudgmentStop('unconfirmed', notAdmitted(admission.reasons));
-  const { evidence: current, at } = readEvidence(() => reviewEvidence(evidence));
+  const { evidence: current, at } = readEvidence(() =>
+    reviewEvidence(evaluation, readPrPlans(repo, evaluation.decision).identities),
+  );
   confirmJudged(
     {
       head,
@@ -303,8 +310,13 @@ export async function confirmAdmission(
       record: judged.record ?? undefined,
       emergency: judged.exception ?? undefined,
     },
-    { head: live.head, main: live.main, record: evidence.record, emergency: evidence.exception },
-    evidence.authorization,
+    {
+      head: live.head,
+      main: live.main,
+      record: evaluation.record,
+      emergency: evaluation.exception,
+    },
+    evaluation.authorization,
     at,
   );
   if (!isDeepStrictEqual(current, judged))
@@ -323,7 +335,7 @@ export async function judgeCoverage(
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
   const queued = candidate && { ...candidate, main: queuedOn(cwd, stillOpen(live), candidate) };
-  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
+  const { count, needsFixProof, identities } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };
@@ -387,5 +399,11 @@ export async function judgeCoverage(
     );
   if (result.kind !== 'admitted')
     return { kind: 'blocked', evaluation: judged, reasons: result.reasons };
-  return { kind: 'ready', evaluation: judged, count, needsFixProof };
+  return {
+    kind: 'ready',
+    evaluation: judged,
+    evidence: reviewEvidence(judged, identities),
+    count,
+    needsFixProof,
+  };
 }
