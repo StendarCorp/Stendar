@@ -306,6 +306,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     );
   }
   return {
+    root,
     git,
     commit,
     ci,
@@ -775,10 +776,130 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       expect(result.status, result.stderr).toBe(0);
     });
 
+    it.each([
+      ['absent', 'No earlier decision'],
+      ['held', 'is hold, not ready'],
+      ['unsuccessful', 'did not succeed'],
+      ['wrong round', 'keeps round 2'],
+      ['different base', 'covers a different base'],
+      ['ready', ''],
+    ])('checks the %s predecessor when only the base changes', (prior, reason) => {
+      const {
+        git,
+        base,
+        head,
+        ci,
+        api,
+        recordRun,
+        publishEarlier,
+        running,
+        history,
+        observe,
+        decisionFile,
+        original,
+        recorded,
+      } = fixture();
+      git('switch', '--detach', base);
+      git('commit', '--allow-empty', '-qm', 'advance main');
+      const next = git('rev-parse', 'HEAD');
+      ci(8, next, head);
+      api('commits/main', { sha: next });
+      const request = {
+        GITHUB_SHA: next,
+        REVIEW_BASE: next,
+        REVIEW_REVIEWED_RUN: '2',
+        REVIEW_PR_RUN: '8',
+      };
+      const current = { ...running(), head_sha: next };
+      const previous = prior === 'different base' ? original : base;
+      if (prior !== 'absent') {
+        publishEarlier(
+          {
+            ...last,
+            base: previous,
+            head,
+            prRun: 2,
+            round: prior === 'wrong round' ? 2 : 1,
+            verdict: prior === 'held' ? 'hold' : 'primary-ready',
+          },
+          [],
+          previous,
+        );
+        rmSync(decisionFile);
+      }
+      const older = recordRun(
+        3,
+        previous,
+        prior === 'unsuccessful' ? { conclusion: 'failure' } : {},
+      );
+      const runs = prior === 'absent' ? [current] : [current, older];
+      api(history, { total_count: runs.length, workflow_runs: runs });
+      const result = observe('record', request);
+      if (prior === 'ready') {
+        expect(result.status, result.stderr).toBe(0);
+        expect(recorded()).toMatchObject({ base: next, head, reviewedRun: 2, round: 1 });
+      } else {
+        expect(result.stderr).toContain(reason);
+        expect(result.status).toBe(1);
+        expect(existsSync(decisionFile)).toBe(false);
+      }
+    });
+
+    it.each(['rev-list --first-parent', 'merge-base --is-ancestor', 'merge-tree --write-tree'])(
+      'refuses a counted review when Git cannot run %s',
+      (command) => {
+        const { observe, api, reviews, decisionFile, root } = fixture();
+        api(reviews, []);
+        writeFileSync(
+          join(root, 'git'),
+          [
+            '#!/bin/sh',
+            `if [ "$1 $2" = '${command}' ]; then echo "unavailable: ${command}" >&2; exit 128; fi`,
+            'PATH="${PATH#*:}" exec git "$@"',
+          ].join('\n'),
+          { mode: 0o700 },
+        );
+        const result = observe('record', { REVIEW_REVIEWED_RUN: '' });
+        expect(result.stderr).toContain(`unavailable: ${command}`);
+        expect(result.status).toBe(1);
+        expect(existsSync(decisionFile)).toBe(false);
+      },
+    );
+
+    it('refuses incomplete history even after an otherwise valid approval', () => {
+      const { observe, api, reviews, approval, head, decisionFile } = fixture();
+      const approved = { ...approval, commit_id: head };
+      for (const rows of [
+        [approved, { state: 'CHANGES_REQUESTED' }],
+        [approved, { state: 'DISMISSED', commit_id: 'broken' }],
+        [approved, null],
+        [approved, { commit_id: head }],
+        [approved, { commit_id: head, state: 'UNKNOWN' }],
+        Array.from({ length: 100 }, () => approved),
+        { reviews: [approved] },
+      ]) {
+        api(reviews, rows);
+        const result = observe('record', { REVIEW_REVIEWED_RUN: '' });
+        expect(result.stderr).toContain('Cannot confirm the complete list of approvals');
+        expect(result.status).toBe(1);
+        expect(existsSync(decisionFile)).toBe(false);
+      }
+      api(reviews, [approved, { state: 'COMMENTED', commit_id: head }]);
+      const accepted = observe('record', { REVIEW_REVIEWED_RUN: '' });
+      expect(accepted.status, accepted.stderr).toBe(0);
+    });
+
     it('rejects stale, withdrawn and self approvals of a clean main merge', () => {
-      const { observe, api, reviews, approval, head, reviewed } = fixture();
+      const { observe, api, reviews, approval, head, reviewed, decisionFile } = fixture();
       const request = { REVIEW_REVIEWED_RUN: '' };
       const approved = { ...approval, commit_id: head };
+      const reject = () => {
+        const result = observe('record', request);
+        expect(result.stderr).toContain('needs independent maintainer approval on that commit');
+        expect(result.status).toBe(1);
+        expect(existsSync(decisionFile)).toBe(false);
+      };
+      api('collaborators/OPERATOR/permission', { permission: 'write' });
       for (const change of [
         { commit_id: reviewed },
         { state: 'DISMISSED' },
@@ -787,13 +908,16 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
         { user: { login: 'maintainer', type: 'Bot' } },
       ]) {
         api(reviews, [{ ...approved, ...change }]);
-        expect(observe('record', request).status).toBe(1);
+        reject();
       }
       api(reviews, [approved, { ...approved, state: 'CHANGES_REQUESTED' }]);
-      expect(observe('record', request).status).toBe(1);
+      reject();
       api(reviews, [approved]);
       api('collaborators/maintainer/permission', { permission: 'read' });
-      expect(observe('record', request).status).toBe(1);
+      reject();
+      api('collaborators/maintainer/permission', { permission: 'write' });
+      const accepted = observe('record', request);
+      expect(accepted.status, accepted.stderr).toBe(0);
     });
 
     it('allows an ordinary review on a topic commit without a main merge', () => {
