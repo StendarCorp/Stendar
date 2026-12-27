@@ -317,7 +317,7 @@ const offerTerms = {
   credentialExpiresAt: '2027-01-01T00:00:00.000Z',
   access: 'unrestricted',
   expiresAt: site === 'owner-association-no-expiry' ? null : '2027-01-20T00:00:00.000Z',
-  ownerView: ['action.list', 'audit.read'],
+  ownerView: ['action.list', 'action.read', 'audit.read'],
 };
 
 const answers = (operationId: string, input: unknown): unknown => {
