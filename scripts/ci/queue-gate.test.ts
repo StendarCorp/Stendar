@@ -126,6 +126,33 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
     refuses('changed contents', 'Review evidence changed');
   });
 
+  it.each(['hold', 'primary-ready', 'exception', 'head', 'main'])(
+    'stops when %s changes during the plan read',
+    (change) => {
+      const fixture = reviewPolicyFixture();
+      if (change === 'exception') fixture.emergency();
+      else fixture.decide('primary-ready');
+      const judged = judgment(fixture);
+      const plan = 'actions/artifacts/2/zip';
+      if (change === 'main')
+        fixture.afterRead(plan, 'commits/main', () =>
+          fixture.api('commits/main', { sha: fixture.original }),
+        );
+      else if (change === 'head')
+        fixture.afterRead(plan, 'pulls/7', () => fixture.pullRequestAt(fixture.reviewed));
+      else if (change === 'exception') {
+        passed(fixture.record({}, undefined, 41));
+        fixture.afterRead(plan, fixture.emergencyHistory, () => fixture.publishEmergency({}, 41));
+      } else
+        fixture.afterRead(plan, fixture.pilotHistory, () =>
+          fixture.decide(change === 'hold' ? 'hold' : 'primary-ready', fixture.head, 4),
+        );
+      expect(stopped(fixture.gate(judged))).toMatch(
+        /Review decision changed|Emergency exception changed|Main moved|PR moved/,
+      );
+    },
+  );
+
   it('refuses an exception that expires during the final plan read', () => {
     const fixture = reviewPolicyFixture();
     fixture.emergency();

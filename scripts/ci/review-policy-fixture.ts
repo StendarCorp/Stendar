@@ -120,6 +120,11 @@ if [ -f "$path.waits" ]; then
   while [ -n "$until" ] && [ "$until" != 0 ] && [ "$(date +%s)" -lt "$until" ]; do sleep 0.2; done
 fi
 cat "$path.response" || exit 1
+if [ -f "$path.change" ]; then
+  read -r target < "$path.change" || exit 1
+  mv "$path.replacement" "$target.response" || exit 1
+  rm "$path.change" || exit 1
+fi
 if [ -f "$path.next.response" ]; then
   mv "$path.next.response" "$path.response"
   if [ -f "$path.later.response" ]; then mv "$path.later.response" "$path.next.response"; fi
@@ -128,6 +133,14 @@ fi
 `,
     { mode: 0o700 },
   );
+  function afterRead(trigger: string, target: string, change: () => void) {
+    const file = join(root, target + '.response');
+    const before = readFileSync(file);
+    change();
+    write(join(root, trigger + '.replacement'), readFileSync(file));
+    write(join(root, trigger + '.change'), target + '\n');
+    write(file, before);
+  }
   function later(path: string, ...responses: readonly unknown[]) {
     const [next, after, last] = responses;
     write(join(root, path + '.next.response'), JSON.stringify(next));
@@ -500,6 +513,7 @@ fi
     commit,
     write,
     api,
+    afterRead,
     later,
     waitBefore,
     reads: () => readFileSync(join(root, 'reads'), 'utf8').split('\n').filter(Boolean),
