@@ -24,6 +24,7 @@ import {
   type InvocationDispatchResult,
 } from '@stendar/control/contracts/domain-envelopes';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const bindingId = 'coinbase-binding-1';
@@ -177,7 +178,9 @@ const apply = (books: Books, consequences: unknown) =>
 
 const rows = (books: Books, sql: string) =>
   Effect.runPromise(
-    books.resource.read((context) => Effect.sync(() => books.access.queryRows(context, sql))),
+    books.resource.read((context) =>
+      Effect.sync(() => columnsOf(books.access.queryRows(context, sql))),
+    ),
   );
 
 const failureOf = async (operation: Promise<unknown>): Promise<unknown> => {
