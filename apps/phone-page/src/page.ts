@@ -524,7 +524,9 @@ const stopEverything = (paired: Paired): void => {
   if (paired.view.link !== 'connected' || paired.view.stop.kind === 'stopping') return;
   updatePaired(paired, { stop: { kind: 'stopping' } });
   const { opened } = paired.view;
-  if (opened !== null) updatePaired(paired, { opened: readingAgain(paired, opened.actionId) });
+  if (opened !== null) {
+    updatePaired(paired, { opened: { kind: 'reading', actionId: opened.actionId } });
+  }
   const stopId = newPhoneStopId();
   void (async () => {
     const answer = await paired.link.ask({ type: 'emergency-stop', stopId });
@@ -557,24 +559,8 @@ const stopEverything = (paired: Paired): void => {
   })().catch(broken);
 };
 
-const readingAgain = (
-  { view: { opened } }: Paired,
-  actionId: string,
-): Extract<OpenedProposal, { readonly kind: 'reading' | 'unanswered' }> => ({
-  kind: 'reading',
-  actionId,
-  canReject:
-    opened?.actionId === actionId &&
-    (opened.kind === 'shown'
-      ? opened.outcomes.includes('reject')
-      : 'canReject' in opened && opened.canReject),
-});
-
-const openedFrom = (
-  { actionId, canReject }: { readonly actionId: string; readonly canReject: boolean },
-  answer: Answer,
-): OpenedProposal => {
-  if (answer.kind === 'unanswered') return { kind: 'unanswered', actionId, canReject };
+const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
+  if (answer.kind === 'unanswered') return { kind: 'unanswered', actionId };
   const { message } = answer;
   if (message.type === 'decision-material' && message.actionId === actionId) {
     const { material, outcomes, approval = null } = message;
@@ -588,11 +574,11 @@ const openedFrom = (
 };
 
 const openProposal = async (paired: Paired, actionId: string): Promise<void> => {
-  const reading = readingAgain(paired, actionId);
+  const reading = { kind: 'reading', actionId } as const;
   updatePaired(paired, { opened: reading });
   const answer = await paired.link.ask({ type: 'read-decision-material', actionId });
   if (paired.view.opened === reading) {
-    updatePaired(paired, { opened: openedFrom(reading, answer) });
+    updatePaired(paired, { opened: openedFrom(actionId, answer) });
   }
 };
 
