@@ -91,13 +91,41 @@ describe('the test files Vitest finds for a mutation slice', () => {
     return [];
   };
 
-  it.each([...mutationSlices])(
+  const candidatesFor = (name: string): string[] => {
+    if (name.startsWith('cli-')) return globSync('interfaces/cli/tests/*.test.ts', { cwd: root });
+    if (name === 'exchange-evidence')
+      return globSync('features/exchange/tests/*.test.ts', { cwd: root });
+    if (name === 'listener')
+      return globSync('apps/local-runtime/tests/redesign/client-protocol-listener*.test.ts', {
+        cwd: root,
+      });
+    if (name !== 'kernel') throw new Error(`No independent test inventory for ${name}`);
+    return [
+      'control/tests/authority-policy-evaluator.test.ts',
+      'control/tests/authority-capability-controls.test.ts',
+      'control/tests/authority-policy-properties.test.ts',
+      'control/tests/authority-reservation-properties.test.ts',
+      'control/tests/authority-reservations.test.ts',
+      'control/tests/authority-capability-control-operations.test.ts',
+      'control/tests/authority-financial-operation-programs.test.ts',
+      'apps/local-runtime/tests/redesign/authority-standing-authorizations.test.ts',
+      'apps/local-runtime/tests/redesign/control-change-capability-controls.test.ts',
+      ...globSync(
+        [
+          'control/tests/coordination-*.test.ts',
+          'apps/local-runtime/tests/redesign/coordination-*.test.ts',
+        ],
+        { cwd: root },
+      ),
+    ];
+  };
+
+  it.each([...mutationSlices.keys()])(
     'leaves out exactly the incompatible tests for %s',
-    (name, slice) => {
+    (name) => {
       const found = new Set(foundFiles(name));
-      const candidates = new Set(
-        slice.tests.flatMap((pattern) => globSync(pattern, { cwd: root })),
-      );
+      const candidates = new Set(candidatesFor(name));
+      expect([...found].filter((file) => !candidates.has(file))).toEqual([]);
       const excluded = [...candidates].filter((file) => !found.has(file));
       expect(excluded.sort()).toEqual(expectedExclusions(name));
     },
