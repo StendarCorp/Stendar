@@ -2073,9 +2073,16 @@ describe('owner withdrawal after credential import', () => {
         );
       }
       world.onRequest = (method) => (method === 'getMe' ? withdrawAuthority(owner) : Effect.void);
-      const { registry } = makeMessagingOperationComposition(owner.programs, {
-        decidingHumanOf: unusedLink,
-      });
+      const recoveryLogs: DaemonLogEntry[] = [];
+      const record = Effect.provide(recordingLogs(recoveryLogs));
+      const { registry } = makeMessagingOperationComposition(
+        {
+          ...owner.programs,
+          connect: (input) => owner.programs.connect(input).pipe(record),
+          replaceCredential: (input) => owner.programs.replaceCredential(input).pipe(record),
+        },
+        { decidingHumanOf: unusedLink },
+      );
       const operationId =
         active === null
           ? MESSAGING_CHANNEL_CONNECT_OPERATION
@@ -2095,11 +2102,31 @@ describe('owner withdrawal after credential import', () => {
       expectWithdrawal(outcome, operationId, fault === 'clean', otherToken);
       expect(await channelsOf(owner)).toEqual(before);
       if (active !== null) expect(await tokenOfChannel(owner, active.channelId)).toBe(botToken);
-      if (fault !== 'clean') {
+      if (fault === 'clean') {
+        expect(recoveryLogs).toEqual([]);
+      } else {
         const unfinished = await unfinishedEffects(owner);
         expect(unfinished).toMatchObject([
           { kind: 'import', state: fault === 'abandonment' ? 'intended' : 'abandoned' },
         ]);
+        expect(recoveryLogs).toEqual([
+          {
+            level: fault === 'deletion' ? 'error' : 'warn',
+            message:
+              operation === 'connect'
+                ? 'messaging channel connect handle removal failed'
+                : 'messaging credential replace handle removal failed',
+            context: {
+              channelId: unfinished[0]?.channelId,
+              secretEffectId: unfinished[0]?.secretEffectId,
+              error: fault === 'deletion' ? 'ResourceUnavailable' : 'StorageTransactionError',
+            },
+          },
+        ]);
+        expectNoSecretMaterialIn(recoveryLogs, {
+          handle: String(unfinished[0]?.credentialHandle),
+          token: otherToken,
+        });
         if (fault === 'recording') expect(await listedHandles(owner)).toEqual(handles);
         else expect(await listedHandles(owner)).toContain(unfinished[0]?.credentialHandle);
         failing.clear();
@@ -2141,9 +2168,12 @@ describe('owner withdrawal after credential import', () => {
                 : custody.deleteHandle(input),
           },
         });
+        const recoveryLogs: DaemonLogEntry[] = [];
         const links = makeRelayLinks({
           programs: {
             ...phones,
+            enableRelay: (input) =>
+              phones.enableRelay(input).pipe(Effect.provide(recordingLogs(recoveryLogs))),
             beginPasskeyRegistration: unusedLink,
             registerPasskey: unusedLink,
             beginDecision: unusedLink,
@@ -2170,9 +2200,25 @@ describe('owner withdrawal after credential import', () => {
           read(owner, (context) =>
             listUnfinishedRelaySecretEffects(context, { access: owner.access }),
           );
-        if (unavailable) {
+        if (fault === 'clean') {
+          expect(recoveryLogs).toEqual([]);
+        } else {
           const unfinished = await pending();
           expect(unfinished).toMatchObject([{ kind: 'import', state: 'abandoned' }]);
+          expect(recoveryLogs).toEqual([
+            {
+              level: 'error',
+              message: 'relay credential removal failed; startup recovery will retry it',
+              context: {
+                secretEffectId: unfinished[0]?.secretEffectId,
+                error: 'ResourceUnavailable',
+              },
+            },
+          ]);
+          expectNoSecretMaterialIn(recoveryLogs, {
+            handle: String(unfinished[0]?.credentialHandle),
+            token: admission,
+          });
           expect(await run(custody.listHandles())).toEqual([unfinished[0]?.credentialHandle]);
           unavailable = false;
           expect(await run(phones.recoverAtStartup())).toEqual({
