@@ -5,7 +5,7 @@ import type {
   OwnerRepresentation,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import type { TransactionContext } from '../../resources/index.js';
+import type { TransactionContext, StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, OWNER_SELECTION_PRESENCE_MILLISECONDS } from './assembly.js';
@@ -51,6 +51,35 @@ export interface AssociatedCredential {
   readonly revocationVersion: number;
 }
 
+const associatedCredentialOfRow = (row: StoredRow) =>
+  row.decode('credential', (row): AssociatedCredential => {
+    const scopes: unknown =
+      typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.principal_id !== 'string' ||
+      (row.kind !== 'agent' && row.kind !== 'automation') ||
+      typeof row.display_name !== 'string' ||
+      typeof row.issued_at !== 'string' ||
+      !Array.isArray(scopes) ||
+      !scopes.every((scope) => typeof scope === 'string') ||
+      typeof row.expires_at !== 'string'
+    ) {
+      throw new TypeError('invalid credential record');
+    }
+    return {
+      id: row.id,
+      principalId: row.principal_id,
+      principalKind: row.kind,
+      displayName: row.display_name,
+      issuedAt: row.issued_at,
+      scopes,
+      expiresAt: row.expires_at,
+      revoked: row.revoked_at !== null,
+      revocationVersion: Number(row.revocation_version),
+    };
+  });
+
 export const readAssociatedCredential = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
@@ -60,33 +89,8 @@ export const readAssociatedCredential = (
     context,
     'SELECT c.id, c.principal_id, p.kind, p.display_name, c.issued_at, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
     [credentialId],
-  )[0];
-  if (row === undefined) return null;
-  const scopes: unknown =
-    typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
-  if (
-    typeof row.id !== 'string' ||
-    typeof row.principal_id !== 'string' ||
-    (row.kind !== 'agent' && row.kind !== 'automation') ||
-    typeof row.display_name !== 'string' ||
-    typeof row.issued_at !== 'string' ||
-    !Array.isArray(scopes) ||
-    !scopes.every((scope) => typeof scope === 'string') ||
-    typeof row.expires_at !== 'string'
-  ) {
-    throw new TypeError('invalid credential record');
-  }
-  return {
-    id: row.id,
-    principalId: row.principal_id,
-    principalKind: row.kind,
-    displayName: row.display_name,
-    issuedAt: row.issued_at,
-    scopes,
-    expiresAt: row.expires_at,
-    revoked: row.revoked_at !== null,
-    revocationVersion: Number(row.revocation_version),
-  };
+  ).first;
+  return row === undefined ? null : associatedCredentialOfRow(row);
 };
 
 export const millisecondsOf = (timestamp: string): number => {

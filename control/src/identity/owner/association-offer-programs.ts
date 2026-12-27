@@ -7,7 +7,7 @@ import {
 import type { AuditRecordInput } from '../../audit/index.js';
 import type { NonHumanCredentialPrincipalContext } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import type { TransactionContext } from '../../resources/index.js';
+import type { TransactionContext, StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, readOwnership } from './assembly.js';
@@ -98,19 +98,23 @@ export type AssociationOfferRefusal =
   | 'offer-pending'
   | 'terms-changed';
 
+const authorityEpochOfRow = (row: StoredRow) =>
+  row.decode('user', ({ authority_epoch: value }): number => {
+    const epoch = Number(value);
+    if (!Number.isSafeInteger(epoch) || epoch < 0) throw new TypeError('invalid authority epoch');
+    return epoch;
+  });
+
 const authorityEpochOf = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   ownerId: string,
-): number => {
-  const epoch = Number(
+): number =>
+  authorityEpochOfRow(
     access.queryRows(context, 'SELECT authority_epoch FROM stendar_identity_humans WHERE id = ?', [
       ownerId,
-    ])[0]?.authority_epoch,
+    ]).only,
   );
-  if (!Number.isSafeInteger(epoch) || epoch < 0) throw new TypeError('invalid authority epoch');
-  return epoch;
-};
 
 const credentialEnded = (credential: AssociatedCredential, now: TrustedNow): boolean =>
   credential.revoked || millisecondsOf(credential.expiresAt) <= now.milliseconds;
