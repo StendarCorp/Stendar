@@ -25,6 +25,9 @@ export async function onRequest(context: MiddlewareContext): Promise<Response> {
     response.headers.set('X-Frame-Options', 'DENY');
     response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
     const path = new URL(context.request.url).pathname;
+    if ((asset.ok || asset.status === 304) && path.endsWith('.md')) {
+      response.headers.set('Content-Type', 'text/markdown; charset=utf-8');
+    }
     if (
       (asset.ok || asset.status === 304) &&
       /^\/_astro\/(?:[^/]+\.[\w-]{8}|ec\.[\w-]{5})\.(?:js|css)$/.test(path)
