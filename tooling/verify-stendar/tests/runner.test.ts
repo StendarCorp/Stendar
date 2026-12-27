@@ -1715,6 +1715,131 @@ describe('verify-stendar verification launch groups', () => {
     expect(existsSync(scratch)).toBe(false);
   });
 
+  it.each([true, false])(
+    'blocks a second mount after partial namespace launch with PID record %s',
+    async (recorded) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const opened: string[] = [];
+      const launched = join(evidence, 'launched');
+      const result = await runVerifier(
+        {
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          scenarios: ['first', 'second'].map(
+            (name): ScenarioModule => ({
+              ...scenario(name, [name], async () => [passed(name)]),
+              daemon: {
+                kind: 'production-entry-fake-coinbase',
+                coinbaseConfiguration: coinbaseConfiguration(),
+              },
+            }),
+          ),
+        },
+        {
+          capability: () => ({ kind: 'available', elevate: [] }),
+          open: async ({ directory }) => {
+            opened.push(directory);
+            return {
+              port: 443,
+              loopbackAddress: '127.0.0.1',
+              loopbackHosts: [],
+              caCertificatePath: join(directory, 'ca'),
+              hostsFile: join(directory, 'hosts'),
+              stateDirectory: directory,
+              close: async () => {},
+            };
+          },
+          launch: ({ planPath }) => ({
+            command: process.execPath,
+            args: [
+              '--input-type=module',
+              '-e',
+              `
+          import { spawn } from 'node:child_process';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const plan = JSON.parse(readFileSync(process.argv[1], 'utf8'));
+          const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+          child.unref();
+          writeFileSync(process.argv[2] + '-' + process.pid, String(child.pid));
+          if (process.argv[3] === 'true') writeFileSync(plan.pidFile, String(child.pid));
+          process.exitCode = 73;
+        `,
+              planPath,
+              launched,
+              String(recorded),
+            ],
+          }),
+        },
+      );
+      const pids = readdirSync(evidence)
+        .filter((name) => name.startsWith('launched-'))
+        .map((name) => readPid(join(evidence, name)));
+      pids.forEach(remember);
+      expect(opened).toEqual([join(scratch, 'first', 'coinbase')]);
+      const pid = pids[0]!;
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe(recorded ? 'refused-signal' : 'unresolved-launch');
+      expect(result.refusedSignals).toEqual(recorded ? [pid] : []);
+      expect(processRunning(pid)).toBe(true);
+      expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+        'incomplete daemon cleanup',
+      );
+      expect(existsSync(join(scratch, 'second'))).toBe(false);
+    },
+  );
+
+  it.each(['missing artifact', 'cancellation'])(
+    'retains completed evidence and acquired runtimes on %s',
+    async (failure) => {
+      const evidence = temporaryDirectory();
+      const controller = new AbortController();
+      const declined = { id: 'refused', status: 'failed' as const, detail: 'peer refused' };
+      const peers: number[] = [];
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        signal: controller.signal,
+        scenarios: [
+          verificationScenario('one', ['ready'], async ({ daemonPid }) => {
+            peers.push(daemonPid);
+            return [passed('ready')];
+          }),
+          verificationScenario('two', ['refused'], async ({ daemonPid }) => {
+            peers.push(daemonPid);
+            return [declined];
+          }),
+          {
+            ...verificationScenario('three', ['finished'], async ({ daemonPid }) => {
+              peers.push(daemonPid);
+              if (failure === 'cancellation') controller.abort();
+              return [passed('finished')];
+            }),
+            artifacts: ['required.json'],
+          },
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios.slice(0, 2)).toEqual([
+        { name: 'one', invariants: [passed('ready')] },
+        { name: 'two', invariants: [declined] },
+      ]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.status).toBe('failed');
+      if (failure === 'missing artifact')
+        expect(result.summary.scenarios[2]?.invariants[0]?.detail).toBe(
+          'missing evidence artifact required.json',
+        );
+      expect(peers).toHaveLength(3);
+      expect(result.summary.verificationRuntimes?.map(({ daemonPid }) => daemonPid)).toEqual(peers);
+      expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+        result: 'failed',
+        invariants: result.summary.scenarios.flatMap(({ invariants }) => invariants),
+        verificationRuntimes: result.summary.verificationRuntimes,
+      });
+      for (const entry of result.summary.scenarios)
+        expect(readJsonRecord(join(evidence, entry.name + '.result.json'))).toEqual(entry);
+    },
+  );
+
   it.each(['refused-signal', 'left-running'])(
     'blocks private mounts when cleanup failed with %s',
     async (cleanup) => {

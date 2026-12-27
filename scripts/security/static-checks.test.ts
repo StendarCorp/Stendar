@@ -25,6 +25,14 @@ import {
 } from '../../control/src/resources/process-signal.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { exitedProcess, neverAssignedPid } from '../../tests/processes.js';
+import { verifyChange } from '../ci/verify-change.ts';
+import {
+  authoredFilesRunner,
+  divergedRepository,
+  evidencePath,
+  passingRunner,
+  passingScan,
+} from './verify-change-fixture.ts';
 import { deriveCiWorkflows } from '../ci/repository-facts.ts';
 import {
   WORKFLOW_PATH,
@@ -564,6 +572,99 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       await exited;
     }
   });
+
+  it('retains a merged checkout while either installed worker survives its killed runner', async () => {
+    const repo = divergedRepository();
+    const out = outputs();
+    const step = (name: string, file: string, other: string) => `      - name: ${name}
+        run: |
+          echo "$$" > "${out}/${file}"
+          for i in {1..200}; do
+            if test -e "${out}/${other}"; then break; fi
+            sleep 0.02
+          done
+          test -e "${out}/${other}"
+          if test "${file}" = checks; then
+            grep -aq 'scripts/ci/run-static-checks.ts' "/proc/$PPID/cmdline"
+            kill -KILL "$PPID"
+          fi
+          for i in {1..500}; do
+            if test -e "${out}/${file}-done"; then exit 0; fi
+            sleep 0.03
+          done
+`;
+    const setup = "      - name: Checkout\n        run: 'true'\n";
+    repo.write(
+      WORKFLOW_PATH,
+      workflowWith(
+        setup,
+        install +
+          step('Installed check', 'checks', 'tests') +
+          step('Test the Doctor and MCP documentation against the workspace', 'tests', 'checks'),
+        setup,
+      ),
+    );
+    for (const path of [
+      'scripts/ci/run-static-checks.ts',
+      processSignalPath,
+      'control/src/resources/termination.ts',
+    ])
+      repo.write(path, readFileSync(join(repositoryRoot, path), 'utf8'));
+    const head = repo.commit();
+    const verify = () =>
+      verifyChange({
+        ...repo,
+        head,
+        installRunner: ({ cwd }) => {
+          symlinkSync(join(repositoryRoot, 'node_modules'), join(cwd, 'node_modules'));
+          return { status: 0 };
+        },
+        staticChecksRunner: undefined,
+        authoredFilesRunner: authoredFilesRunner(passingScan),
+      });
+    const release = (worker: string) => writeFileSync(join(out, worker + '-done'), '');
+    const { pid, startTime } = await exitedProcess();
+    try {
+      const result = verify();
+      expect(result.reason).toBe('static-checks-failed');
+      const directory = dirname(evidencePath(result.evidence.summary));
+      const merged = join(directory, 'merged');
+      expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+      const observed = (worker: string) =>
+        recordProcess(Number(readFileSync(join(out, worker), 'utf8')));
+      const checks = observed('checks');
+      const tests = observed('tests');
+      assert(checks && tests);
+      writeFileSync(
+        join(directory, 'owner'),
+        JSON.stringify({
+          pid,
+          startTime,
+          host: hostname(),
+          space: readlinkSync('/proc/self/ns/pid'),
+        }),
+      );
+      const sweep = () =>
+        verifyChange({
+          ...repo,
+          head,
+          runner: passingRunner(repo),
+          authoredFilesRunner: authoredFilesRunner(passingScan),
+        });
+      release('checks');
+      await expect.poll(() => processRunning(checks)).toBe(false);
+      expect(sweep().status).toBe('passed');
+      expect(processRunning(tests)).toBe(true);
+      expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+      release('tests');
+      await expect.poll(() => processRunning(tests)).toBe(false);
+      expect(sweep().status).toBe('passed');
+      expect(worktrees(repo.cwd)).toHaveLength(1);
+    } finally {
+      release('tests');
+      release('checks');
+    }
+  }, 30_000);
 
   it('waits for concurrent installed checks after a step receives a signal and orders failures', () => {
     const out = outputs();

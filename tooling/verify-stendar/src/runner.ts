@@ -326,7 +326,16 @@ export function scenarioDeclarationFailures(registry: readonly ScenarioModule[])
   ]);
 }
 
-export function selectScenarios(input: RunVerifierInput): {
+const privateMount = {
+  capability: hostRedirectCapability,
+  open: openFakeCoinbaseWorld,
+  launch: namespaceDaemonLaunch,
+};
+
+export function selectScenarios(
+  input: RunVerifierInput,
+  capability = hostRedirectCapability,
+): {
   readonly registry: readonly ScenarioModule[];
   readonly selected: readonly ScenarioModule[];
   readonly skipped: readonly { readonly name: string; readonly reason: string }[];
@@ -364,7 +373,7 @@ export function selectScenarios(input: RunVerifierInput): {
   const hostRedirect = selected.some(
     (scenario) => scenario.daemon.kind === 'production-entry-fake-coinbase',
   )
-    ? hostRedirectCapability({
+    ? capability({
         uid: process.getuid?.(),
         commands: [...namespaceCommands, opensslCommand],
         locate: (command) => commandOnPath(command),
@@ -583,8 +592,11 @@ function finishSummary(
   return next;
 }
 
-export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierResult> {
-  const selection = selectScenarios(input);
+export async function runVerifier(
+  input: RunVerifierInput,
+  mount = privateMount,
+): Promise<RunVerifierResult> {
+  const selection = selectScenarios(input, mount.capability);
   const declarationFailures = scenarioDeclarationFailures(selection.registry);
   const entrypoints = productEntrypoints(input);
   const evidenceRoot = input.evidenceRoot ?? mkdtempSync(join(ensureEvidenceParent(), 'run-'));
@@ -641,6 +653,7 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
           state,
           controller.signal,
           scenarioResults,
+          mount,
         ),
         {
           signal: controller.signal,
@@ -782,6 +795,7 @@ interface NamespaceLaunch {
   readonly world: FakeCoinbaseWorld;
   readonly elevate: readonly string[];
   readonly launcherProgram: string;
+  readonly launch: typeof namespaceDaemonLaunch;
   readonly directory: string;
 }
 
@@ -1008,7 +1022,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             ),
             { mode: 0o600 },
           );
-          const launcher = namespaceDaemonLaunch({
+          const launcher = namespace.launch({
             elevate: namespace.elevate,
             nodeExecutable: process.execPath,
             programPath: namespace.launcherProgram,
@@ -1272,6 +1286,7 @@ function runProgram(
   state: ReleaseState,
   signal: AbortSignal,
   scenarioResults: Map<string, InvariantResult[]>,
+  mount: typeof privateMount,
 ) {
   return Effect.gen(function* () {
     prepareScratchLayout(scratchRoot);
@@ -1483,7 +1498,7 @@ function runProgram(
           try {
             return {
               kind: 'open',
-              world: await openFakeCoinbaseWorld({
+              world: await mount.open({
                 directory: worldDirectory,
                 exchangeConfiguration: daemon.coinbaseConfiguration,
                 elevate,
@@ -1518,6 +1533,7 @@ function runProgram(
           world,
           elevate,
           launcherProgram: resolve(input.root, builtNamespaceDaemonLauncher),
+          launch: mount.launch,
           directory: worldDirectory,
         },
         protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
