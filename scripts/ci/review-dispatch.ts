@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { githubJson, githubPages, githubReadTimeoutMs } from './review-artifacts.ts';
 import { positiveId } from './review-decision.ts';
 import {
+  type Candidate,
   completeRows,
   knownConclusion,
   runPages,
@@ -107,18 +108,32 @@ function requireHandoffJob(path: string, id: number) {
 
 export type CheckPurpose = 'handoff' | 'prequeue';
 
-export function checkTitle(
-  purpose: CheckPurpose,
-  pullRequest: number,
-  head: string,
-  decision: number,
-) {
+function checkTitle(purpose: CheckPurpose, pullRequest: number, head: string, decision: number) {
   return `Review ${purpose} PR ${pullRequest} ${head} decision ${decision}`;
 }
 
+type RunIdentity = ReturnType<typeof requireRun>;
+
+function deliveryEvidence(
+  repo: string,
+  row: unknown,
+  identity: RunIdentity,
+  purpose: CheckPurpose,
+) {
+  const { id } = identity;
+  const sequence = fieldOf(row, 'run_number');
+  if (!positiveId(sequence)) throw new Error(`Invalid ${purpose} number for run ${id}`);
+  const at = timeOf(fieldOf(row, purpose === 'handoff' ? 'updated_at' : 'created_at'));
+  if (at === undefined) throw new Error(`Invalid ${purpose} timestamp for run ${id}`);
+  const job = requireHandoffJob(`repos/${repo}/actions/runs/${id}`, id);
+  return { ...identity, sequence, job, at };
+}
+
+export type DeliveryEvidence = ReturnType<typeof deliveryEvidence>;
+
 export function currentDelivery(
   repo: string,
-  comparison: { pullRequest: number; base: string; head: string },
+  comparison: Candidate,
   decision: number | undefined,
   openedAt: string,
 ) {
@@ -136,13 +151,10 @@ export function currentDelivery(
       fieldOf(row, 'head_sha') !== base
     )
       throw new Error(`Run ${id} does not confirm ${purpose} on main at ${base}`);
-    const job = requireHandoffJob(`repos/${repo}/actions/runs/${id}`, id);
-    const at = timeOf(fieldOf(row, purpose === 'handoff' ? 'updated_at' : 'created_at'));
-    if (at === undefined) throw new Error(`Invalid ${purpose} timestamp for run ${id}`);
-    return { ...identity, sequence: run.sequence, job, at };
+    return deliveryEvidence(repo, row, identity, purpose);
   };
   const history = 'Delivery checks';
-  let prequeue: ReturnType<typeof check> | undefined;
+  let prequeue: DeliveryEvidence | undefined;
   for (const page of runPages(githubPages(path), history, pullRequest, openedAt)) {
     const matching = page.filter(({ title }) => title === handoffTitle || title === prequeueTitle);
     for (const { id, row } of matching) knownConclusion(row, history, id);
@@ -171,27 +183,29 @@ export function requireDeliveryChecks(...target: Parameters<typeof currentDelive
 
 const pending = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 
-export async function awaitSuccessfulRun(
+async function awaitSuccessfulRun<T>(
   workflow: Exclude<Workflow, 'merge-queue.yml'>,
   id: number,
   base: string,
   title: string,
+  confirm: (row: unknown, identity: RunIdentity) => T,
 ) {
   const path = `repos/${repository}/actions/runs/${id}`;
   const deadline = performance.now() + 20 * 60_000;
   while (performance.now() < deadline) {
     const run = githubJson(path);
+    const identity = runIdentity(run, repository, 'workflow_dispatch', workflow);
     if (
-      runIdentity(run, repository, 'workflow_dispatch', workflow)?.id !== id ||
+      identity?.id !== id ||
       fieldOf(run, 'head_branch') !== 'main' ||
       fieldOf(run, 'head_sha') !== base ||
       fieldOf(run, 'display_title') !== title
     )
       throw new Error(`Run ${id} does not match the expected first dispatch on main for ${title}`);
     if (successful(run)) {
-      if (workflow === 'review-handoff.yml') requireHandoffJob(path, id);
+      const result = confirm(run, identity);
       if (performance.now() >= deadline) break;
-      return;
+      return result;
     }
     const status = fieldOf(run, 'status');
     if (typeof status !== 'string' || !pending.has(status) || fieldOf(run, 'conclusion') !== null)
@@ -199,4 +213,25 @@ export async function awaitSuccessfulRun(
     await sleep(Math.min(5000, Math.max(0, deadline - performance.now())));
   }
   throw new Error(`Timed out waiting for run ${id}. Reconcile before retrying.`);
+}
+
+export function verifyDecisionRun(id: number, base: string, pullRequest: number) {
+  return awaitSuccessfulRun(
+    'review-coverage.yml',
+    id,
+    base,
+    `Review coverage for PR ${pullRequest}`,
+    () => undefined,
+  );
+}
+
+export function verifyCheck(
+  { decision, recordId }: { decision: Candidate; recordId: number },
+  purpose: CheckPurpose,
+  id: number,
+) {
+  const title = checkTitle(purpose, decision.pullRequest, decision.head, recordId);
+  return awaitSuccessfulRun('review-handoff.yml', id, decision.base, title, (row, identity) =>
+    deliveryEvidence(repository, row, identity, purpose),
+  );
 }

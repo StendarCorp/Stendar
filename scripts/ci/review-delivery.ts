@@ -3,14 +3,15 @@ import { isDeepStrictEqual } from 'node:util';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { fullSha, parseDecision, positiveId, type ReviewDecision } from './review-decision.ts';
 import {
-  awaitSuccessfulRun,
-  checkTitle,
+  verifyCheck,
+  verifyDecisionRun,
   currentDelivery,
   dispatch,
   liveComparison,
   repository,
   requireDeliveryChecks,
   type CheckPurpose,
+  type DeliveryEvidence,
 } from './review-dispatch.ts';
 import { reviewGitText } from './review-git.ts';
 import { currentRecord, readDecision } from './review-record.ts';
@@ -79,13 +80,7 @@ function receipt({ decision, recordId }: Published, handoffRun: number) {
   return { repository, pullRequest, base, head, prRun, decisionRun: recordId, handoffRun };
 }
 
-function verifyCheck({ decision, recordId }: Published, purpose: CheckPurpose, id: number) {
-  const { pullRequest, base, head } = decision;
-  const title = checkTitle(purpose, pullRequest, head, recordId);
-  return awaitSuccessfulRun('review-handoff.yml', id, base, title);
-}
-
-async function check(result: Published, purpose: CheckPurpose, earlier?: number) {
+function dispatchCheck(result: Published, purpose: CheckPurpose, earlier?: number) {
   const id = dispatch('review-handoff.yml', {
     ...targetInputs(result.decision),
     decision: String(result.recordId),
@@ -93,23 +88,21 @@ async function check(result: Published, purpose: CheckPurpose, earlier?: number)
   });
   if (id === earlier || id === result.recordId)
     throw new Error('Expected a distinct handoff check run');
-  await verifyCheck(result, purpose, id);
-  return id;
+  return verifyCheck(result, purpose, id);
 }
 
-function confirmHandoff({ decision, recordId, openedAt }: Published, expected: number) {
+function confirmHandoff({ decision, recordId, openedAt }: Published, expected: DeliveryEvidence) {
   const { handoff } = currentDelivery(repository, decision, recordId, openedAt);
-  if (handoff.id !== expected)
-    throw new Error(`Expected handoff ${expected}, found ${handoff.id}. Obtain a fresh receipt.`);
-  return handoff;
+  if (!isDeepStrictEqual(handoff, expected))
+    throw new Error(`Handoff ${expected.id} changed. Obtain a fresh receipt.`);
 }
 
 async function prepare(result: Published) {
   requireReady(result);
-  const handoffRun = await check(result, 'handoff');
+  const handoff = await dispatchCheck(result, 'handoff');
   confirmLatest(result);
-  confirmHandoff(result, handoffRun);
-  return receipt(result, handoffRun);
+  confirmHandoff(result, handoff);
+  return receipt(result, handoff.id);
 }
 
 async function record(decision: ReviewDecision) {
@@ -117,12 +110,7 @@ async function record(decision: ReviewDecision) {
   if (checkout() !== base) throw new Error('Check out the reviewed main commit before recording');
   liveComparison(pullRequest, base, head);
   const decisionRun = dispatch('review-coverage.yml', recordInputs(decision));
-  await awaitSuccessfulRun(
-    'review-coverage.yml',
-    decisionRun,
-    base,
-    `Review coverage for PR ${pullRequest}`,
-  );
+  await verifyDecisionRun(decisionRun, base, pullRequest);
   const result = published(decision, decisionRun);
   if (!isDeepStrictEqual(result.decision, decision))
     throw new Error(`Published decision ${decisionRun} differs from the submitted decision`);
@@ -148,10 +136,11 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
   const first = receipt(result, handoffRun);
   if (!isDeepStrictEqual(first, value))
     throw new Error('Receipt does not match the published decision');
-  await verifyCheck(result, 'handoff', handoffRun);
-  const handoff = confirmHandoff(result, handoffRun);
-  const prequeueRun = await check(result, 'prequeue', handoffRun);
-  await verifyCheck(result, 'handoff', handoffRun);
+  const handoff = await verifyCheck(result, 'handoff', handoffRun);
+  confirmHandoff(result, handoff);
+  const prequeue = await dispatchCheck(result, 'prequeue', handoffRun);
+  if (!isDeepStrictEqual(handoff, await verifyCheck(result, 'handoff', handoffRun)))
+    throw new Error('Handoff changed during prequeue. Obtain a fresh receipt.');
   const { actor } = liveComparison(pullRequest, base, head);
   const request = { pullRequest, head, actor };
   const admission = admit(request, await readQueueFacts(ghReader(), repository, request));
@@ -159,9 +148,9 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
     throw new Error(admission.reasons.map(({ reason }) => reason).join('\n'));
   confirmLatest(result);
   const latest = requireDeliveryChecks(repository, result.decision, decisionRun, result.openedAt);
-  if (!isDeepStrictEqual(latest.handoff, handoff) || latest.prequeue.id !== prequeueRun)
+  if (!isDeepStrictEqual(latest, { handoff, prequeue }))
     throw new Error('Delivery checks changed during prequeue. Obtain a fresh receipt.');
-  const checked = { ...first, prequeueRun };
+  const checked = { ...first, prequeueRun: prequeue.id };
   if (operation === 'check-only') return checked;
   const queueRun = dispatch('merge-queue.yml', targetInputs(result.decision));
   return { ...checked, queueRun };
