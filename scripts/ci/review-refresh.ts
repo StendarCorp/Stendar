@@ -8,19 +8,30 @@ import { earlierDecisionRun, readDecision } from './review-record.ts';
 
 const counts = 'so this round counts toward the limit. Record it with the next round number';
 
-function earlierRecord(repo: string, pullRequest: number, running: number) {
+const recoverCarry = 'Recover valid evidence for the carry or check which round was reviewed';
+
+function predecessorError(decision: ReviewDecision, reason: string) {
+  return new Error(decision.refreshOf ? `${reason}, ${counts}` : `${reason}. ${recoverCarry}`);
+}
+
+function earlierRecord(repo: string, decision: ReviewDecision, running: number) {
+  const { pullRequest } = decision;
   const earlier = earlierDecisionRun(repo, pullRequest, running);
   if (earlier.kind === 'none')
-    throw new Error(
-      `No earlier decision for PR ${pullRequest} in the recent review history, ${counts}`,
+    throw predecessorError(
+      decision,
+      `No earlier decision for PR ${pullRequest} in the recent review history`,
     );
-  if (earlier.kind === 'unfinished')
+  if (earlier.kind === 'unfinished') {
+    const next = decision.refreshOf ? 'recording a refresh-only round' : 'retrying the carry';
     throw new Error(
-      `An earlier decision for PR ${pullRequest} is still being recorded. Wait for it to finish before recording a refresh-only round`,
+      `An earlier decision for PR ${pullRequest} is still being recorded. Wait for it to finish before ${next}`,
     );
+  }
   if (earlier.kind === 'unsuccessful')
-    throw new Error(
-      `The newest earlier decision run for PR ${pullRequest} did not succeed, so no ready decision is confirmed, ${counts}`,
+    throw predecessorError(
+      decision,
+      `The newest earlier decision run for PR ${pullRequest} did not succeed. No ready decision is confirmed`,
     );
   return earlier.record;
 }
@@ -33,19 +44,22 @@ function checkLatest(
 ) {
   const { pullRequest } = decision;
   if (previous.verdict !== 'primary-ready' && previous.verdict !== 'both-ready')
-    throw new Error(
-      `The latest decision for PR ${pullRequest} is ${previous.verdict}, not ready, ${counts}`,
+    throw predecessorError(
+      decision,
+      `The latest decision for PR ${pullRequest} is ${previous.verdict}, not ready`,
     );
   if (reviewed !== refreshOf)
-    throw new Error(
+    throw predecessorError(
+      decision,
       previous.reviewedRun === undefined
-        ? `The latest decision for PR ${pullRequest} covers head ${previous.head}, not ${refreshOf}, ${counts}`
-        : `The latest decision for PR ${pullRequest} carries a review of head ${reviewed}, not ${refreshOf}, ${counts}`,
+        ? `The latest decision for PR ${pullRequest} covers head ${previous.head}, not ${refreshOf}`
+        : `The latest decision for PR ${pullRequest} carries a review of head ${reviewed}, not ${refreshOf}`,
     );
-  if (previous.round !== decision.round || previous.goAhead !== decision.goAhead)
-    throw new Error(
-      `A refresh-only round keeps round ${previous.round}${previous.goAhead ? ' and its go-ahead note' : ''} from the latest decision for PR ${pullRequest}`,
-    );
+  if (previous.round !== decision.round || previous.goAhead !== decision.goAhead) {
+    const requirement = `keeps round ${previous.round}${previous.goAhead ? ' and its go-ahead note' : ''} from the latest decision for PR ${pullRequest}`;
+    if (decision.refreshOf) throw new Error(`A refresh-only round ${requirement}`);
+    throw predecessorError(decision, `A carry ${requirement}`);
+  }
 }
 
 function checkMerges(cwd: string, base: string, head: string, refreshOf: string) {
@@ -61,7 +75,7 @@ function checkPredecessor(
   reviewedBase?: string,
 ) {
   const { pullRequest, base, head } = decision;
-  const record = earlierRecord(repo, pullRequest, running);
+  const record = earlierRecord(repo, decision, running);
   const { decision: previous } = readDecision(repo, pullRequest, record);
   const reviewed =
     previous.reviewedRun === undefined ? previous : reviewedComparison(repo, previous.reviewedRun);
@@ -72,7 +86,10 @@ function checkPredecessor(
     previous.refreshOf;
   checkLatest(previous, recordedAgain || reviewed.head, decision, refreshOf);
   if (reviewedBase !== undefined && reviewed.base !== reviewedBase)
-    throw new Error(`The latest decision for PR ${pullRequest} covers a different base, ${counts}`);
+    throw predecessorError(
+      decision,
+      `The latest decision for PR ${pullRequest} covers a different base`,
+    );
 }
 
 export function checkRefresh(
