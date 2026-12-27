@@ -4,10 +4,16 @@ import type {
   HumanSessionPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
-import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
+import {
+  OwnerGrantWithdrawn,
+  type OperationGrantEvidence,
+  type OwnerDecisionRefusal,
+} from '../../contracts/operation-contract.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
+
+export { OwnerGrantWithdrawn, type OwnerDecisionRefusal };
 
 export const OWNER_FACT_ID = 'identity.owner' as const;
 export const OWNER_ESTABLISHED_EVENT_TYPE = 'identity.owner.established' as const;
@@ -239,14 +245,6 @@ const mintOwnerDecision = (
   decision: Omit<OwnerDecision, typeof ownerDecisionMark>,
 ): OwnerDecision => ({ ...decision, [ownerDecisionMark]: true });
 
-export type OwnerDecisionRefusal =
-  | 'not-a-member-session'
-  | 'not-enrolled'
-  | 'ownership-unresolved'
-  | 'not-the-owner'
-  | 'authority-stale'
-  | 'credential-not-associated';
-
 export type OwnerDecisionResult =
   | OwnerDecision
   | { readonly kind: 'refused'; readonly reason: OwnerDecisionRefusal };
@@ -292,15 +290,6 @@ export const decideAsOwner = (
   });
 };
 
-export class OwnerGrantWithdrawn extends Error {
-  readonly reason: OwnerDecisionRefusal;
-  constructor(reason: OwnerDecisionRefusal) {
-    super(`the owner decision no longer holds (${reason})`);
-    this.name = 'OwnerGrantWithdrawn';
-    this.reason = reason;
-  }
-}
-
 export const confirmGrantInTransaction = (
   context: TransactionContext,
   input: {
@@ -314,6 +303,6 @@ export const confirmGrantInTransaction = (
     operationId: input.grant.operationId,
     inputDigest: input.grant.inputDigest,
   });
-  if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(decision.reason);
+  if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(input.grant, decision.reason);
   return decision;
 };
