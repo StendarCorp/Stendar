@@ -2188,7 +2188,7 @@ describe('reconciliation loop', () => {
   it('says once an hour that a pass still fails', async () => {
     await withWorld(async (world) => {
       const logs = daemonLogs();
-      const started = performance.now();
+      const started = Math.round(performance.now());
       const monotonic = vi.spyOn(performance, 'now').mockReturnValue(started);
       const expireOnce = () => Effect.die(new TypeError('a mistake of ours'));
       const told: number[] = [];
