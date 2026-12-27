@@ -17,6 +17,12 @@ import {
   reviewFixProof,
   type TestEntry,
 } from './prove-fix.ts';
+import { verifyChange } from './verify-change.ts';
+import {
+  authoredFilesRunner,
+  passingRunner,
+  passingScan,
+} from '../security/verify-change-fixture.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -226,6 +232,95 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
     expect(proof.logs).toHaveLength(1);
   });
 });
+
+describe('fix proof with the current script suite', () => {
+  const check = (assertion: string) => {
+    const repo = repository();
+    repo.write('formal/models.json', '[]\n');
+    repo.write('formal/tools.ts', "process.stdout.write('fixture.jar');\n");
+    repo.write(
+      'tests/integration/vitest.config.ts',
+      "export default { test: { include: ['scripts/**/*.test.ts'] } };\n",
+    );
+    const base = repo.commit('test(total): collect script tests');
+    repo.write('src/total.ts', fixedTotal);
+    const observed = join(repo.evidenceDirectory, 'observed');
+    const script = (name: string, body: string) =>
+      repo.write(
+        'scripts/ci/' + name + '.test.ts',
+        `
+        import { appendFileSync } from 'node:fs';
+        import { it, expect } from 'vitest';
+        import { total } from '../../src/total.ts';
+        const suite = process.env.STENDAR_TLA2TOOLS_JAR === 'fixture.jar';
+        const run = suite ? 'suite' : total(1, 2) === 3 ? 'head' : 'base';
+        appendFileSync(${JSON.stringify(observed)}, '${name} ' + run + '\\n');
+        ${body}
+      `,
+      );
+    script('ordinary', "it('adds zero', () => expect(total(1, 0)).toBe(1));");
+    script(
+      'partial',
+      "it.skipIf(suite)('needs a separate run', () => expect(total(1, 0)).toBe(1));",
+    );
+    script('changed', "it('adds two', () => { " + assertion + ' });');
+    const head = repo.commit('fix(total): add the amounts');
+    const pass = () => ({ status: 0 });
+    const result = verifyChange({
+      cwd: repo.cwd,
+      base,
+      head,
+      evidenceParent: repo.evidenceDirectory,
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+      formatRunner: pass,
+      lintRunner: pass,
+      typecheckRunner: pass,
+      typeAwareLintRunner: pass,
+      advisedCommandsRunner: pass,
+      logErrorNamesRunner: pass,
+      staticChecksRunner: pass,
+      fixProofRunner: (input) => proveFix({ ...input, install: linkModules, build: pass }),
+      runner: passingRunner({ evidenceParent: repo.evidenceDirectory }),
+    });
+    return { result, runs: readFileSync(observed, 'utf8').trim().split('\n').sort() };
+  };
+
+  it('reuses only complete fresh passes and repeats only files with a first assertion failure', () => {
+    const { result, runs } = check('expect(total(1, 2)).toBe(3);');
+    expect(result, result.failure).toMatchObject({
+      status: 'passed',
+      fixProof: { verdict: 'proven' },
+    });
+    expect(runs).toEqual([
+      'changed base',
+      'changed base',
+      'changed head',
+      'changed suite',
+      'ordinary base',
+      'ordinary suite',
+      'partial base',
+      'partial head',
+      'partial suite',
+    ]);
+    expect(result.fixProof?.tests).toContainEqual(
+      matching.objectContaining({
+        test: 'adds zero',
+        head: 'passed',
+        base: ['passed', 'not-run'],
+      }),
+    );
+    expect(result.reviewFixProof?.assertion?.test).toBe('adds two');
+  });
+
+  it('refuses an assertion that passes only in the script environment', () => {
+    const { result } = check('expect(suite).toBe(true);');
+    expect(result, result.failure).toMatchObject({
+      status: 'failed',
+      fixProof: { verdict: 'head-fails' },
+      reviewFixProof: null,
+    });
+  });
+}, 60_000);
 
 describe('a fix proof asks the real Vitest report for its evidence', () => {
   it('refuses a fix whose test fails on the base without any recorded error', () => {
