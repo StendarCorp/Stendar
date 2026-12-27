@@ -1,15 +1,36 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { parseDecision } from './review-decision.ts';
 import { enforcementFile } from './review-enforcement.ts';
 import { stopCoverage } from './review-coverage.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
+
+const shared = mkdtempSync(join(tmpdir(), 'coverage-histories-'));
+afterAll(() => rmSync(shared, { recursive: true, force: true }));
+const histories = new Map<
+  string,
+  {
+    directory: string;
+    original: string;
+    reviewed: string;
+    base: string;
+    head: string;
+  }
+>();
 
 function fixture({
   overlap = false,
@@ -33,41 +54,48 @@ function fixture({
     return git('rev-parse', 'HEAD');
   }
 
-  write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
-  write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
-  for (const name of ['control', 'docs', 'notes'])
-    write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
-  write(
-    join(repo, 'scripts/security/policy-root.json'),
-    '{"version":1,"protectedPaths":["scripts/security/**"]}',
-  );
-  write(
-    join(repo, 'scripts/ci/modules.json'),
-    JSON.stringify({
-      modules: [
-        { id: 'docs', roots: ['docs'] },
-        { id: 'notes', roots: ['notes'] },
-        { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
-        { id: 'control', roots: ['control'], moneyPath: true },
-        { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts'] },
-      ],
-    }),
-  );
-  write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
-  git('init', '-q');
-  const original = commit('scripts/ci/review-plan.ts', 'planner');
-  const guide = risk
-    ? 'control/src/authority/demo.ts'
-    : fix
-      ? 'docs/src/demo.ts'
-      : 'docs/src/content/docs/reference/demo.md';
-  const guideText = guide.endsWith('.ts') ? 'export const guide = 1;\n' : 'guide';
-  const reviewed = commit(guide, guideText, fix ? 'fix(docs): correct the example' : 'guide');
-  git('switch', '--detach', original);
-  const base = commit(overlap ? guide : 'notes/formatting.md', 'target');
-  git('switch', '--detach', reviewed);
-  if (!overlap) git('merge', '--no-ff', '-m', 'refresh', base);
-  const head = git('rev-parse', 'HEAD');
+  function createHistory() {
+    write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
+    write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
+    for (const name of ['control', 'docs', 'notes'])
+      write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
+    write(
+      join(repo, 'scripts/security/policy-root.json'),
+      '{"version":1,"protectedPaths":["scripts/security/**"]}',
+    );
+    write(
+      join(repo, 'scripts/ci/modules.json'),
+      JSON.stringify({
+        modules: [
+          { id: 'docs', roots: ['docs'] },
+          { id: 'notes', roots: ['notes'] },
+          { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+          { id: 'control', roots: ['control'], moneyPath: true },
+          { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts'] },
+        ],
+      }),
+    );
+    write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
+    git('init', '-q');
+    const original = commit('scripts/ci/review-plan.ts', 'planner');
+    const guide = risk
+      ? 'control/src/authority/demo.ts'
+      : fix
+        ? 'docs/src/demo.ts'
+        : 'docs/src/content/docs/reference/demo.md';
+    const guideText = guide.endsWith('.ts') ? 'export const guide = 1;\n' : 'guide';
+    const reviewed = commit(guide, guideText, fix ? 'fix(docs): correct the example' : 'guide');
+    git('switch', '--detach', original);
+    const base = commit(overlap ? guide : 'notes/formatting.md', 'target');
+    git('switch', '--detach', reviewed);
+    if (!overlap) git('merge', '--no-ff', '-m', 'refresh', base);
+    const head = git('rev-parse', 'HEAD');
+    return { original, reviewed, base, head };
+  }
+  const variant = JSON.stringify({ overlap, fix, risk, mode });
+  const saved = histories.get(variant);
+  if (saved) cpSync(saved.directory, root, { recursive: true });
+  const { original, reviewed, base, head } = saved ?? createHistory();
 
   const api = (path: string, data: unknown) =>
     write(join(root, path + '.response'), JSON.stringify(data));
@@ -126,8 +154,13 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     ciRun(id, head);
     plan(id, base, head);
   }
-  ci(1, original, reviewed);
-  ci(2, base, head);
+  if (!saved) {
+    ci(1, original, reviewed);
+    ci(2, base, head);
+    const directory = join(shared, String(histories.size));
+    cpSync(root, directory, { recursive: true });
+    histories.set(variant, { directory, original, reviewed, base, head });
+  }
   api('commits/main', { sha: base });
   api('collaborators/operator/permission', { permission: 'write' });
   function pullRequestAt(sha: string) {
@@ -240,7 +273,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       env: {
         ...isolatedChildEnvironment(),
         PATH: `${root}:${process.env.PATH}`,
-        NODE_COMPILE_CACHE: join(root, 'cache'),
+        NODE_COMPILE_CACHE: join(shared, 'cache'),
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_REPOSITORY: 'org/app',
         GITHUB_ACTOR: 'operator',

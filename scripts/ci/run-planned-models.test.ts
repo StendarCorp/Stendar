@@ -226,6 +226,7 @@ function fixture(files: Files) {
           env: {
             ...isolatedChildEnvironment(),
             PATH: toolPath,
+            NODE_COMPILE_CACHE: join(lightJava, 'node-cache'),
             GIT_DIR: callerRepo,
             REVIEW_FIXTURE_LABEL: 'model runner',
             STENDAR_TLA2TOOLS_JAR: jar,

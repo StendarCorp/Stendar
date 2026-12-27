@@ -347,13 +347,14 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(worktrees(root)).toHaveLength(1);
   });
 
-  it('removes the clean checkout a killed run left behind, and keeps every checkout it cannot prove is its own and dead', async () => {
+  it('removes all clean checkouts a killed run left behind, and keeps every checkout it cannot prove is its own and dead', async () => {
     const temporary = outputs();
     const root = commit(
       fixture(
         workflowWith(
-          `      - name: Runs long\n        run: echo started && sleep 30\n`,
-          "      - run: 'true'\n",
+          "      - run: echo scan-started && sleep 30\n",
+          "      - run: echo static-started && sleep 30\n",
+          "      - run: echo model-started && sleep 30\n",
         ),
       ),
     );
@@ -438,12 +439,13 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       let output = '';
       killed.stdout.on('data', (chunk: Buffer) => {
         output += chunk.toString();
-        if (output.includes('started\n')) started();
+        if (['scan', 'static', 'model'].every((name) => output.includes(`${name}-started\n`)))
+          started();
       });
     });
     signalProcessGroup(leader, 'SIGKILL');
     await exited;
-    expect(worktrees(root)).toHaveLength(7);
+    expect(worktrees(root)).toHaveLength(9);
     writeFileSync(
       join(root, WORKFLOW_PATH),
       workflowWith('      - name: Passes\n        run: exit 0\n', "      - run: 'true'\n"),
@@ -497,6 +499,44 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
 
     expect(result.status, result.stdout).toBe(0);
     expect(readdirSync(temporary)).toEqual([]);
+    expect(worktrees(root)).toHaveLength(1);
+  });
+
+  it('overlaps independent clean checkouts, waits for every job and reports failures in workflow order', () => {
+    const out = outputs();
+    const root = commit(
+      fixture(
+        workflowWith(
+          `      - name: First job
+        run: |
+          touch "${out}/ready"
+          for i in {1..100}; do
+            if test -e "${out}/peer"; then touch "${out}/overlap"; exit 1; fi
+            sleep 0.02
+          done
+          exit 2
+      - name: Final step
+        run: touch "${out}/finished"
+`,
+          "      - run: 'true'\n",
+          `      - name: Second job
+        run: |
+          for i in {1..100}; do
+            if test -e "${out}/ready"; then touch "${out}/peer"; exit 3; fi
+            sleep 0.02
+          done
+          exit 4
+`,
+        ),
+      ),
+    );
+    const result = spawnSync(process.execPath, ['scripts/ci/run-static-checks.ts'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('static checks failed: First job; Second job\n');
+    expect(readdirSync(out).sort()).toEqual(['finished', 'overlap', 'peer', 'ready']);
     expect(worktrees(root)).toHaveLength(1);
   });
 

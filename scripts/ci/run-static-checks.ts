@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdtempSync,
@@ -359,26 +359,49 @@ export function readStaticChecks(cwd: string): StaticCheck[] {
   return checks;
 }
 
-export function runStaticChecks(cwd: string, compared: ComparedCommits = {}): string[] {
-  const failed: string[] = [];
+export async function runStaticChecks(
+  cwd: string,
+  compared: ComparedCommits = {},
+): Promise<string[]> {
+  const checks = readStaticChecks(cwd);
+  const failed = new Set<StaticCheck>();
   const checkouts = new Map<string, Checkout>();
+  const runTogether = async (groups: Map<string, StaticCheck[]>) => {
+    const results = await Promise.allSettled(
+      [...groups.values()].map(async (steps) => {
+        for (const step of steps) {
+          if (!(await runCheck(cwd, compared, step, checkouts))) failed.add(step);
+        }
+      }),
+    );
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  };
   try {
-    for (const check of readStaticChecks(cwd)) runCheck(cwd, compared, check, checkouts, failed);
+    const clean = checks.filter((check) => !check.packages);
+    await runTogether(Map.groupBy(clean, (check) => check.job));
+    const installed = checks.filter((check) => check.packages);
+    await runTogether(
+      Map.groupBy(installed, (check) =>
+        check.job === 'pull-request-types' || check.run.startsWith('corepack pnpm exec vitest run ')
+          ? 'tests'
+          : 'checks',
+      ),
+    );
   } finally {
     for (const checkout of checkouts.values())
       if (checkout.directory) removeStaticCheckout(cwd, checkout.directory, '--force');
   }
-  if (failed.length) process.stdout.write(`static checks failed: ${failed.join('; ')}\n`);
-  return failed;
+  const names = checks.filter((check) => failed.has(check)).map((check) => check.name);
+  if (names.length) process.stdout.write(`static checks failed: ${names.join('; ')}\n`);
+  return names;
 }
 
-function runCheck(
+async function runCheck(
   cwd: string,
   compared: ComparedCommits,
   check: StaticCheck,
   checkouts: Map<string, Checkout>,
-  failed: string[],
-): void {
+): Promise<boolean> {
   process.stdout.write(`static check (${check.job}): ${check.name}\n`);
   const missing = [...new Set(Object.values(check.commits))].filter(
     (commit) => compared[commit] === undefined,
@@ -387,8 +410,7 @@ function runCheck(
     process.stdout.write(
       `${check.name} needs the compared ${missing.join(' and ')} commit: run node scripts/ci/run-static-checks.ts <base-sha> <head-sha>\n`,
     );
-    failed.push(check.name);
-    return;
+    return false;
   }
   let checkout: Checkout = { directory: cwd };
   if (!check.packages) {
@@ -400,21 +422,26 @@ function runCheck(
     process.stdout.write(
       `${check.name} runs before its job installs dependencies, so it runs in a clean checkout of the commit, and ${checkout.error}\n`,
     );
-    failed.push(check.name);
-    return;
+    return false;
   }
   const env = check.packages ? withoutImplicitInstall() : withoutInstalledPackages();
   if (check.job === 'pull-request-model') env.STENDAR_FORMAL_DIR = 'formal';
   for (const [name, commit] of Object.entries(check.commits)) env[name] = compared[commit];
-  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
-    cwd: checkout.directory,
-    env,
-    stdio: 'inherit',
+  return new Promise<boolean>((done) => {
+    const child = spawn('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
+      cwd: checkout.directory,
+      env,
+      stdio: 'inherit',
+    });
+    child.once('error', (error) => {
+      process.stderr.write(`${check.name}: ${error.message}\n`);
+      done(false);
+    });
+    child.once('close', (status) => done(status === 0));
   });
-  if (result.status !== 0 || result.error) failed.push(check.name);
 }
 
 if (import.meta.main) {
   const [base, head] = process.argv.slice(2);
-  process.exitCode = runStaticChecks(process.cwd(), { base, head }).length ? 1 : 0;
+  process.exitCode = (await runStaticChecks(process.cwd(), { base, head })).length ? 1 : 0;
 }

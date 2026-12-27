@@ -1,8 +1,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
@@ -14,6 +22,20 @@ afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
+
+const shared = mkdtempSync(join(tmpdir(), 'comparison-history-'));
+afterAll(() => rmSync(shared, { recursive: true, force: true }));
+let history:
+  | {
+      unplanned: string;
+      ancestor: string;
+      head: string;
+      base: string;
+      candidate: string;
+      reviewed: ReturnType<typeof planChange>;
+      queued: ReturnType<typeof planChange>;
+    }
+  | undefined;
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'review-plan-comparison-'));
@@ -48,52 +70,59 @@ function fixture() {
     git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   };
-  write('package.json', '{"name":"fixture","private":true}');
-  write('pnpm-workspace.yaml', "packages:\n  - 'docs'\n  - 'notes'\n");
-  write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
-  write('docs/package.json', '{"name":"@fixture/docs","private":true}');
-  write('notes/package.json', '{"name":"@fixture/notes","private":true}');
-  write(
-    'scripts/security/policy-root.json',
-    JSON.stringify({ version: 1, protectedPaths: ['scripts/security/**'] }),
-  );
-  write(
-    'scripts/ci/modules.json',
-    JSON.stringify({
-      modules: [
-        { id: 'docs', roots: ['docs'] },
-        { id: 'notes', roots: ['notes'] },
-        { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
-        { id: 'cli', roots: ['interfaces/cli'] },
-        {
-          id: 'root',
-          roots: [
-            '.claude',
-            'AGENTS.md',
-            'package.json',
-            'pnpm-lock.yaml',
-            'pnpm-workspace.yaml',
-            'scripts/ci',
-            'scripts/security',
-          ],
-        },
-      ],
-    }),
-  );
-  git('init', '-q');
-  const unplanned = commit('base');
-  write('scripts/ci/review-plan.ts', '// previously deployed planner\n');
-  const ancestor = commit('install planner');
   const guide = 'docs/src/content/docs/reference/demo.md';
-  write(guide, 'guide\n');
-  const head = commit('docs: add guide');
-  git('switch', '--quiet', '--detach', ancestor);
-  write('notes/formatting.md', 'independent edit\n');
-  const base = commit('docs: add formatting guide');
-  git('checkout', head, '--', guide);
-  const candidate = commit('add guide');
-  const reviewed = planChange({ repo, base, head });
-  const queued = planChange({ repo, base, head: candidate });
+  if (history) {
+    cpSync(join(shared, 'repo'), repo, { recursive: true });
+  } else {
+    write('package.json', '{"name":"fixture","private":true}');
+    write('pnpm-workspace.yaml', "packages:\n  - 'docs'\n  - 'notes'\n");
+    write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+    write('docs/package.json', '{"name":"@fixture/docs","private":true}');
+    write('notes/package.json', '{"name":"@fixture/notes","private":true}');
+    write(
+      'scripts/security/policy-root.json',
+      JSON.stringify({ version: 1, protectedPaths: ['scripts/security/**'] }),
+    );
+    write(
+      'scripts/ci/modules.json',
+      JSON.stringify({
+        modules: [
+          { id: 'docs', roots: ['docs'] },
+          { id: 'notes', roots: ['notes'] },
+          { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+          { id: 'cli', roots: ['interfaces/cli'] },
+          {
+            id: 'root',
+            roots: [
+              '.claude',
+              'AGENTS.md',
+              'package.json',
+              'pnpm-lock.yaml',
+              'pnpm-workspace.yaml',
+              'scripts/ci',
+              'scripts/security',
+            ],
+          },
+        ],
+      }),
+    );
+    git('init', '-q');
+    const unplanned = commit('base');
+    write('scripts/ci/review-plan.ts', '// previously deployed planner\n');
+    const ancestor = commit('install planner');
+    write(guide, 'guide\n');
+    const head = commit('docs: add guide');
+    git('switch', '--quiet', '--detach', ancestor);
+    write('notes/formatting.md', 'independent edit\n');
+    const base = commit('docs: add formatting guide');
+    git('checkout', head, '--', guide);
+    const candidate = commit('add guide');
+    const reviewed = planChange({ repo, base, head });
+    const queued = planChange({ repo, base, head: candidate });
+    cpSync(repo, join(shared, 'repo'), { recursive: true });
+    history = { unplanned, ancestor, head, base, candidate, reviewed, queued };
+  }
+  const { unplanned, ancestor, head, base, candidate, reviewed, queued } = structuredClone(history);
   const artifact = (name: string, data: unknown) => {
     const path = join(dir, name);
     writeFileSync(path, JSON.stringify(data));
