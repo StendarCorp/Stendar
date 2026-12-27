@@ -2753,33 +2753,82 @@ describe('nightly and stable release contracts', () => {
       );
       expect(policy.jobs.judge.outputs.judgment).toBe('${{ steps.judge.outputs.judgment }}');
 
-      const enqueueStep = jobs.enqueue?.steps?.at(-1)?.run;
-      assert(typeof enqueueStep === 'string');
-      const enqueue: string = enqueueStep;
-      function requests(fixture: ReturnType<typeof reviewPolicyFixture>, judgment: string) {
-        const outcome = fixture.gate(judgment);
+      const afterMint = jobs.enqueue?.steps?.slice(1) ?? [];
+      assert(afterMint.length);
+      function requests(
+        fixture: ReturnType<typeof reviewPolicyFixture>,
+        judgment: string,
+        afterGate?: () => void,
+        target = { number: 7, head: fixture.head },
+        now?: number,
+      ) {
+        const number = String(target.number);
+        const outcome = fixture.gate(judgment, {
+          QUEUE_PULL_REQUEST: number,
+          QUEUE_HEAD: target.head,
+        });
+        if (afterGate) passed(outcome);
         if (!/^enqueue=true$/m.test(outcome.output)) return 0;
+        afterGate?.();
         const bin = join(fixture.root, 'enqueue-bin');
         mkdirSync(bin, { recursive: true });
         const log = join(fixture.root, 'enqueue.log');
         writeFileSync(log, '');
-        writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, {
-          mode: 0o700,
-        });
-        const result = spawnSync('bash', ['-c', enqueue], {
-          encoding: 'utf8',
-          env: {
-            ...isolatedChildEnvironment(),
-            PATH: `${bin}:${process.env.PATH}`,
-            GH_TOKEN: '<REDACTED>',
-            QUEUE_PULL_REQUEST_ID: 'PR_7',
-            QUEUE_HEAD: fixture.head,
-          },
-        });
-        expect(result.status, result.stderr).toBe(0);
-        return readFileSync(log, 'utf8')
-          .split('\n')
-          .filter((line) => line.startsWith('api graphql') && line.includes(fixture.head)).length;
+        writeFileSync(
+          join(bin, 'gh'),
+          `#!/bin/sh
+if [ "$GH_TOKEN" = reader ]; then exec ../gh "$@"; fi
+[ "$GH_TOKEN" = writer ] || exit 1
+printf '%s\\n' "$*" >> ../enqueue.log
+`,
+          { mode: 0o700 },
+        );
+        const values: Record<string, string> = {
+          '${{ steps.token.outputs.token }}': 'writer',
+          '${{ github.token }}': 'reader',
+          '${{ inputs.pull-request }}': number,
+          '${{ inputs.head }}': target.head,
+          '${{ needs.admit.outputs.pull-request-id }}': 'PR_' + number,
+          '${{ needs.gate.outputs.confirmation }}':
+            /^confirmation=(.+)$/m.exec(outcome.output)?.[1] ?? '',
+        };
+        for (const step of afterMint) {
+          assert(typeof step.run === 'string');
+          const env: Record<string, string> = {};
+          for (const [key, expression] of Object.entries(step.env ?? {})) {
+            assert(typeof expression === 'string' && expression in values);
+            env[key] = values[expression];
+          }
+          const result = spawnSync('bash', ['-e', '-c', step.run], {
+            cwd: fixture.repo,
+            encoding: 'utf8',
+            env: {
+              ...isolatedChildEnvironment(),
+              PATH: `${bin}:${process.env.PATH}`,
+              GITHUB_REPOSITORY: 'org/app',
+              GITHUB_SHA: fixture.base,
+              GITHUB_RUN_ATTEMPT: '1',
+              ...(now === undefined
+                ? {}
+                : {
+                    NODE_OPTIONS:
+                      '--import=data:text/javascript,' +
+                      encodeURIComponent('Date.now = () => ' + now),
+                  }),
+              ...env,
+            },
+          });
+          if (env.GH_TOKEN === 'writer') expect(result.status, result.stderr).toBe(0);
+          if (result.status !== 0) break;
+        }
+        const calls = readFileSync(log, 'utf8').split('\\n').filter(Boolean);
+        for (const call of calls) {
+          expect(call).toContain('api graphql');
+          expect(call).toContain('enqueuePullRequest');
+          expect(call).toContain('pullRequest=PR_' + number);
+          expect(call).toContain('head=' + target.head);
+        }
+        return calls.length;
       }
       const judgmentOf = (outcome: Outcome) => /^judgment=(.*)$/m.exec(outcome.output)?.[1] ?? '';
 
@@ -2826,6 +2875,74 @@ describe('nightly and stable release contracts', () => {
       expect(requests(fixture, judgment)).toBe(1);
       fixture.enforce('on');
       expect(requests(fixture, judgment), 'unknown mode').toBe(0);
+
+      const waiting = reviewPolicyFixture();
+      waiting.enforce('enforced');
+      const other = waiting.pullRequest(8, { 'notes/other.md': 'other' });
+      other.decide('primary-ready');
+      waiting.decide('primary-ready');
+      const prior = judgmentOf(waiting.admission());
+      const independent = judgmentOf(
+        waiting.admission({ REVIEW_PR: '8', REVIEW_HEAD: other.head }),
+      );
+      expect
+        .soft(
+          requests(waiting, prior, () => waiting.decide('hold', waiting.head, 82)),
+          'hold while awaiting the environment',
+        )
+        .toBe(0);
+      expect(requests(waiting, independent, undefined, other), 'independent PR').toBe(1);
+
+      const delayed = reviewPolicyFixture();
+      delayed.enforce('enforced');
+      delayed.emergency();
+      const authorized = judgmentOf(delayed.admission());
+      const expiry = Date.parse(String(delayed.authorization().expiresAt));
+      expect(
+        requests(delayed, authorized, undefined, undefined, expiry - 1),
+        'valid exception',
+      ).toBe(1);
+      expect
+        .soft(requests(delayed, authorized, undefined, undefined, expiry), 'expired after gate')
+        .toBe(0);
+      expect
+        .soft(
+          requests(delayed, authorized, () => {
+            passed(delayed.record({}, undefined, 41));
+            delayed.publishEmergency({}, 41);
+          }),
+          'replacement after gate',
+        )
+        .toBe(0);
+
+      const changed = reviewPolicyFixture();
+      changed.enforce('enforced');
+      changed.decide('primary-ready');
+      const ready = judgmentOf(changed.admission());
+      expect
+        .soft(
+          requests(changed, ready, () =>
+            changed.pullRequestAt(changed.head, {
+              base: { ref: 'main', repo: { id: 1 }, sha: changed.original },
+            }),
+          ),
+          'main advanced after gate',
+        )
+        .toBe(0);
+      changed.pullRequestAt(changed.head);
+      expect
+        .soft(
+          requests(changed, ready, () => changed.ciRun(2, changed.head, { run_attempt: 2 })),
+          'rerun after gate',
+        )
+        .toBe(0);
+      changed.ciRun(2, changed.head);
+      expect
+        .soft(
+          requests(changed, ready, () => changed.decide('hold')),
+          'changed decision artifact after gate',
+        )
+        .toBe(0);
 
       const disabled = reviewPolicyFixture();
       expect(requests(disabled, '')).toBe(1);

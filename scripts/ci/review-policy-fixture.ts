@@ -217,14 +217,14 @@ fi
   api('collaborators/operator/permission', { permission: 'write' });
   function pullRequestAt(sha: string, extra: Record<string, unknown> = {}, number = 7) {
     api(`pulls/${number}`, {
-      node_id: 'PR_7',
+      node_id: `PR_${number}`,
       state: 'open',
       merged: false,
       draft: false,
       labels: [],
       user: actor,
       head: { sha, repo: { id: 1, full_name: 'org/app' } },
-      base: { ref: 'main', repo: { id: 1 } },
+      base: { ref: 'main', sha: base, repo: { id: 1 } },
       created_at: '2026-01-01T00:00:00Z',
       number,
       merged_at: null,

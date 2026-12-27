@@ -763,6 +763,10 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
     const queueViolations = (content: string) => findWorkflowViolations('merge-queue.yml', content);
     const withSteps = (...steps: Step[]) => queue({ enqueue: { steps } });
 
+    it('refuses to queue on gate output alone after waiting for the environment', () => {
+      expect(queueViolations(withSteps(tokenStep, enqueueStep()))).toEqual([differs('.steps')]);
+    });
+
     it('passes a dispatch-only enqueue job on main that hands its environment key only to the token step and makes the one enqueue call with the reviewed head', () => {
       expect(queueViolations(queue())).toEqual([]);
     });
