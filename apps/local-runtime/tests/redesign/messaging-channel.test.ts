@@ -1978,10 +1978,11 @@ const dispatchCredentialWrite = async (
     grantAuthorization: (request) =>
       read(owner, (context) => decideAsOwner(context, { access: owner.access, ...request })),
     disclosureProfiles: Object.fromEntries(
-      registry.snapshot.operations.map((entry) => [
-        registry.resolve(entry.operationId)?.contract.access.disclosureProfile,
-        (output: unknown) => output,
-      ]),
+      registry.snapshot.operations.map((entry) => {
+        const definition = registry.resolve(entry.operationId);
+        if (!definition) throw new Error('missing credential operation definition');
+        return [definition.contract.access.disclosureProfile, (output: unknown) => output] as const;
+      }),
     ),
   });
   const logs = daemonLogs();
