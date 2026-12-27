@@ -33,7 +33,8 @@ import {
   readTelegramFixtureRecord,
   type TelegramFixtureControl,
 } from '@stendar/verification-venue/telegram';
-import { Effect } from 'effect';
+import { Effect, Exit } from 'effect';
+import { isArrayNonEmpty } from 'effect/Array';
 import {
   processRunning,
   recordProcess,
@@ -224,7 +225,6 @@ function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
 interface ReleaseState {
   refusedSignals: number[];
   leftRunning: number[];
-  acquired: boolean;
 }
 
 interface DaemonSlot {
@@ -284,7 +284,16 @@ function reservePort(): Promise<number> {
 
 export function scenarioDeclarationFailures(registry: readonly ScenarioModule[]): string[] {
   const kinds = new Map(registry.map((scenario) => [scenario.name, scenario.daemon.kind]));
+  const names = new Set<string>();
+  const artifacts = new Set<string>();
+  const claim = (used: Set<string>, value: string, kind: string) => {
+    if (used.has(value)) return [`duplicate ${kind}: ${value}`];
+    used.add(value);
+    return [];
+  };
   return registry.flatMap((scenario) => [
+    ...claim(names, scenario.name, 'scenario'),
+    ...scenario.artifacts.flatMap((file) => claim(artifacts, file, 'evidence artifact')),
     ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
       ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
       : []),
@@ -583,7 +592,7 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
   chmodSync(scratchRoot, 0o700);
   const secrets = createRunSecrets();
   const secretValues = [secrets.daemonToken, secrets.passphrase, verifierUnlockPassphrase];
-  const state: ReleaseState = { refusedSignals: [], leftRunning: [], acquired: false };
+  const state: ReleaseState = { refusedSignals: [], leftRunning: [] };
   const controller = new AbortController();
   const abort = () => controller.abort();
   let stopping: Disposable | undefined;
@@ -771,7 +780,7 @@ interface NamespaceLaunch {
 
 interface LaunchGroup {
   readonly kind: ScenarioModule['daemon']['kind'];
-  readonly scenarios: readonly ScenarioModule[];
+  readonly scenarios: readonly [ScenarioModule, ...ScenarioModule[]];
   readonly scratchRoot: string;
   readonly launch: ProductLaunch;
   readonly namespace?: NamespaceLaunch;
@@ -793,6 +802,7 @@ interface GroupRun {
   readonly secretValues: string[];
   readonly state: ReleaseState;
   readonly signal: AbortSignal;
+  readonly workspaceGate: boolean;
   readonly scenarioResults: Map<string, InvariantResult[]>;
   readonly selectedNames: ReadonlySet<string>;
   readonly readStartTime: (pid: number) => string | undefined;
@@ -800,7 +810,15 @@ interface GroupRun {
 
 function runGroup(run: GroupRun, group: LaunchGroup) {
   return Effect.gen(function* () {
-    const outcome = yield* runGroupDaemon(run, group);
+    const state: ReleaseState = { refusedSignals: [], leftRunning: [] };
+    const outcome = yield* runGroupDaemon({ ...run, state }, group).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          run.state.refusedSignals.push(...state.refusedSignals);
+          run.state.leftRunning.push(...state.leftRunning);
+        }),
+      ),
+    );
     const { context } = outcome;
     if (context !== undefined) {
       yield* Effect.tryPromise({
@@ -847,7 +865,6 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         startupNonce: string,
         entry: string = launchedEntry(group.launch),
       ): DaemonHandle => {
-        state.acquired = true;
         return {
           pid,
           startTime,
@@ -1136,6 +1153,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         daemonToken: run.secrets.daemonToken,
         passphrase: run.secrets.passphrase,
         signal,
+        cacheCli: run.workspaceGate,
         cli: run.entrypoints.cli,
         mcp: run.entrypoints.mcp,
         ...(run.entrypoints.installedRelease === undefined
@@ -1250,6 +1268,10 @@ function runProgram(
     );
     const selectedNames = new Set(selection.selected.map((scenario) => scenario.name));
     const run: GroupRun = {
+      workspaceGate:
+        input.requiredEndStates !== undefined &&
+        !input.scenarioNames &&
+        selection.build === 'workspace',
       input,
       entrypoints,
       evidenceRoot,
@@ -1264,13 +1286,9 @@ function runProgram(
     const productionGroup = runnable.filter(
       (scenario) => scenario.daemon.kind === 'production-entry',
     );
-    let runtime: VerifierSummary['runtime'] = {
-      daemonPid: null,
-      startupNonce: null,
-      baseUrl: null,
-    };
-    if (productionGroup.length > 0) {
-      const production = yield* runGroup(run, {
+    const groups: LaunchGroup[] = [];
+    if (isArrayNonEmpty(productionGroup)) {
+      groups.push({
         kind: 'production-entry',
         scenarios: productionGroup,
         scratchRoot,
@@ -1280,19 +1298,7 @@ function runProgram(
         startupNonce: secrets.startupNonce,
         environment: {},
       });
-      if (!production.ready) {
-        return {
-          ...blankSummary(selection, 'startup nonce did not match the captured daemon'),
-          verificationRuntimes: [],
-        };
-      }
-      runtime = {
-        daemonPid: production.daemon.pid,
-        startupNonce: production.daemon.startupNonce,
-        baseUrl: production.baseUrl,
-      };
     }
-    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
     for (const scenario of runnable) {
       if (scenario.daemon.kind !== 'verification-entry') continue;
       const scenarioScratch = join(scratchRoot, scenario.name);
@@ -1319,7 +1325,7 @@ function runProgram(
           { mode: 0o600 },
         );
       }
-      const verification = yield* runGroup(run, {
+      groups.push({
         kind: 'verification-entry',
         scenarios: [scenario],
         scratchRoot: scenarioScratch,
@@ -1347,26 +1353,13 @@ function runProgram(
             }),
         ...(telegram === undefined ? {} : { telegram: telegram.context }),
       });
-      verificationRuntimes.push({
-        scenario: scenario.name,
-        daemonPid: verification.daemon.pid,
-        startupNonce: verification.daemon.startupNonce,
-      });
-      if (!verification.ready) {
-        failScenario(
-          scenario,
-          'verification daemon did not reach nonce-bound liveness',
-          scenarioResults,
-          true,
-        );
-      }
     }
     for (const scenario of runnable) {
       if (scenario.daemon.kind !== 'production-entry-own-installation') continue;
       const scenarioScratch = join(scratchRoot, scenario.name);
       mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
       prepareScratchLayout(scenarioScratch);
-      const owned = yield* runGroup(run, {
+      groups.push({
         kind: 'production-entry-own-installation',
         scenarios: [scenario],
         scratchRoot: scenarioScratch,
@@ -1376,15 +1369,43 @@ function runProgram(
         startupNonce: randomUUID(),
         environment: {},
       });
+    }
+    const results = yield* Effect.forEach(
+      groups,
+      (group) => Effect.map(Effect.exit(runGroup(run, group)), (result) => ({ group, result })),
+      { concurrency: run.workspaceGate ? 4 : 1 },
+    );
+    let runtime: VerifierSummary['runtime'] = {
+      daemonPid: null,
+      startupNonce: null,
+      baseUrl: null,
+    };
+    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
+    for (const { group, result } of results) {
+      if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
+      const { ready, daemon, baseUrl } = result.value;
+      if (group.kind === 'production-entry') {
+        if (!ready) {
+          return {
+            ...blankSummary(selection, 'startup nonce did not match the captured daemon'),
+            verificationRuntimes: [],
+          };
+        }
+        runtime = { daemonPid: daemon.pid, startupNonce: daemon.startupNonce, baseUrl };
+        continue;
+      }
+      const [scenario] = group.scenarios;
       verificationRuntimes.push({
         scenario: scenario.name,
-        daemonPid: owned.daemon.pid,
-        startupNonce: owned.daemon.startupNonce,
+        daemonPid: daemon.pid,
+        startupNonce: daemon.startupNonce,
       });
-      if (!owned.ready) {
+      if (!ready) {
         failScenario(
           scenario,
-          'the daemon in its own installation did not reach nonce-bound liveness',
+          group.kind === 'verification-entry'
+            ? 'verification daemon did not reach nonce-bound liveness'
+            : 'the daemon in its own installation did not reach nonce-bound liveness',
           scenarioResults,
           true,
         );

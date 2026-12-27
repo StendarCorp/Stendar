@@ -265,14 +265,17 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
+        run: &compiler-inputs |
           store_path="$(corepack pnpm store path --silent)"
+          gcc_version="$(gcc -dumpfullversion)"
+          test -n "$gcc_version"
           echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+          echo "gcc=${gcc_version}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -280,7 +283,18 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: &compiler-cache
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-store.outputs.gcc }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'patches/**') }}
+
       - name: Install dependencies
+        env: &native-compilers
+          CC: ccache gcc
+          CXX: ccache g++
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_COMPILERCHECK: content
         run: corepack pnpm install --frozen-lockfile
 
       - name: Select affected work
@@ -326,22 +340,6 @@ jobs:
       - name: Format workspace
         run: node scripts/ci/select-scope.ts --check format
 
-      - name: Typecheck affected packages
-        env:
-          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
-          CI_PACKAGES: ${{ steps.scope.outputs.packages }}
-        run: node scripts/ci/select-scope.ts --turbo typecheck
-
-      - name: Test the Doctor and MCP documentation against the workspace
-        run: |
-          selected=$(node scripts/ci/select-scope.ts --docs-contracts)
-          if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi
-
-      - name: Lint type-aware affected packages
-        env:
-          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
-        run: node scripts/ci/select-scope.ts --check lint:types
-
       - name: Check the generated daemon log error names
         run: corepack pnpm check:log-error-names
 
@@ -380,6 +378,78 @@ jobs:
 
       - name: Test that the docs commands disable Astro telemetry
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/docs-telemetry.test.ts
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 15
+
+  pull-request-types:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    name: Pull request type checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: *compiler-inputs
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
+      - name: Install dependencies
+        env: *native-compilers
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Select affected work
+        id: scope
+        run: node scripts/ci/select-scope.ts
+
+      - name: Typecheck affected packages
+        env:
+          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
+          CI_PACKAGES: ${{ steps.scope.outputs.packages }}
+        run: node scripts/ci/select-scope.ts --turbo typecheck
+
+      - name: Test the Doctor and MCP documentation against the workspace
+        run: |
+          selected=$(node scripts/ci/select-scope.ts --docs-contracts)
+          if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi
+
+      - name: Lint type-aware affected packages
+        env:
+          CI_AFFECTED: ${{ steps.scope.outputs.affected }}
+        run: node scripts/ci/select-scope.ts --check lint:types
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 15
@@ -425,12 +495,7 @@ jobs:
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: &compiler-inputs |
-          store_path="$(corepack pnpm store path --silent)"
-          gcc_version="$(gcc -dumpfullversion)"
-          test -n "$gcc_version"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
-          echo "gcc=${gcc_version}" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -440,16 +505,10 @@ jobs:
 
       - name: Restore native compiler cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with: &compiler-cache
-          path: ${{ runner.temp }}/ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-store.outputs.gcc }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'patches/**') }}
+        with: *compiler-cache
 
       - name: Install dependencies
-        env: &native-compilers
-          CC: ccache gcc
-          CXX: ccache g++
-          CCACHE_DIR: ${{ runner.temp }}/ccache
-          CCACHE_COMPILERCHECK: content
+        env: *native-compilers
         run: corepack pnpm install --frozen-lockfile
 
       - name: Select affected work
@@ -576,6 +635,7 @@ jobs:
     needs:
       [
         pull-request-static,
+        pull-request-types,
         pull-request-unit-tests,
         pull-request-model,
         review-plan,
@@ -590,6 +650,7 @@ jobs:
       - name: Require fast checks and merge-group verification to pass
         env:
           STATIC_RESULT: ${{ needs.pull-request-static.result }}
+          TYPES_RESULT: ${{ needs.pull-request-types.result }}
           UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
           MODEL_RESULT: ${{ needs.pull-request-model.result }}
           BOOTSTRAP: ${{ needs.review-plan.outputs.bootstrap }}
@@ -613,6 +674,7 @@ jobs:
           | --- | --- |
           | Protected plan and models | ${PLAN_RESULT:-missing} |
           | Static checks | ${STATIC_RESULT:-missing} |
+          | Type checks | ${TYPES_RESULT:-missing} |
           | Unit tests | ${UNIT_RESULT:-missing} |
           | Bootstrap model check | ${MODEL_RESULT:-missing} |
           | Integration | ${INTEGRATION_RESULT:-missing} |
@@ -621,6 +683,7 @@ jobs:
           REPORT
 
           require_success pull-request-static "$STATIC_RESULT"
+          require_success pull-request-types "$TYPES_RESULT"
           require_success pull-request-unit-tests "$UNIT_RESULT"
           require_success review-plan "$PLAN_RESULT"
           case "$BOOTSTRAP:$MODEL_RESULT" in

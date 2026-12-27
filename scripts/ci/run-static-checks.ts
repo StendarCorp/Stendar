@@ -13,6 +13,7 @@ import {
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, sep } from 'node:path';
 import process from 'node:process';
+import { isDeepStrictEqual } from 'node:util';
 import { load } from 'js-yaml';
 
 import { processRunning, recordProcess } from '../../control/src/resources/process-signal.ts';
@@ -71,6 +72,22 @@ export const withoutImplicitInstall = (): Record<string, string | undefined> => 
   pnpm_config_verify_deps_before_run: 'false',
 });
 
+const staticSetup = {
+  'Start the job clock': setup,
+  Checkout: setup,
+  'Setup pnpm': setup,
+  'Setup Node.js': setup,
+  'Install the pinned Corepack': setup,
+  'Restore the pnpm store': setup,
+  'Restore native compiler cache': setup,
+  'Install Linux native dependency headers': setup,
+  'Locate the pnpm store': setup,
+  'Install dependencies':
+    'verify:change installs a merged tree itself, and otherwise runs in a checkout installed before the run',
+  'Select affected work': setup,
+  'Check the job stayed inside its time budget': setup,
+};
+
 export const notChecks = {
   'secret-scan': {
     'Start the job clock': setup,
@@ -87,26 +104,18 @@ export const notChecks = {
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-static': {
-    'Start the job clock': setup,
-    Checkout: setup,
-    'Setup pnpm': setup,
-    'Setup Node.js': setup,
-    'Install the pinned Corepack': setup,
-    'Restore the pnpm store': setup,
-    'Install Linux native dependency headers': setup,
-    'Locate the pnpm store': setup,
-    'Install dependencies':
-      'verify:change installs a merged tree itself, and otherwise runs in a checkout installed before the run',
-    'Select affected work': setup,
+    ...staticSetup,
     'Check executable verification for changed interfaces':
       'verify:change already ran the feature verification check on the proposed change',
     'Lint workspace': 'verify:change lints the whole merged tree in its own step',
     'Format workspace': 'verify:change checks the format of the whole merged tree in its own step',
-    'Typecheck affected packages': 'verify:change typechecks the merged tree in its own step',
-    'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
     'Check the generated daemon log error names':
       'verify:change runs the generated daemon log error names check in its own step',
-    'Check the job stayed inside its time budget': setup,
+  },
+  'pull-request-types': {
+    ...staticSetup,
+    'Typecheck affected packages': 'verify:change typechecks the merged tree in its own step',
+    'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
   },
   'pull-request-model': {
     'Start the job clock': setup,
@@ -121,6 +130,13 @@ export const notChecks = {
 
 const installCommand = 'corepack pnpm install --frozen-lockfile';
 
+const nativeCompilers = {
+  CC: 'ccache gcc',
+  CXX: 'ccache g++',
+  CCACHE_DIR: '${{ runner.temp }}/ccache',
+  CCACHE_COMPILERCHECK: 'content',
+};
+
 const installs = (step: unknown): boolean => {
   const run = field(step, 'run');
   return (
@@ -128,7 +144,12 @@ const installs = (step: unknown): boolean => {
     step !== null &&
     typeof run === 'string' &&
     run.trim() === installCommand &&
-    Object.keys(step).every((key) => key === 'name' || key === 'run')
+    Object.keys(step).every(
+      (key) =>
+        key === 'name' ||
+        key === 'run' ||
+        (key === 'env' && isDeepStrictEqual(field(step, key), nativeCompilers)),
+    )
   );
 };
 

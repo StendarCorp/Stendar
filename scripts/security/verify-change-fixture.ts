@@ -163,7 +163,7 @@ export function writeStaticChecks(
     permissions: {},
     steps: [
       { run: 'true' },
-      ...(name === 'pull-request-static'
+      ...(name === 'pull-request-static' || name === 'pull-request-types'
         ? [{ name: 'Install dependencies', run: 'corepack pnpm install --frozen-lockfile' }]
         : []),
       ...chosen
@@ -179,6 +179,7 @@ export function writeStaticChecks(
       jobs: {
         'secret-scan': job('secret-scan'),
         'pull-request-static': job('pull-request-static'),
+        'pull-request-types': job('pull-request-types'),
         'pull-request-model': job('pull-request-model'),
       },
     }),

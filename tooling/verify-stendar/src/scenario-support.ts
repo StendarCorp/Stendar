@@ -115,6 +115,7 @@ export function createScenarioTools(options: {
   readonly daemonToken: string;
   readonly passphrase: string;
   readonly signal: AbortSignal;
+  readonly cacheCli?: boolean;
   readonly cli: ProductLaunch;
   readonly mcp: ProductLaunch;
   readonly installedRelease?: InstalledRelease;
@@ -130,6 +131,9 @@ export function createScenarioTools(options: {
   const writeEvidence = createEvidenceWriter(options.evidenceRoot);
   const cliEnv: NodeJS.ProcessEnv = {
     ...inheritedProcessEnvironment(),
+    ...(options.cacheCli === true
+      ? { NODE_COMPILE_CACHE: join(options.scratchRoot, 'cli-compile-cache') }
+      : {}),
     ...localRuntimeBindings({
       scratchRoot: options.scratchRoot,
       startupNonce: options.startupNonce,

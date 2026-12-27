@@ -481,6 +481,8 @@ describe('workflow security and required CI contracts', () => {
   });
 
   const compilerCacheJobs = [
+    'pull-request-static',
+    'pull-request-types',
     'pull-request-unit-tests',
     'static-analysis',
     'build-test',
@@ -488,7 +490,7 @@ describe('workflow security and required CI contracts', () => {
     'integration-test',
   ];
 
-  it.each(['pull-request-static', ...compilerCacheJobs, 'release-installed'])(
+  it.each([...compilerCacheJobs, 'release-installed'])(
     '%s uses bounded native dependency setup before installing workspace dependencies',
     (name) => {
       const helper = 'scripts/ci/install-verifier-native-dependencies.sh';
@@ -672,7 +674,12 @@ describe('workflow security and required CI contracts', () => {
     );
     const fastLaneEvent =
       "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'review-plan']) {
+    for (const name of [
+      'pull-request-static',
+      'pull-request-types',
+      'pull-request-unit-tests',
+      'review-plan',
+    ]) {
       expect(job(ci, name), name).toContain(`    if: ${fastLaneEvent}\n`);
       expect(job(ci, name), name).not.toMatch(/^    needs:/m);
     }
@@ -771,7 +778,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('installs dependencies once in each fast-lane job, before its own selection', () => {
-    for (const name of ['pull-request-static', 'pull-request-unit-tests']) {
+    for (const name of ['pull-request-static', 'pull-request-types', 'pull-request-unit-tests']) {
       const steps = jobSteps(name);
       const installs = steps.filter((step) => /\bpnpm install\b/.test(step.run ?? ''));
       const install = steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''));
@@ -797,7 +804,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('typechecks the affected packages and the packages that read changed root files, after the selection', () => {
-    const steps = jobSteps('pull-request-static');
+    const steps = jobSteps('pull-request-types');
     const select = steps.findIndex((step) => step.run === 'node scripts/ci/select-scope.ts');
     const typecheck = steps.findIndex(
       (step) => step.run === 'node scripts/ci/select-scope.ts --turbo typecheck',
@@ -811,7 +818,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('runs type-aware lint on the affected packages after their typecheck builds them', () => {
-    const steps = jobSteps('pull-request-static');
+    const steps = jobSteps('pull-request-types');
     const typecheck = steps.findIndex(
       (step) => step.run === 'node scripts/ci/select-scope.ts --turbo typecheck',
     );
@@ -1346,6 +1353,7 @@ describe('workflow security and required CI contracts', () => {
     expect(new Set(required?.needs)).toEqual(
       new Set([
         'pull-request-static',
+        'pull-request-types',
         'pull-request-unit-tests',
         'pull-request-model',
         'review-plan',
@@ -1362,6 +1370,7 @@ describe('workflow security and required CI contracts', () => {
     const [step] = jobSteps('pull-request-checks');
     const fast = {
       STATIC_RESULT: 'success',
+      TYPES_RESULT: 'success',
       UNIT_RESULT: 'success',
       PLAN_RESULT: 'success',
     };
@@ -1371,6 +1380,7 @@ describe('workflow security and required CI contracts', () => {
     expect(step['continue-on-error'] ?? false).toBe(false);
     expect(step.env).toEqual({
       STATIC_RESULT: '${{ needs.pull-request-static.result }}',
+      TYPES_RESULT: '${{ needs.pull-request-types.result }}',
       UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
       BOOTSTRAP: '${{ needs.review-plan.outputs.bootstrap }}',
@@ -1456,7 +1466,12 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('keeps the integration workload, the verifier, and the installed release out of fast jobs', () => {
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-checks']) {
+    for (const name of [
+      'pull-request-static',
+      'pull-request-types',
+      'pull-request-unit-tests',
+      'pull-request-checks',
+    ]) {
       for (const step of jobSteps(name)) {
         expect([step.run, step.uses].join('\n'), name).not.toMatch(
           /test:integration|verify-stendar|release-tarball/,
@@ -1596,6 +1611,7 @@ describe('workflow security and required CI contracts', () => {
     for (const name of [
       'secret-scan',
       'pull-request-static',
+      'pull-request-types',
       'pull-request-unit-tests',
       'integration-test',
       'verify-stendar',

@@ -1534,6 +1534,80 @@ describe('verify-stendar verification launch groups', () => {
     expect(calls.map((call) => processRunning(call.pid))).toEqual([false, false, false]);
   });
 
+  it('refuses groups that share a scratch directory or claim the same evidence', () => {
+    const first = {
+      ...verificationScenario('one', ['ready'], async () => [passed('ready')]),
+      artifacts: ['observation.json'],
+    };
+    expect(scenarioDeclarationFailures([first, { ...first, name: 'two' }])).toEqual([
+      'duplicate evidence artifact: observation.json',
+    ]);
+    expect(scenarioDeclarationFailures([first, { ...first, artifacts: [] }])).toEqual([
+      'duplicate scenario: one',
+    ]);
+  });
+
+  it('overlaps independent gate daemons, preserves their evidence order and fails on either result', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const live = new Map<string, number>();
+    const started = Promise.withResolvers<void>();
+    let together = false;
+    const observe = (name: string, pid: number) => {
+      remember(pid);
+      live.set(name, pid);
+      if (live.size === 3) {
+        together = [...live.values()].every((running) => processRunning(running));
+        started.resolve();
+      }
+    };
+    const timer = setTimeout(() => started.resolve(), 8_000);
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        requiredEndStates: ['alpha', 'one', 'two'].map((name) => ({
+          name,
+          builds: ['workspace'],
+          platforms: ['linux'],
+        })),
+        scenarios: [
+          scenario('alpha', ['alpha-ready'], async (context) => {
+            observe('alpha', context.daemonPid);
+            await started.promise;
+            return [passed('alpha-ready')];
+          }),
+          verificationScenario('one', ['one-ready'], async (context) => {
+            observe('one', context.daemonPid);
+            await started.promise;
+            await context.restartDaemon();
+            return [passed('one-ready')];
+          }),
+          verificationScenario('two', ['two-ready'], async (context) => {
+            observe('two', context.daemonPid);
+            await started.promise;
+            return [{ id: 'two-ready', status: 'failed', detail: 'rejected' }];
+          }),
+        ],
+      });
+      expect(together).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe('released');
+      expect(result.summary.scenarios).toEqual([
+        { name: 'alpha', invariants: [passed('alpha-ready')] },
+        { name: 'one', invariants: [passed('one-ready')] },
+        { name: 'two', invariants: [{ id: 'two-ready', status: 'failed', detail: 'rejected' }] },
+      ]);
+      const runtimes = result.summary.verificationRuntimes ?? [];
+      expect(runtimes.map(({ scenario }) => scenario)).toEqual(['one', 'two']);
+      expect(runtimes[0]?.daemonPid).not.toBe(live.get('one'));
+      for (const pid of [...live.values(), ...runtimes.map(({ daemonPid }) => daemonPid)]) {
+        expect(processRunning(pid)).toBe(false);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   it('launches no production daemon when only a verification scenario is selected', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
