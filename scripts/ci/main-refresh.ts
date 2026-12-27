@@ -3,45 +3,38 @@ import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { fieldOf } from './unknown-fields.ts';
 import { isPolicyRootPath } from '../security/policy-root.ts';
 import { contains, readModules, type Module } from './modules.ts';
 import { repositoryImports } from './money-path.ts';
 import { deriveWorkspacePackages } from './repository-facts.ts';
-import { reviewGit, reviewGitText } from './review-git.ts';
+import { mergedTree, reviewGit, reviewGitText } from './review-git.ts';
 import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 
 type Pair = { readonly base: string; readonly head: string };
 
-const attempt = <T>(read: () => T) => {
+function isAncestor(cwd: string, ancestor: string, base: string) {
   try {
-    return read();
-  } catch {
-    return undefined;
+    reviewGit(cwd, 'merge-base', '--is-ancestor', ancestor, base);
+    return true;
+  } catch (error) {
+    if (fieldOf(error, 'status') === 1) return false;
+    throw error;
   }
-};
+}
 
 export function mainMergeProblem(cwd: string, base: string, head: string, from: string) {
-  const steps = (
-    attempt(() =>
-      reviewGitText(cwd, 'rev-list', '--first-parent', '--parents', `${from}..${head}`),
-    ) ?? ''
-  )
+  const steps = reviewGitText(cwd, 'rev-list', '--first-parent', '--parents', `${from}..${head}`)
     .split('\n')
     .filter(Boolean)
     .map((line) => line.split(' '));
   if (steps.length === 0 || steps.at(-1)?.[1] !== from)
     return `Head ${head} does not extend the last reviewed head ${from}`;
   for (const [commit, first, second, ...extra] of steps) {
-    if (
-      !commit ||
-      !first ||
-      !second ||
-      extra.length > 0 ||
-      attempt(() => reviewGit(cwd, 'merge-base', '--is-ancestor', second, base)) === undefined
-    )
+    if (!commit || !first || !second || extra.length > 0 || !isAncestor(cwd, second, base))
       return `Commit ${String(commit)} is not a merge of main`;
-    const merged = attempt(() => reviewGitText(cwd, 'merge-tree', '--write-tree', first, second));
-    if (merged?.trim() !== reviewGitText(cwd, 'rev-parse', `${commit}^{tree}`).trim())
+    const merged = mergedTree(cwd, first, second);
+    if (merged !== reviewGitText(cwd, 'rev-parse', `${commit}^{tree}`).trim())
       return `Merge ${commit} differs from a clean automatic merge of main`;
   }
   if (steps[0]?.[2] !== base) return `Head ${head} does not merge the current main ${base}`;

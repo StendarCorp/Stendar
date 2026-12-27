@@ -854,13 +854,14 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
           join(root, 'git'),
           [
             '#!/bin/sh',
-            `if [ "$1 $2" = '${command}' ]; then echo "unavailable: ${command}" >&2; exit 128; fi`,
+            `if [ "$1 $2" = '${command}' ]; then echo "${command}" > "\${0%/*}/failed-git"; exit 128; fi`,
             'PATH="${PATH#*:}" exec git "$@"',
           ].join('\n'),
           { mode: 0o700 },
         );
         const result = observe('record', { REVIEW_REVIEWED_RUN: '' });
-        expect(result.stderr).toContain(`unavailable: ${command}`);
+        expect(readFileSync(join(root, 'failed-git'), 'utf8').trim()).toBe(command);
+        expect(result.stderr).toContain('Unable to read Git or GitHub evidence');
         expect(result.status).toBe(1);
         expect(existsSync(decisionFile)).toBe(false);
       },
@@ -933,6 +934,25 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
         REVIEW_REVIEWED_RUN: '',
       });
       expect(result.status, result.stderr).toBe(0);
+    });
+
+    it('allows a counted review of an actual conflict resolution', () => {
+      const { git, observe, api, reviews, commit, ci, base, pullRequestAt, checksPass, recorded } =
+        fixture({ overlap: true });
+      expect(() => git('merge', '--no-ff', '-m', 'refresh', base)).toThrow();
+      expect(git('rev-parse', 'MERGE_HEAD')).toBe(base);
+      const sha = commit('docs/src/content/docs/reference/demo.md', 'resolved');
+      ci(8, base, sha);
+      pullRequestAt(sha);
+      checksPass(sha);
+      api(reviews, []);
+      const result = observe('record', {
+        REVIEW_HEAD: sha,
+        REVIEW_PR_RUN: '8',
+        REVIEW_REVIEWED_RUN: '',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(recorded()).toMatchObject({ base, head: sha, round: 1 });
     });
 
     it('needs an earlier decision before a round can be refresh-only', () => {

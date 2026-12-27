@@ -1,8 +1,8 @@
 import { githubJson } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
-import { reviewedHead } from './review-coverage-plans.ts';
-import type { ReviewDecision } from './review-decision.ts';
+import { reviewedComparison } from './review-coverage-plans.ts';
+import { fullSha, type ReviewDecision } from './review-decision.ts';
 import { mainMergeProblem } from './main-refresh.ts';
 import { earlierDecisionRun, readDecision } from './review-record.ts';
 
@@ -53,6 +53,28 @@ function checkMerges(cwd: string, base: string, head: string, refreshOf: string)
   if (problem) throw new Error(`${problem}, ${counts}`);
 }
 
+function checkPredecessor(
+  repo: string,
+  decision: ReviewDecision,
+  refreshOf: string,
+  running: number,
+  reviewedBase?: string,
+) {
+  const { pullRequest, base, head } = decision;
+  const record = earlierRecord(repo, pullRequest, running);
+  const { decision: previous } = readDecision(repo, pullRequest, record);
+  const reviewed =
+    previous.reviewedRun === undefined ? previous : reviewedComparison(repo, previous.reviewedRun);
+  const recordedAgain =
+    reviewedBase === undefined &&
+    previous.base === base &&
+    previous.head === head &&
+    previous.refreshOf;
+  checkLatest(previous, recordedAgain || reviewed.head, decision, refreshOf);
+  if (reviewedBase !== undefined && reviewed.base !== reviewedBase)
+    throw new Error(`The latest decision for PR ${pullRequest} covers a different base, ${counts}`);
+}
+
 export function checkRefresh(
   cwd: string,
   repo: string,
@@ -60,20 +82,25 @@ export function checkRefresh(
   refreshOf: string,
   running: number,
 ) {
-  const { pullRequest, base, head } = decision;
-  const record = earlierRecord(repo, pullRequest, running);
-  const { decision: previous } = readDecision(repo, pullRequest, record);
-  const recordedAgain = previous.base === base && previous.head === head && previous.refreshOf;
-  const reviewed =
-    recordedAgain ||
-    (previous.reviewedRun === undefined ? previous.head : reviewedHead(repo, previous.reviewedRun));
-  checkLatest(previous, reviewed, decision, refreshOf);
+  const { base, head } = decision;
+  checkPredecessor(repo, decision, refreshOf, running);
   checkMerges(cwd, base, head, refreshOf);
+}
+
+function completeReview(review: unknown) {
+  const state = fieldOf(review, 'state');
+  return (
+    fullSha(fieldOf(review, 'commit_id')) &&
+    (state === 'APPROVED' ||
+      state === 'CHANGES_REQUESTED' ||
+      state === 'DISMISSED' ||
+      state === 'COMMENTED')
+  );
 }
 
 function approvedMerge(repo: string, decision: ReviewDecision, actor: string) {
   const reviews = githubJson(`repos/${repo}/pulls/${decision.pullRequest}/reviews?per_page=100`);
-  if (!Array.isArray(reviews) || reviews.length >= 100)
+  if (!Array.isArray(reviews) || reviews.length >= 100 || !reviews.every(completeReview))
     throw new Error('Cannot confirm the complete list of approvals for this merge');
   const latest: unknown = reviews.findLast(
     (review: unknown) =>
@@ -100,14 +127,14 @@ export function checkReviewOrigin(
   cwd: string,
   repo: string,
   decision: ReviewDecision,
-  reviewed: string,
+  reviewed: Pick<ReviewDecision, 'base' | 'head'>,
   actor: string,
   running: number,
 ) {
   if (decision.verdict === 'hold' || decision.verdict === 'emergency') return;
   const { base, head } = decision;
-  if (reviewed !== head) {
-    checkRefresh(cwd, repo, decision, reviewed, running);
+  if (reviewed.head !== head || reviewed.base !== base) {
+    checkPredecessor(repo, decision, reviewed.head, running, reviewed.base);
     return;
   }
   const [, first, second] = reviewGitText(cwd, 'rev-list', '-1', '--parents', head)

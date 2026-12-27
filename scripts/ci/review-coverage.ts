@@ -375,7 +375,7 @@ async function observe(facts: HandoffFacts) {
     checkRefresh(process.cwd(), repo, decision, decision.refreshOf, running);
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
   if (running !== undefined && !decision.refreshOf)
-    checkReviewOrigin(process.cwd(), repo, decision, reviewed.head, actor, running);
+    checkReviewOrigin(process.cwd(), repo, decision, reviewed, actor, running);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {

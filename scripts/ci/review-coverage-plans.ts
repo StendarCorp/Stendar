@@ -31,10 +31,11 @@ function prPlan(repo: string, id: number, directory: string) {
   return { file, base, head, count } as const;
 }
 
-export function reviewedHead(repo: string, run: number) {
+export function reviewedComparison(repo: string, run: number) {
   const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
   try {
-    return prPlan(repo, run, directory).head;
+    const { base, head } = prPlan(repo, run, directory);
+    return { base, head };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
