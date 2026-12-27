@@ -67,7 +67,7 @@ describe('built documentation for agents', () => {
         '--',
         'build',
         '--root',
-        fileURLToPath(docs),
+        join(fileURLToPath(docs), '.'),
         '--config',
         relative(fileURLToPath(docs), config),
         '--outDir',
@@ -126,6 +126,51 @@ describe('built documentation for agents', () => {
     expect(readOutput('llms.txt')).not.toContain('## Other documentation');
   });
 
+  it('uses the agent client terminology throughout the agent index and Markdown pages', () => {
+    const pages = readdirSync(outDir, { recursive: true, encoding: 'utf8' }).filter((file) =>
+      file.endsWith('.md'),
+    );
+    for (const path of ['llms.txt', ...pages]) {
+      expect(readOutput(path), path).not.toMatch(/\bSI\b|super intelligence|\bAI clients?\b/u);
+    }
+    expect(readOutput('guides/glossary.md')).toMatch(/^## Agent client$/mu);
+  });
+
+  it('lists the agent client guide and preserves earlier client and connection bookmarks', () => {
+    expect(readOutput('llms.txt')).toContain(
+      '[Connect an agent client](https://docs.stendar.com/guides/mcp.md)',
+    );
+    expect(readOutput('guides/mcp.md')).toMatch(/^# Connect an agent client$/mu);
+    const guide = readOutput('guides/mcp/index.html');
+    expect(guide).toContain('id="choose-an-agent-client"');
+    expect(guide).toContain('id="ask-a-human-to-connect-an-exchange-account"');
+    expect(guide).toContain('id="ask-a-human-to-connect-coinbase"');
+    for (const page of ['guides/agent-computer', 'guides/headless-server']) {
+      const html = readOutput(`${page}/index.html`);
+      expect(html).toContain('id="start-with-the-exchange-key"');
+      expect(html).toContain('id="start-with-the-coinbase-key"');
+    }
+    for (const [page, fragment] of [
+      ['getting-started', '6-set-up-an-ai-client'],
+      ['getting-started/how-it-works', 'the-ai-client-and-its-agent-credential'],
+      ['guides/cli', 'connect-an-ai-client'],
+      ['guides/cli', 'when-an-ai-client-started-the-command'],
+      ['guides/faq', 'which-exchanges-and-ai-clients-work'],
+      ['guides/glossary', 'ai-client'],
+      ['guides/mcp', 'choose-an-ai-client'],
+      ['guides/troubleshooting', 'the-ai-client-does-not-list-the-stendar-tools'],
+    ] as const) {
+      const html = readOutput(`${page}/index.html`);
+      expect(html).toContain(`id="${fragment}"`);
+      expect(html).toContain(`id="${fragment.replace(/\bai\b/u, 'si')}"`);
+      const current = fragment.replace(
+        /\bai-client/u,
+        page === 'getting-started/how-it-works' ? 'client' : 'agent-client',
+      );
+      expect(html).toContain(`id="${current}"`);
+    }
+  });
+
   it('names four topics in the agent index, opens the first with the overview, and lists no page twice', () => {
     const sections = readOutput('llms.txt')
       .split(/^## /mu)
@@ -166,6 +211,40 @@ describe('built documentation for agents', () => {
     expect(server).toContain('](/getting-started.md#1-check-the-tarball)');
     expect(quickStart).toMatch(/^## 1\) Check the tarball$/mu);
     expect(quickStartHtml).toContain('id="1-check-the-tarball"');
+  });
+
+  it('resolves links to published guides and their sections after rendering', () => {
+    const pages = new Map<string, Set<string>>();
+    const links: { from: URL; to: URL }[] = [];
+    for (const [, location] of readOutput('sitemap-0.xml').matchAll(/<loc>([^<]+)<\/loc>/gu)) {
+      if (!location) continue;
+      const from = new URL(location);
+      const html = readOutput(`${from.pathname}index.html`);
+      const ids = [...html.matchAll(/\sid="([^"]+)"/gu)].flatMap((match) => match[1] ?? []);
+      pages.set(from.pathname, new Set(ids));
+      for (const [, href] of html.matchAll(/<a\s[^>]*?\bhref="([^"]+)"/gu)) {
+        if (!href) continue;
+        const to = new URL(href, from);
+        if (to.origin === from.origin && to.pathname.endsWith('/')) links.push({ from, to });
+      }
+    }
+    expect(links.length).toBeGreaterThan(0);
+    for (const { from, to } of links) {
+      const label = `${from.pathname} links to ${to.pathname}${to.hash}`;
+      const ids = pages.get(to.pathname);
+      expect(ids, label).toBeDefined();
+      if (to.hash) expect(ids, label).toContain(decodeURIComponent(to.hash.slice(1)));
+    }
+    const tools = pages.get('/guides/mcp/');
+    for (const id of ['agent-tools', 'use-the-eight-tools', 'use-the-nine-tools']) {
+      expect(tools).toContain(id);
+    }
+  });
+
+  it('keeps copyable install instructions independent of a particular build', () => {
+    const instructions = readOutput('getting-started.md');
+    expect(instructions).toContain('https://github.com/StendarCorp/Stendar/releases');
+    expect(instructions).not.toMatch(/releases\/download\/|\bversion=['"]?\d+\.\d+\.\d+/u);
   });
 });
 
@@ -212,6 +291,42 @@ describe('documentation HTTP responses', () => {
     expect(response.headers.get('content-security-policy')).toContain("worker-src 'self' blob:");
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('serves Markdown mirrors as UTF-8 text when the asset store reports binary data', async () => {
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/guides/mcp.md'),
+      next: async () =>
+        new Response('# Connect an agent client', {
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+    });
+    expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(await response.text()).toBe('# Connect an agent client');
+  });
+
+  it('preserves revalidation and identifies cached Markdown without a response body', async () => {
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/getting-started.md?from=index'),
+      next: async () => new Response(null, { status: 304, headers: { etag: '"unchanged"' } }),
+    });
+    expect(response.status).toBe(304);
+    expect(response.headers.get('etag')).toBe('"unchanged"');
+    expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(response.body).toBeNull();
+  });
+
+  it('preserves the HTML error page for a missing Markdown mirror', async () => {
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/missing.md'),
+      next: async () =>
+        new Response(null, { status: 404, headers: { 'content-type': 'text/html' } }),
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('content-type')).toBe('text/html');
   });
 
   it.each(['common.1234abcd.css', 'ec.abc12.css', 'ec.abc12.js'])(
