@@ -158,28 +158,39 @@ describe('Checks for the judged decision', { timeout: 60_000 }, () => {
     expect(passed(fixture.candidate(group))).toContain('Emergency exception for PR 7');
   });
 
-  it('checks for a failed prequeue on the next history page before accepting a retry', () => {
-    const fixture = reviewPolicyFixture();
-    fixture.decide('primary-ready');
-    const { check, job } = delivery(fixture);
-    job(6, 'success');
-    job(8, 'success');
-    const retry = { ...check(8, 'prequeue'), run_number: 108 };
-    const unrelated = Array.from({ length: 99 }, (_, i) => ({
-      ...check(8, 'diagnostic'),
-      id: 200 - i,
-      run_number: 107 - i,
-    }));
-    const failed = { ...check(7, 'prequeue'), conclusion: 'failure' };
-    fixture.api(history, { total_count: 102, workflow_runs: [retry, ...unrelated] });
-    fixture.api(history + '&page=2', {
-      total_count: 102,
-      workflow_runs: [failed, check(6, 'handoff')],
-    });
-    const result = fixture.admission();
-    expect(result.status).toBe(1);
-    expect(result.output).toBe('');
-  });
+  it.each([
+    { state: 'failed', change: { conclusion: 'failure' } },
+    { state: 'overlapping', change: { created_at: '2026-01-01T00:06:29Z' } },
+    { state: 'tied', change: { created_at: '2026-01-01T00:06:30Z' } },
+    { state: 'ordered', change: { created_at: '2026-01-01T00:06:31Z' } },
+  ])(
+    'checks the $state prequeue on the next history page before accepting a retry',
+    ({ state, change }) => {
+      const fixture = reviewPolicyFixture();
+      fixture.decide('primary-ready');
+      const { check, job } = delivery(fixture);
+      for (const id of [6, 7, 8]) job(id, 'success');
+      const retry = { ...check(8, 'prequeue'), run_number: 108 };
+      const unrelated = Array.from({ length: 99 }, (_, i) => ({
+        ...check(8, 'diagnostic'),
+        id: 200 - i,
+        run_number: 107 - i,
+      }));
+      const earlier = { ...check(7, 'prequeue'), ...change };
+      fixture.api(history, { total_count: 102, workflow_runs: [retry, ...unrelated] });
+      fixture.api(history + '&page=2', {
+        total_count: 102,
+        workflow_runs: [earlier, check(6, 'handoff')],
+      });
+      const result = fixture.admission();
+      if (state === 'ordered') {
+        expect(passed(result)).toContain('Primary review reported ready');
+      } else {
+        expect(result.status).toBe(1);
+        expect(result.output).toBe('');
+      }
+    },
+  );
 
   it('rejects a diagnostic, a stale decision, an earlier prequeue run and a skipped observer', () => {
     const fixture = reviewPolicyFixture();
