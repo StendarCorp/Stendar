@@ -106,7 +106,7 @@ function pinnedAction(name: string): string {
 const tokenAction = 'actions/create-github-app-token';
 const tokenCredentials = new Set(['app-id', 'private-key']);
 const confirmationRun = Symbol('read-only queue confirmation');
-const confirmationDigest = 'e8b4145c75451832d83c48b377ac9eb8bc0d02dc9587ed56826b69a0ffe5b70d';
+const confirmationDigest = '5ff8a3cd8d0c1798913a95a3972cf9a2fc427dde038b6ebfc15ec54290cf008f';
 const enqueueRun = `set -euo pipefail
 gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"`;
 const queueLabels = new Set(['name', 'timeout-minutes']);

@@ -2789,9 +2789,28 @@ describe('nightly and stable release contracts', () => {
         now?: number,
       ) {
         const number = String(target.number);
+        const bin = join(fixture.root, 'enqueue-bin');
+        mkdirSync(bin, { recursive: true });
+        const log = join(fixture.root, 'enqueue.log');
+        writeFileSync(log, '');
+        writeFileSync(
+          join(bin, 'gh'),
+          `#!/bin/sh
+if [ "$GH_TOKEN" = reader ]; then
+  [ -z "$QUEUE_JUDGMENT$QUEUE_CONFIRMATION$QUEUE_HEAD$QUEUE_PULL_REQUEST$QUEUE_PULL_REQUEST_ID$UNRELATED_SENTINEL" ] || exit 1
+  exec ../gh "$@"
+fi
+[ "$GH_TOKEN" = writer ] || exit 1
+printf '%s\\n' "$*" >> ../enqueue.log
+`,
+          { mode: 0o700 },
+        );
+        const runner = { PATH: `${bin}:${process.env.PATH}`, UNRELATED_SENTINEL: 'private' };
         const dispatcher = 'dispatcher';
         fixture.api('collaborators/dispatcher/permission', { permission: 'write' });
         const outcome = fixture.gate(judgment, {
+          ...runner,
+          GH_TOKEN: 'reader',
           GITHUB_TRIGGERING_ACTOR: dispatcher,
           QUEUE_PULL_REQUEST: number,
           QUEUE_HEAD: target.head,
@@ -2802,19 +2821,6 @@ describe('nightly and stable release contracts', () => {
         }
         if (!/^enqueue=true$/m.test(outcome.output)) return 0;
         afterGate?.();
-        const bin = join(fixture.root, 'enqueue-bin');
-        mkdirSync(bin, { recursive: true });
-        const log = join(fixture.root, 'enqueue.log');
-        writeFileSync(log, '');
-        writeFileSync(
-          join(bin, 'gh'),
-          `#!/bin/sh
-if [ "$GH_TOKEN" = reader ]; then exec ../gh "$@"; fi
-[ "$GH_TOKEN" = writer ] || exit 1
-printf '%s\\n' "$*" >> ../enqueue.log
-`,
-          { mode: 0o700 },
-        );
         const values: Record<string, string> = {
           '${{ steps.token.outputs.token }}': 'writer',
           '${{ github.token }}': 'reader',
@@ -2838,7 +2844,7 @@ printf '%s\\n' "$*" >> ../enqueue.log
             encoding: 'utf8',
             env: {
               ...isolatedChildEnvironment(),
-              PATH: `${bin}:${process.env.PATH}`,
+              ...runner,
               GITHUB_REPOSITORY: 'org/app',
               GITHUB_SHA: fixture.base,
               GITHUB_RUN_ATTEMPT: '1',
@@ -2964,7 +2970,9 @@ printf '%s\\n' "$*" >> ../enqueue.log
         [JSON.stringify({ ...JSON.parse(judgment), runAttempt: 2 }), 'another attempt'],
       ] as const)
         expect(requests(fixture, unjudged), label).toBe(0);
-      expect(requests(fixture, judgment)).toBe(1);
+      expect(requests(fixture, judgment), 'authorized reads without queue or runner inputs').toBe(
+        1,
+      );
       checkOlderRuns(fixture, judgment, fixture.pilotHistory);
 
       fixture.api('commits/main', { sha: fixture.original });

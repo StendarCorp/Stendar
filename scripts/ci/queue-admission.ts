@@ -491,6 +491,7 @@ export function ghReader(): GitHubReader {
     get(path) {
       try {
         const stdout = execFileSync('gh', ['api', '--method', 'GET', path.slice(1)], {
+          env: { PATH: process.env.PATH, GH_TOKEN: process.env.GH_TOKEN },
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
           timeout: 30_000,

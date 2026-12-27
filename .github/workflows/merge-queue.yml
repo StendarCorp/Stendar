@@ -179,7 +179,10 @@ jobs:
           const repo = env.GITHUB_REPOSITORY;
           function read(path) {
             const raw = execFileSync('gh', ['api', '--method', 'GET', 'repos/' + repo + '/' + path],
-              { timeout: 30000, maxBuffer: 16 * 1024 * 1024, stdio: 'pipe' });
+              {
+                env: { PATH: env.PATH, GH_TOKEN: env.GH_TOKEN },
+                timeout: 30000, maxBuffer: 16 * 1024 * 1024, stdio: 'pipe',
+              });
             return JSON.parse(raw.toString('utf8'));
           }
           function pages(path, key) {
