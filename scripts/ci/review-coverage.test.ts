@@ -80,6 +80,7 @@ function fixture({
 cd .. || exit 1
 path="\${4#repos/org/app/}"
 cat "$path.response" || exit 1
+if [ -f "$path.once.response" ]; then rm "$path.response"; fi
 if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response"; fi
 `,
     { mode: 0o700 },
@@ -132,6 +133,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   api('collaborators/operator/permission', { permission: 'write' });
   const reviews = 'pulls/7/reviews?per_page=100';
   const approval = {
+    id: 41,
     state: 'APPROVED',
     author_association: 'MEMBER',
     user: { login: 'maintainer', type: 'User' },
@@ -353,10 +355,10 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
   it.each([false, true])(
     'reports both comparisons and private proof requirements at record and admission (fix %s)',
     (fix) => {
-      const { observe, original, reviewed, base, head, publish, publishOriginal } = fixture({
-        fix,
-      });
+      const context = fixture({ fix });
+      const { observe, original, reviewed, base, head, publish, publishOriginal } = context;
       publishOriginal();
+      context.withhold(context.reviews);
       for (const phase of ['record', 'admission']) {
         const result = observe(phase);
         expect(result.status, result.stderr).toBe(0);
@@ -550,8 +552,10 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     });
 
     it('records a ready review of a clean merge of main at the same round, with no go-ahead', () => {
+      const context = fixture();
       const { observe, publishEarlier, publish, recorded, original, reviewed, base, head } =
-        fixture();
+        context;
+      context.withhold(context.reviews);
       publishEarlier({ ...last, base: original, head: reviewed });
       const result = observe('record', refresh(reviewed));
       expect(result.status, result.stderr).toBe(0);
@@ -888,6 +892,52 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       api(reviews, [approved, { state: 'COMMENTED', commit_id: head }]);
       const accepted = observe('record', { REVIEW_REVIEWED_RUN: '' });
       expect(accepted.status, accepted.stderr).toBe(0);
+    });
+
+    it.each([
+      'approval dismissed',
+      'changes requested',
+      'replacement approval',
+      'changed approver',
+      'missing approval ID',
+      'write access withdrawn',
+      'reviews unavailable',
+      'permission unavailable',
+    ])('refuses a counted review when confirming approval with %s', (change) => {
+      const { observe, api, reviews, approval, head, decisionFile } = fixture();
+      const approved = { ...approval, commit_id: head };
+      const permissionPath = 'collaborators/maintainer/permission';
+      if (change === 'approval dismissed')
+        api(reviews + '.next', [{ ...approved, state: 'DISMISSED' }]);
+      if (change === 'changes requested')
+        api(reviews + '.next', [approved, { id: 42, state: 'CHANGES_REQUESTED', commit_id: head }]);
+      if (change === 'replacement approval') api(reviews + '.next', [{ ...approved, id: 42 }]);
+      if (change === 'changed approver') {
+        api('collaborators/another/permission', { permission: 'write' });
+        api(reviews + '.next', [{ ...approved, user: { login: 'another', type: 'User' } }]);
+      }
+      if (change === 'missing approval ID') api(reviews, [{ ...approved, id: null }]);
+      if (change === 'write access withdrawn')
+        api(permissionPath + '.next', { permission: 'read' });
+      if (change === 'reviews unavailable') api(reviews + '.once', true);
+      if (change === 'permission unavailable') api(permissionPath + '.once', true);
+      const result = observe('record', { REVIEW_REVIEWED_RUN: '' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(existsSync(decisionFile)).toBe(false);
+      expect(result.stderr).toContain(
+        change.endsWith('unavailable') ? 'Unable to read Git or GitHub evidence' : 'approval',
+      );
+    });
+
+    it('records a counted review when only a comment follows the approval during confirmation', () => {
+      const { observe, api, reviews, approval, head, recorded } = fixture();
+      api(reviews + '.next', [
+        { ...approval, commit_id: head },
+        { id: 42, state: 'COMMENTED', commit_id: head },
+      ]);
+      const result = observe('record', { REVIEW_REVIEWED_RUN: '' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(recorded()).toMatchObject({ head, verdict: 'primary-ready' });
     });
 
     it('rejects stale, withdrawn and self approvals of a clean main merge', () => {
