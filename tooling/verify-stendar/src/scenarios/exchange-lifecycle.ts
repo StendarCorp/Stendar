@@ -41,6 +41,18 @@ import {
 import { delay } from '../bounded-io.js';
 
 const decisionSchema = z.object({ kind: z.string(), outcome: z.string().optional() }).loose();
+const approvedP2Request = z.object({
+  order: z.object({
+    accountId: z.literal('acct-1'),
+    instrumentId: z.literal('BTC-USD'),
+    side: z.literal('buy'),
+    quantity: z.literal('10'),
+    orderType: z.literal('limit'),
+    limitPrice: z.literal('1'),
+    worstPrice: z.null(),
+    timeInForce: z.literal('good_til_cancelled'),
+  }),
+});
 const postured = { executionPosture: z.string() };
 const bookSchemas = {
   orders: z.object(postured).loose(),
@@ -50,7 +62,10 @@ const bookSchemas = {
 };
 
 interface VenueView {
-  readonly requests: readonly (VenueRequestView & { readonly outcome?: unknown })[];
+  readonly requests: readonly (VenueRequestView & {
+    readonly request?: unknown;
+    readonly outcome?: unknown;
+  })[];
   readonly orders: readonly Pick<
     VenueExternalRecord['orders'][number],
     'correlationId' | 'filledQuantity' | 'status'
@@ -292,6 +307,19 @@ const restartFailures = (
     failures.push(
       `restart precondition did not hold: P2 was ${restart.stateBeforeRestart} with ${heldSubmits} venue submit requests`,
     );
+  }
+  for (const [when, venue] of [
+    ['before', restart.venueBeforeRestart],
+    ['after', restart.venueAfterRestart],
+  ] as const) {
+    const submission = venue.requests.find(
+      (request) => request.kind === 'submit' && request.correlationId === restart.p2ActionId,
+    );
+    const parsed = approvedP2Request.safeParse(submission?.request);
+    if (!parsed.success) {
+      const fields = parsed.error.issues.map(({ path }) => ['request', ...path].join('.'));
+      failures.push(`P2 submission ${when} restart differed from approval at ${fields.join(', ')}`);
+    }
   }
   failures.push(
     ...actionFailures('P2', restart.final, { state: 'succeeded', filledQuantity: '10' }),

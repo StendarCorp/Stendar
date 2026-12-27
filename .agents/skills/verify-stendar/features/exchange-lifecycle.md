@@ -60,6 +60,7 @@ The feature passes when:
 - The plan of 10 expects `approval_required` and the plan of 10.5 expects `deny` naming `exchange-budget`.
 - After the flow, the venue record holds one `submit` request for P1, one order filled 6 and `cancelled`, and one cancellation `<P1>:1` `confirmed` for 4.
 - The repeated proposal returns P1 with `replayed: true`, the reused key returns `rejected` with `idempotency-mismatch`, and `action.list` returns only P1.
+- Before and after restart, the venue records a P2 limit buy of 10 BTC at 1 USD for `acct-1`. The submitted order names `BTC-USD`, sets `timeInForce` to `good_til_cancelled`, and leaves `worstPrice` null.
 - P2 has one open submission attempt before restart. After restart, the first lookup for P2 returns `unavailable` and the last returns `found`.
 - P2 ends `succeeded` with 10 filled. The resolved attempt has the same ordinal and creation time as the open attempt.
 - The audit log holds `action.restart.classified` once and one more `action.outcome.recorded` than the baseline. The venue records one `submit` each for P1 and P2.
