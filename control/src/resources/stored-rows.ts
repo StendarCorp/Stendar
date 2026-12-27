@@ -341,10 +341,14 @@ export const makeUnreadableLog = (monotonicNow: () => number = () => performance
       }
       return whenWritten(
         Effect.logWarning('more stored records cannot be read than this log names'),
-        () => saidMoreAt.set(damage.record, now),
+        () => {
+          saidMoreAt.set(damage.record, now);
+        },
       );
     }
-    return whenWritten(lineFor(damage), () => names.set(damage.key, now));
+    return whenWritten(lineFor(damage), () => {
+      names.set(damage.key, now);
+    });
   };
 
   return (context: TransactionContext): Effect.Effect<void> =>
