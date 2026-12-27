@@ -2,7 +2,7 @@ import { githubJson } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { reviewedComparison } from './review-coverage-plans.ts';
-import { fullSha, type ReviewDecision } from './review-decision.ts';
+import { fullSha, positiveId, type ReviewDecision } from './review-decision.ts';
 import { mainMergeProblem } from './main-refresh.ts';
 import { earlierDecisionRun, readDecision } from './review-record.ts';
 
@@ -98,7 +98,7 @@ function completeReview(review: unknown) {
   );
 }
 
-function approvedMerge(repo: string, decision: ReviewDecision, actor: string) {
+function mergeApproval(repo: string, decision: ReviewDecision, actor: string) {
   const reviews = githubJson(`repos/${repo}/pulls/${decision.pullRequest}/reviews?per_page=100`);
   if (!Array.isArray(reviews) || reviews.length >= 100 || !reviews.every(completeReview))
     throw new Error('Cannot confirm the complete list of approvals for this merge');
@@ -106,10 +106,12 @@ function approvedMerge(repo: string, decision: ReviewDecision, actor: string) {
     (review: unknown) =>
       fieldOf(review, 'commit_id') === decision.head && fieldOf(review, 'state') !== 'COMMENTED',
   );
+  const id = fieldOf(latest, 'id');
   const reviewer = fieldOf(latest, 'user');
   const login = fieldOf(reviewer, 'login');
   const association = fieldOf(latest, 'author_association');
   if (
+    !positiveId(id) ||
     fieldOf(latest, 'state') !== 'APPROVED' ||
     (association !== 'OWNER' && association !== 'MEMBER' && association !== 'COLLABORATOR') ||
     fieldOf(reviewer, 'type') !== 'User' ||
@@ -117,10 +119,11 @@ function approvedMerge(repo: string, decision: ReviewDecision, actor: string) {
     !login.trim() ||
     login.toLowerCase() === actor.toLowerCase()
   )
-    return false;
+    return;
   const access = githubJson(`repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`);
   const permission = fieldOf(access, 'permission');
-  return permission === 'admin' || permission === 'maintain' || permission === 'write';
+  if (permission !== 'admin' && permission !== 'maintain' && permission !== 'write') return;
+  return { id, login: login.toLowerCase() };
 }
 
 export function checkReviewOrigin(
@@ -140,13 +143,15 @@ export function checkReviewOrigin(
   const [, first, second] = reviewGitText(cwd, 'rev-list', '-1', '--parents', head)
     .trim()
     .split(' ');
-  if (
-    first &&
-    second === base &&
-    !mainMergeProblem(cwd, base, head, first) &&
-    !approvedMerge(repo, decision, actor)
-  )
+  if (!first || second !== base || mainMergeProblem(cwd, base, head, first)) return;
+  const approval = mergeApproval(repo, decision, actor);
+  if (!approval)
     throw new Error(
       `A counted review of clean main merge ${head} needs independent maintainer approval on that commit. For a refresh, supply the last recorded head`,
     );
+  return () => {
+    const current = mergeApproval(repo, decision, actor);
+    if (current?.id !== approval.id || current.login !== approval.login)
+      throw new Error(`Cannot reconfirm the same independent maintainer approval on ${head}`);
+  };
 }

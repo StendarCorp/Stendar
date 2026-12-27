@@ -374,8 +374,10 @@ async function observe(facts: HandoffFacts) {
   if (running !== undefined && decision.refreshOf)
     checkRefresh(process.cwd(), repo, decision, decision.refreshOf, running);
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
-  if (running !== undefined && !decision.refreshOf)
-    checkReviewOrigin(process.cwd(), repo, decision, reviewed, actor, running);
+  const confirmApproval =
+    running !== undefined && !decision.refreshOf
+      ? checkReviewOrigin(process.cwd(), repo, decision, reviewed, actor, running)
+      : undefined;
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
@@ -415,8 +417,10 @@ async function observe(facts: HandoffFacts) {
         ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
         : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   if (result.kind !== 'admitted') throw admissionStop(result.reasons);
-  if (phase === 'record')
+  if (phase === 'record') {
+    confirmApproval?.();
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
+  }
   const comparison =
     verdict === 'hold' || verdict === 'emergency'
       ? `current ${base}..${head}`
