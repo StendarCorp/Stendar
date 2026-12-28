@@ -1,9 +1,18 @@
+import { randomBytes } from 'node:crypto';
+
 import { createRelayRegistration, relayConnectionUrl } from '@stendar/relay-protocol';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 
 import { RelayConfigError } from '../src/index.js';
-import { pairing, rawExchange, startTestRelay, upgradeRequest } from './relay-harness.js';
+import { liveBuffersHolding } from './live-memory.js';
+import {
+  pairing,
+  rawExchange,
+  startTestRelay,
+  upgradeRequest,
+  type TestPeer,
+} from './relay-harness.js';
 
 const logMessages = (logLines: readonly string[]): string[] =>
   logLines.map((line) => z.object({ msg: z.string() }).parse(JSON.parse(line)).msg);
@@ -23,6 +32,46 @@ describe('relay mailboxes', () => {
     expect(await devicePeer.nextFrame()).toEqual(Buffer.from([0, 1, 2, 255]));
     devicePeer.send(Buffer.from('noise handshake bytes'));
     expect(await runtimePeer.nextFrame()).toEqual(Buffer.from('noise handshake bytes'));
+  });
+
+  it('keeps no buffer that holds a frame it has delivered, and sends a later connection only new frames', async () => {
+    const { connectFor } = await startTestRelay();
+    const { runtime, device } = await pairing();
+    const runtimePeer = await connectFor(runtime);
+    await runtimePeer.register(runtime);
+    const devicePeer = await connectFor(device);
+    await devicePeer.register(device);
+    const markers = {
+      toDevice: randomBytes(16).toString('hex'),
+      toRuntime: randomBytes(16).toString('hex'),
+    };
+    const frame = (marker: string) => {
+      const bytes = Buffer.alloc(40_000);
+      bytes.write(marker, 'hex');
+      return bytes;
+    };
+
+    const deliver = async (sender: TestPeer, receiver: TestPeer, marker: string) => {
+      sender.send(frame(marker));
+      const delivered = await receiver.nextFrame();
+      expect(await liveBuffersHolding(marker)).toBeGreaterThan(0);
+      expect(delivered.equals(frame(marker))).toBe(true);
+    };
+    await deliver(runtimePeer, devicePeer, markers.toDevice);
+    await deliver(devicePeer, runtimePeer, markers.toRuntime);
+    expect(await liveBuffersHolding(markers.toDevice)).toBe(0);
+    expect(await liveBuffersHolding(markers.toRuntime)).toBe(0);
+
+    const returningDevice = await connectFor(device);
+    await returningDevice.register(device);
+    runtimePeer.send(Buffer.from('sent to the returning device'));
+    expect(await returningDevice.nextFrame()).toEqual(Buffer.from('sent to the returning device'));
+    const returningRuntime = await connectFor(runtime);
+    await returningRuntime.register(runtime);
+    returningDevice.send(Buffer.from('sent to the returning runtime'));
+    expect(await returningRuntime.nextFrame()).toEqual(
+      Buffer.from('sent to the returning runtime'),
+    );
   });
 
   it('refuses a registration whose token is not a 32-byte relay token', async () => {
@@ -378,15 +427,16 @@ const withoutKeyOf = async (digit: string) => {
 
 describe('the routing key in the relay address', () => {
   it.each([
-    { name: 'no key', query: '' },
-    { name: 'the key of another mailbox', query: '?r=7' },
-    { name: 'a key that is not one lowercase hex digit', query: '?r=x' },
-    { name: 'a second key', query: '?r=7&r=7' },
+    { name: 'no key', queryFor: () => '' },
+    { name: 'the key of another mailbox', queryFor: () => '?r=7' },
+    { name: 'a key that is not one lowercase hex digit', queryFor: () => '?r=x' },
+    { name: "its mailbox's key twice", queryFor: (own: string) => `${own}&${own.slice(1)}` },
   ])(
     'refuses a runtime and a device whose address carries $name, and leaves the open mailbox as it was',
-    async ({ query }) => {
+    async ({ queryFor }) => {
       const relay = await startTestRelay();
       const { runtime, device } = await withoutKeyOf('7');
+      const query = queryFor(new URL(relayConnectionUrl(relay.url, runtime)).search);
       const early = await relay.connect({}, query);
       expect(await early.register(runtime)).toEqual({ type: 'error', code: 'MAILBOX_MISMATCH' });
       expect(await early.closed).toEqual({ code: 4_002, reason: 'MAILBOX_MISMATCH' });
