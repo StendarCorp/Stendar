@@ -64,6 +64,8 @@ The command prints `{"kind":"status","relay":{...},"phones":[...]}`. While the r
 - `admission`: `none` when you gave no secret, `held` when custody holds it, and `missing` when custody no longer holds it. While it is `missing`, the daemon does not register with the relay. Run `stendar relay enable` again with the secret.
 - `lastRefusal`: the last refusal the relay sent, with its `code` and `at`, or `null`. The codes are `INVALID_MESSAGE`, `UNSUPPORTED_VERSION`, `MAILBOX_MISMATCH`, `MAILBOX_NOT_OPEN`, `ADMISSION_REFUSED`, `REGISTRATION_TIMEOUT`, `IDLE_TIMEOUT`, `RATE_LIMITED` and `REPLACED`. Turning the relay on or off clears it. `MAILBOX_MISMATCH` usually means that Stendar is older than the relay and sends no routing key, the `?r=` part of the address. Stendar keeps trying, but the relay refuses it until you [update Stendar](/guides/faq/#how-do-i-update-to-a-new-build). If Stendar is up to date and you run the relay, check that your reverse proxy forwards the query of each request.
 
+A phone page that was open while the relay was updated can stay on **Connecting**, because it still runs the older page. `lastRefusal` does not show this. Reload the page, or close the Home Screen app and open it again.
+
 Each entry of `phones` holds the phone's `channelId`, `name`, `lastContactAt`, and `connected`, which is true while the phone is on the relay. Stendar records `lastContactAt` at most once a minute for each phone.
 
 An agent credential that holds `messaging:read` can run `stendar relay status`, `stendar relay check-page` and `stendar relay devices list` with `--credential <name>`, without the login passphrase, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
