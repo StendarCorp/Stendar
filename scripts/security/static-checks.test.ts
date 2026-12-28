@@ -114,6 +114,16 @@ async function recoveryCheckout() {
   return { repo, directory, merged, sweep, installed };
 }
 
+function waitForZombie(pid: number) {
+  const wait = spawnSync('bash', [
+    '-c',
+    'for i in {1..250}; do if grep -q ") Z " "/proc/$1/stat"; then exit 0; fi; sleep 0.01; done; exit 1',
+    'observe',
+    String(pid),
+  ]);
+  expect(wait.status).toBe(0);
+}
+
 function interceptStat(observe: (pid: number) => Buffer<ArrayBuffer> | undefined) {
   const read = fs.readFileSync;
   const spy = vi
@@ -731,6 +741,49 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(readFileSync(marker, 'utf8')).toBe('starting');
   }, 30_000);
 
+  it('rechecks a stopped group when an unrelated process disappears during checkout recovery', async () => {
+    const { repo, directory, sweep } = await recoveryCheckout();
+    const child = join(directory, 'unrelated');
+    const other = spawn('bash', ['-c', 'sleep 45 & echo $! > "$1"; wait', 'other', child], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    try {
+      await expect.poll(() => existsSync(child)).toBe(true);
+      const unrelated = recordProcess(Number(readFileSync(child, 'utf8')));
+      assert(unrelated);
+      const stopped = spawn('true', { detached: true, stdio: 'ignore' });
+      const pid = stopped.pid;
+      assert(pid);
+      const closed = childExit(stopped);
+      try {
+        waitForZombie(pid);
+        writeFileSync(join(directory, 'active-group-tests'), String(pid));
+        let vanished = false;
+        using _fault = interceptStat((observed) => {
+          if (observed !== unrelated.pid || vanished) return undefined;
+          vanished = true;
+          signalProcess(unrelated, 'SIGTERM');
+          const wait = spawnSync('bash', [
+            '-c',
+            'for i in {1..250}; do if ! test -d "/proc/$1"; then exit 0; fi; sleep 0.01; done; exit 1',
+            'observe',
+            String(unrelated.pid),
+          ]);
+          expect(wait.status).toBe(0);
+          return undefined;
+        });
+        expect(sweep().reason).toBe('full-verifier-passed');
+        expect(vanished).toBe(true);
+        expect(worktrees(repo.cwd)).toHaveLength(1);
+      } finally {
+        await closed;
+      }
+    } finally {
+      await stopChild(other, { group: true });
+    }
+  }, 30_000);
+
   it('retains a checkout when a group turns over between enumeration and observation', async () => {
     const { repo, directory, merged, sweep } = await recoveryCheckout();
     const successor = join(directory, 'successor');
@@ -758,13 +811,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
         if (observed !== pid || switched) return undefined;
         switched = true;
         leader.stdin.end('start\n');
-        const wait = spawnSync('bash', [
-          '-c',
-          'for i in {1..250}; do if grep -q ") Z " "/proc/$1/stat"; then exit 0; fi; sleep 0.01; done; exit 1',
-          'observe',
-          String(pid),
-        ]);
-        expect(wait.status).toBe(0);
+        waitForZombie(pid);
         return undefined;
       });
       return sweep();
