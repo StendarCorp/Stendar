@@ -70,7 +70,7 @@ import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
 import {
   openFakeCoinbaseWorld,
-  UnreleasedFront,
+  unreleasedFrontPids,
   type FakeCoinbaseWorld,
 } from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
@@ -1573,9 +1573,9 @@ function runProgram(
       prepareScratchLayout(scenarioScratch);
       const worldDirectory = join(scenarioScratch, 'coinbase');
       mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
-      const unresolvedFront = (cause: unknown) => {
+      const unresolvedFront = (pids: readonly number[]) => {
         state.unresolved = true;
-        if (cause instanceof UnreleasedFront) state.leftRunning.push(...cause.pids);
+        state.leftRunning.push(...pids);
       };
       yield* Effect.acquireUseRelease(
         defectOnRejection(async () => {
@@ -1591,7 +1591,8 @@ function runProgram(
               signal,
             });
           } catch (cause) {
-            if (cause instanceof UnreleasedFront) unresolvedFront(cause);
+            const pids = unreleasedFrontPids(cause);
+            if (pids) unresolvedFront(pids);
             failScenario(
               scenario,
               'the fake Coinbase exchange did not open: ' + causeMessage(cause),
@@ -1633,7 +1634,7 @@ function runProgram(
             try {
               await world?.close();
             } catch (cause) {
-              unresolvedFront(cause);
+              unresolvedFront(unreleasedFrontPids(cause) ?? []);
               throw cause;
             }
           }),
