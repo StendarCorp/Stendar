@@ -40,6 +40,7 @@ import {
 import { Cause, Effect, Exit } from 'effect';
 import { isArrayNonEmpty } from 'effect/Array';
 import {
+  processMayRun,
   processRunning,
   recordProcess,
   signalProcess,
@@ -266,11 +267,11 @@ function readCliRecord(directory: string): ReadDaemonRunRecord {
   }
 }
 
-function cliProcessState(pid: number): 'running' | 'exited' | 'unreadable' {
+function confirmedExit(pid: number): boolean {
   try {
-    return processRunning(pid) ? 'running' : 'exited';
+    return !processMayRun(pid);
   } catch {
-    return 'unreadable';
+    return false;
   }
 }
 
@@ -519,7 +520,7 @@ async function releaseDaemon(
   readStartTime: (pid: number) => string | undefined,
 ): Promise<void> {
   try {
-    if (!processRunning(daemon.pid)) return;
+    if (!processMayRun(daemon.pid)) return;
     const deadline = Date.now() + 1_000;
     let liveness = await readOwnedLiveness(daemon, signal);
     while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
@@ -531,9 +532,9 @@ async function releaseDaemon(
       state.record('refusedSignals', daemon.pid);
       return;
     }
-    if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
-    const exited = await waitForProcessGone(daemon, shutdownTimeoutMs);
-    if (!exited) state.record('leftRunning', daemon.pid);
+    if (signalProcess(daemon, 'SIGTERM') === 'sent')
+      await waitForProcessGone(daemon, shutdownTimeoutMs);
+    if (processMayRun(daemon.pid)) state.record('leftRunning', daemon.pid);
   } catch (cause) {
     state.record('leftRunning', daemon.pid);
     throw cause;
@@ -1217,10 +1218,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           launched = newCliProcess(previous, readCliRecord(directory));
           pendingPid = launched?.pid;
           state.unresolved = launched?.end.kind !== 'started';
-          if (
-            launched?.end.kind === 'failed_to_start' &&
-            cliProcessState(launched.pid) === 'exited'
-          ) {
+          if (launched?.end.kind === 'failed_to_start' && confirmedExit(launched.pid)) {
             pendingPid = undefined;
             state.unresolved = false;
           }
@@ -1234,7 +1232,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         if (result.status !== 0) {
           if (start.kind === 'restart' && start.signal.aborted)
             throw new Error('stendar daemon start timed out');
-          if (launched?.end.kind === 'started' && cliProcessState(launched.pid) === 'exited')
+          if (launched?.end.kind === 'started' && confirmedExit(launched.pid))
             pendingPid = undefined;
           throw new Error(
             `stendar ${start.kind === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
@@ -1261,7 +1259,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           pendingPid = pid;
         }
         const pid = pendingPid;
-        if (processRunning(pid)) {
+        if (processMayRun(pid)) {
           const startTime = readStartTime(pid);
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
           if (present(startTime) && entry !== undefined) {
@@ -1314,16 +1312,19 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           throw cause;
         }
       };
-      const launchReplacement = async () => {
+      const launchReplacement = async (slot: DaemonSlot) => {
         const cleanup = new AbortController();
         const stopping = addAbortListener(signal, () => {
           void delay(daemonShutdownMilliseconds, cleanup.signal).then(() => cleanup.abort());
         });
         try {
-          return await launchDaemon(randomUUID(), {
-            kind: 'restart',
-            signal: AbortSignal.any([AbortSignal.timeout(startupTimeoutMs), cleanup.signal]),
-          });
+          const acquisition = AbortSignal.any([
+            AbortSignal.timeout(startupTimeoutMs),
+            cleanup.signal,
+          ]);
+          slot.current = await launchDaemon(randomUUID(), { kind: 'restart', signal: acquisition });
+          run.runtimes.set(group, slot.current);
+          if (acquisition.aborted) throw new Error('stendar daemon start timed out');
         } finally {
           stopping[Symbol.dispose]();
           cleanup.abort();
@@ -1429,7 +1430,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             if (incompleteCleanup(state) !== undefined)
               throw new Error('owned daemon did not release for restart');
             if (
-              processRunning(daemon.current.pid) ||
+              processMayRun(daemon.current.pid) ||
               !(await waitForProcessGone(daemon.current, releasedDaemonReapMs))
             ) {
               state.record('leftRunning', daemon.current.pid);
@@ -1439,8 +1440,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
             signal.throwIfAborted();
             const launchedAt = performance.now();
-            daemon.current = await launchReplacement();
-            run.runtimes.set(group, daemon.current);
+            await launchReplacement(daemon);
             const replacementReady = await waitForReady(
               daemon.current,
               startupTimeoutMs,
@@ -1847,7 +1847,7 @@ async function runAfterStop(
   for (const scenario of scenarios) {
     const run = scenario.phases.afterStop;
     if (!run || !selectedNames.has(scenario.name)) continue;
-    if (blocked !== undefined || processRunning(daemonPid)) {
+    if (blocked !== undefined || processMayRun(daemonPid)) {
       failScenario(
         scenario,
         blocked !== undefined && !state.leftRunning.includes(daemonPid)
