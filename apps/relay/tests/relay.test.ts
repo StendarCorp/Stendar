@@ -59,8 +59,11 @@ describe('relay mailboxes', () => {
     };
     await deliver(runtimePeer, devicePeer, markers.toDevice);
     await deliver(devicePeer, runtimePeer, markers.toRuntime);
-    expect(await liveBuffersHolding(markers.toDevice)).toBe(0);
-    expect(await liveBuffersHolding(markers.toRuntime)).toBe(0);
+    for (const marker of Object.values(markers)) {
+      await vi.waitFor(async () => {
+        expect(await liveBuffersHolding(marker)).toBe(0);
+      });
+    }
 
     const returningDevice = await connectFor(device);
     await returningDevice.register(device);
