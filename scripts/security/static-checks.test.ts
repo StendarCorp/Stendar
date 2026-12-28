@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs, {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -42,6 +43,7 @@ import {
   processStartTime,
   readStaticChecks,
   removeStaleCheckouts,
+  runStaticChecks,
 } from '../ci/run-static-checks.ts';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -87,24 +89,61 @@ function commit(root: string) {
   return root;
 }
 
-function withStatFault<T>(pid: number, fault: 'missing' | 'malformed' | 'denied', run: () => T): T {
+async function recoveryCheckout() {
+  const repo = divergedRepository();
+  const directory = mkdtempSync(join(repo.evidenceParent, 'change-'));
+  const merged = join(directory, 'merged');
+  repo.git('worktree', 'add', '--detach', '--quiet', merged, repo.main);
+  const owner = await exitedProcess();
+  writeFileSync(
+    join(directory, 'owner'),
+    JSON.stringify({ ...owner, host: hostname(), space: readlinkSync('/proc/self/ns/pid') }),
+  );
+  const sweep = () =>
+    verifyChange({
+      ...repo,
+      runner: passingRunner(repo),
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+    });
+  const installed = async (steps: string) => {
+    const setup = "      - name: Checkout\n        run: 'true'\n";
+    mkdirSync(join(merged, '.github/workflows'), { recursive: true });
+    writeFileSync(join(merged, WORKFLOW_PATH), workflowWith(setup, install + steps, setup));
+    return runStaticChecks(merged, {}, directory);
+  };
+  return { repo, directory, merged, sweep, installed };
+}
+
+function interceptStat(observe: (pid: number) => Buffer | undefined) {
   const read = fs.readFileSync;
   const spy = vi
     .spyOn(fs, 'readFileSync')
     .mockImplementation((...args: Parameters<typeof read>) => {
-      if (args[0] !== `/proc/${pid}/stat`) return read(...args);
-      if (fault === 'malformed') return Buffer.from('malformed stat');
-      throw Object.assign(new Error('unavailable stat'), {
-        code: fault === 'missing' ? 'ENOENT' : 'EACCES',
-      });
+      const match = typeof args[0] === 'string' && /^\/proc\/(\d+)\/stat$/u.exec(args[0]);
+      if (match) {
+        const result = observe(Number(match[1]));
+        if (result !== undefined) return result;
+      }
+      return read(...args);
     });
   syncBuiltinESMExports();
-  try {
-    return run();
-  } finally {
-    spy.mockRestore();
-    syncBuiltinESMExports();
-  }
+  return {
+    [Symbol.dispose]() {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+function withStatFault<T>(pid: number, fault: 'missing' | 'malformed' | 'denied', run: () => T): T {
+  using _fault = interceptStat((observed) => {
+    if (observed !== pid) return undefined;
+    if (fault === 'malformed') return Buffer.from('malformed stat');
+    throw Object.assign(new Error('unavailable stat'), {
+      code: fault === 'missing' ? 'ENOENT' : 'EACCES',
+    });
+  });
+  return run();
 }
 
 const worktrees = (root: string) =>
@@ -631,6 +670,121 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       await exited;
     }
   });
+
+  it('keeps the checkout and blocks the next step after a normal exit with an unobservable surviving descendant', async () => {
+    const { repo, directory, merged, sweep, installed } = await recoveryCheckout();
+    const worker = join(directory, 'worker');
+    const next = join(directory, 'next');
+    const marker = join(directory, 'active-group-checks');
+    const steps = `      - name: Start a background worker
+        run: |
+          sleep 45 </dev/null >/dev/null 2>&1 &
+          echo "$$ $!" > "${worker}"
+      - name: Next step
+        run: touch "${next}"
+`;
+    const interrupted = async () => {
+      const read = fs.readFileSync;
+      let member: number | undefined;
+      using _fault = interceptStat((pid) => {
+        if (member === undefined && existsSync(worker)) {
+          member = Number(read(worker, 'utf8').trim().split(' ')[1]);
+        }
+        return pid === member ? Buffer.from('malformed stat') : undefined;
+      });
+      return await installed(steps);
+    };
+    try {
+      await expect(interrupted()).rejects.toThrow(/group.*exit/u);
+      const [group, pid] = readFileSync(worker, 'utf8').trim().split(' ');
+      const owned = recordProcess(Number(pid));
+      assert(owned);
+      expect(existsSync(next)).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe(group);
+      expect(sweep().reason).toBe('full-verifier-passed');
+      expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+      expect(processRunning(owned)).toBe(true);
+    } finally {
+      if (existsSync(worker)) {
+        const owned = recordProcess(Number(readFileSync(worker, 'utf8').trim().split(' ')[1]));
+        if (owned) {
+          signalProcess(owned, 'SIGTERM');
+          await expect.poll(() => processRunning(owned)).toBe(false);
+        }
+      }
+    }
+    expect(sweep().reason).toBe('full-verifier-passed');
+    expect(worktrees(repo.cwd)).toHaveLength(1);
+  }, 30_000);
+
+  it('never overwrites an unresolved group to start a new step', async () => {
+    const { directory, installed } = await recoveryCheckout();
+    const marker = join(directory, 'active-group-checks');
+    const next = join(directory, 'next');
+    writeFileSync(marker, 'starting');
+    await expect(
+      installed(`      - name: New step
+        run: touch "${next}"
+`),
+    ).rejects.toThrow(/EEXIST/u);
+    expect(existsSync(next)).toBe(false);
+    expect(readFileSync(marker, 'utf8')).toBe('starting');
+  }, 30_000);
+
+  it('retains a checkout when a group turns over between enumeration and observation', async () => {
+    const { repo, directory, merged, sweep } = await recoveryCheckout();
+    const successor = join(directory, 'successor');
+    const leader = spawn(
+      'bash',
+      [
+        '-c',
+        'read -r start; sleep 45 </dev/null >/dev/null 2>&1 & echo $! > "$1"',
+        'handoff',
+        successor,
+      ],
+      {
+        cwd: merged,
+        detached: true,
+        stdio: ['pipe', 'ignore', 'ignore'],
+      },
+    );
+    const pid = leader.pid;
+    assert(pid);
+    const closed = childExit(leader);
+    writeFileSync(join(directory, 'active-group-tests'), String(pid));
+    let switched = false;
+    const duringHandoff = () => {
+      using _handoff = interceptStat((observed) => {
+        if (observed !== pid || switched) return undefined;
+        switched = true;
+        leader.stdin.end('start\n');
+        const wait = spawnSync('bash', [
+          '-c',
+          'for i in {1..250}; do if grep -q ") Z " "/proc/$1/stat"; then exit 0; fi; sleep 0.01; done; exit 1',
+          'observe',
+          String(pid),
+        ]);
+        expect(wait.status).toBe(0);
+        return undefined;
+      });
+      return sweep();
+    };
+    try {
+      expect(duringHandoff().reason).toBe('full-verifier-passed');
+      expect(switched).toBe(true);
+      const member = recordProcess(Number(readFileSync(successor, 'utf8')));
+      assert(member);
+      expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+      await closed;
+      expect(sweep().reason).toBe('full-verifier-passed');
+      expect(processRunning(member)).toBe(true);
+      expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+    } finally {
+      await stopChild(leader, { group: true });
+    }
+    expect(sweep().reason).toBe('full-verifier-passed');
+    expect(worktrees(repo.cwd)).toHaveLength(1);
+  }, 30_000);
 
   it('retains a merged checkout while either installed worker survives its killed runner', async () => {
     const repo = divergedRepository();
