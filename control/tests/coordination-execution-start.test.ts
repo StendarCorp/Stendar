@@ -949,6 +949,28 @@ describe('execution start coordinated transition', () => {
     });
   });
 
+  it('ends a human-approved action whose approval validity is missing, naming the missing validity, and takes no claim or reservation', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await startWorker(harness);
+      const action = await humanApprovedAction(harness, {
+        approvalValidity: { kind: 'none' },
+        pinnedPolicyRevision: null,
+      });
+
+      const result = await start(harness, startInput(action, fence));
+
+      expect(result).toMatchObject({
+        kind: 'ended',
+        action: {
+          record: { state: 'cancelled', terminalCause: 'approval_expired' },
+          blocker: { code: 'APPROVAL_VALIDITY_MISSING' },
+        },
+      });
+      expect(await claimRows(harness)).toStrictEqual([]);
+      expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
+    });
+  });
+
   it('does not expire a no_expiry approval at a time past an expiring approval deadline', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await startWorker(harness);
@@ -1496,6 +1518,16 @@ const disableParity = (harness: FinancialHarness) =>
     }),
   );
 
+const recordApprovalWithoutExpiry = async (
+  harness: FinancialHarness,
+  action: ActionRow,
+): Promise<ActionRow> => {
+  await harness.execute('UPDATE stendar_actions_records SET approval_no_expiry = 1 WHERE id = ?', [
+    action.record.id,
+  ]);
+  return { ...action, approvalValidity: { kind: 'no_expiry' } };
+};
+
 const connectionAction = async (harness: FinancialHarness, worstCaseNotional: string) => {
   const result = await Effect.runPromise(
     makePlanStorage({ resource: harness.resource, access: harness.access, clock: harness.clock })(
@@ -1504,12 +1536,13 @@ const connectionAction = async (harness: FinancialHarness, worstCaseNotional: st
     ),
   );
   if (result.kind !== 'stored') throw new Error(`expected a stored plan ${result.kind}`);
-  return createAction(harness, {
+  const action = await createAction(harness, {
     plan: result.plan,
     state: 'scheduled',
     coverage: { kind: 'human_approval' },
     coverageCutoff: 0,
   });
+  return recordApprovalWithoutExpiry(harness, action);
 };
 
 const controlRef = (field: CapabilityControlField) => ({
