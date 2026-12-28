@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { MAX_FRAME_BYTES } from '@stendar/relay-channel';
+import type { RelayConnectionUrl } from '@stendar/relay-protocol';
 import { WebSocket, type RawData } from 'ws';
 
 export interface RelaySocketEvents {
@@ -16,7 +17,7 @@ export interface RelaySocket {
 }
 
 export interface RelayTransport {
-  readonly connect: (url: string, events: RelaySocketEvents) => RelaySocket;
+  readonly connect: (url: RelayConnectionUrl, events: RelaySocketEvents) => RelaySocket;
 }
 
 const NORMAL_CLOSURE = 1_000;

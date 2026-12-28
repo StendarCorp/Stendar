@@ -27,6 +27,7 @@ import {
   deriveMailboxId,
   hashRelayToken,
   parseRelayNotice,
+  relayConnectionUrl,
   type RelayNotice,
   type RelayToken,
   type RelayTokenHash,
@@ -240,12 +241,13 @@ const registerDevice = async (
   tokens: MailboxTokens,
   signal: AbortSignal,
 ): Promise<DeviceRegistration> => {
-  const opening = await openPhoneSocket(relayUrl);
+  const registration = await createRelayRegistration({ role: 'device', ...tokens });
+  const opening = await openPhoneSocket(relayConnectionUrl(relayUrl, registration));
   if (opening.kind !== 'open') {
     return { kind: 'no-answer', detail: 'the phone could not reach the relay' };
   }
   const { socket } = opening;
-  socket.send(JSON.stringify(await createRelayRegistration({ role: 'device', ...tokens })));
+  socket.send(JSON.stringify(registration));
   const first = await nextSocketEvent(socket, relayRegistrationMilliseconds, signal);
   if (first.kind === 'timeout') {
     socket.close();

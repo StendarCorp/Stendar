@@ -310,7 +310,9 @@ describe('relay reconnect backoff', () => {
     await waitAt(timers.waits, 3);
 
     expect(timers.waits.map((wait) => wait.milliseconds)).toEqual([500, 1_000, 2_000, 500]);
-    expect(new Set(connections.map((connection) => connection.url))).toEqual(new Set([relayUrl]));
+    expect(new Set(connections.map((connection) => connection.url))).toEqual(
+      new Set([`${relayUrl}?r=7`]),
+    );
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
@@ -320,24 +322,92 @@ describe('relay reconnect backoff', () => {
     const { connections, timers, warnings, supervised } = linksWith({
       programs: { readRuntimeToken: () => Effect.sync(() => storedTokens.shift() ?? '') },
     });
-    const failed = await connectionAt(connections, 0);
-    failed.events.onOpen();
 
     await vi.waitFor(() => {
       expect(timers.waits.map((wait) => wait.milliseconds)).toEqual([500]);
     });
-    expect(failed.closed).toBe(true);
-    expect(failed.texts).toEqual([]);
+    expect(connections).toEqual([]);
     expect(warnings).toEqual([matching.stringContaining('ZodError')]);
     expect(warnings.join()).not.toContain(malformedToken);
 
     (await waitAt(timers.waits, 0)).wake();
-    const recovered = await connectionAt(connections, 1);
+    const recovered = await connectionAt(connections, 0);
     recovered.events.onOpen();
     await vi.waitFor(() => {
       expect(recovered.texts).toHaveLength(1);
     });
     await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+});
+
+describe('the mailbox a link connects for', () => {
+  it('reads the stored token before it opens each connection, and carries the routing key of the mailbox it then registers', async () => {
+    const steps: string[] = [];
+    const fake = fakeTransport();
+    const { timers, supervised } = linksWith({
+      programs: {
+        readRuntimeToken: () =>
+          Effect.sync(() => {
+            steps.push('token read');
+            return 'A'.repeat(43);
+          }),
+      },
+      dependencies: {
+        transport: {
+          connect: (url, events) => {
+            steps.push(`connected to ${url}`);
+            return fake.transport.connect(url, events);
+          },
+        },
+      },
+    });
+
+    const first = await connectionAt(fake.connections, 0);
+    first.events.onOpen();
+    await vi.waitFor(() => {
+      expect(first.texts).toHaveLength(1);
+    });
+    relayCloses(first);
+    (await waitAt(timers.waits, 0)).wake();
+    const again = await connectionAt(fake.connections, 1);
+    again.events.onOpen();
+    await vi.waitFor(() => {
+      expect(again.texts).toHaveLength(1);
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+
+    expect(steps).toEqual([
+      'token read',
+      `connected to ${relayUrl}?r=7`,
+      'token read',
+      `connected to ${relayUrl}?r=7`,
+    ]);
+    expect(again.texts).toEqual(first.texts);
+  });
+
+  it('opens no connection when the link is closed while its token is being read', async () => {
+    const gate = Deferred.makeUnsafe<void>();
+    let reading = false;
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        readRuntimeToken: () =>
+          Effect.suspend(() => {
+            reading = true;
+            return Effect.as(Deferred.await(gate), 'A'.repeat(43));
+          }),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(reading).toBe(true);
+    });
+
+    await expect(Effect.runPromise(links.disable({ humanId: owner }))).resolves.toEqual({
+      kind: 'disabled',
+    });
+    Deferred.doneUnsafe(gate, Effect.void);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+
+    expect(connections).toEqual([]);
   });
 });
 
@@ -408,11 +478,12 @@ describe('what the relay sends a link', () => {
       },
     ],
     [
-      'more messages than the link queues while it prepares its registration',
+      'more messages than the link queues while it reads a frame',
       (connection: FakeConnection) => {
         connection.events.onOpen();
+        registered(connection, 'online');
         for (let index = 0; index <= RELAY_LINK_QUEUE_DEPTH + 1; index += 1) {
-          connection.events.onBinary(new Uint8Array(4));
+          connection.events.onBinary(Uint8Array.of(1, 1, 0, 0));
         }
       },
     ],
@@ -455,36 +526,26 @@ describe('what the relay sends a link', () => {
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('does not register, and says why, when the relay admission secret is missing from custody', async () => {
-    const { connections, warnings, supervised } = linksWith({
+  it('does not connect, and says why, when the relay admission secret is missing from custody', async () => {
+    const { connections, timers, warnings, supervised } = linksWith({
       programs: { readRelayAdmission: () => Effect.succeed({ kind: 'missing' }) },
     });
-    const connection = await connectionAt(connections, 0);
 
-    connection.events.onOpen();
-
-    await vi.waitFor(() => {
-      expect(connection.closed).toBe(true);
-    });
-    expect(connection.texts).toEqual([]);
+    await waitAt(timers.waits, 0);
+    expect(connections).toEqual([]);
     expect(warnings).toContain(
       'the relay admission secret is missing from custody; run stendar relay enable',
     );
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('does not register, and says why, when the stored relay admission secret is not a valid admission', async () => {
-    const { connections, warnings, supervised } = linksWith({
+  it('does not connect, and says why, when the stored relay admission secret is not a valid admission', async () => {
+    const { connections, timers, warnings, supervised } = linksWith({
       programs: { readRelayAdmission: () => Effect.succeed({ kind: 'held', value: '' }) },
     });
-    const connection = await connectionAt(connections, 0);
 
-    connection.events.onOpen();
-
-    await vi.waitFor(() => {
-      expect(connection.closed).toBe(true);
-    });
-    expect(connection.texts).toEqual([]);
+    await waitAt(timers.waits, 0);
+    expect(connections).toEqual([]);
     expect(warnings).toContain(
       'the relay admission secret in custody is not a valid admission; run stendar relay enable',
     );
