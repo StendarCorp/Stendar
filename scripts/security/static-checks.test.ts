@@ -705,12 +705,14 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       return await installed(steps);
     };
     try {
-      await expect(interrupted()).rejects.toThrow(/group.*exit/u);
+      const failure = await interrupted().catch((cause: unknown) => cause);
       const [group, pid] = readFileSync(worker, 'utf8').trim().split(' ');
       const owned = recordProcess(Number(pid));
       assert(owned);
       expect(existsSync(next)).toBe(false);
       expect(readFileSync(marker, 'utf8')).toBe(group);
+      assert(failure instanceof Error);
+      expect(failure.message).toMatch(/group.*exit/u);
       expect(sweep().reason).toBe('full-verifier-passed');
       expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
       expect(processRunning(owned)).toBe(true);
@@ -732,13 +734,13 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const marker = join(directory, 'active-group-checks');
     const next = join(directory, 'next');
     writeFileSync(marker, 'starting');
-    await expect(
-      installed(`      - name: New step
+    const failure = await installed(`      - name: New step
         run: touch "${next}"
-`),
-    ).rejects.toThrow(/EEXIST/u);
+`).catch((cause: unknown) => cause);
     expect(existsSync(next)).toBe(false);
     expect(readFileSync(marker, 'utf8')).toBe('starting');
+    assert(failure instanceof Error);
+    expect(failure.message).toMatch(/EEXIST/u);
   }, 30_000);
 
   it('rechecks a stopped group when an unrelated process disappears during checkout recovery', async () => {

@@ -18,7 +18,7 @@ For PR evidence on a PR whose author is a maintainer account, use `pnpm verify:c
 
 Local static checks run each job's pre-install steps in a separate clean checkout. Those jobs run in parallel. Once they finish, Vitest and documentation contract tests run alongside the remaining installed checks. Each group runs one command at a time. The runner waits for every group and lists failed steps in workflow order. The full verifier starts only after the required checks pass.
 
-On Linux, normal cleanup and recovery after interruption both require proof that a worker group has exited. A finished command can leave a child running. If the kernel still sees the group, two complete observations must identify the same exited members by PID and start time. If exit is uncertain, the runner fails that lane and keeps its marker. A new step cannot overwrite the marker. A later run can reclaim the checkout once its owners and workers have exited.
+On Linux, normal cleanup and recovery after interruption both require proof that a worker group has exited. A finished command can leave a child running. If the kernel still sees the group, two complete observations must identify the same exited members by PID and start time. If a listed PID disappears during a scan, the runner discards the incomplete evidence and starts over, with a limit of four scans in total. If exit is uncertain, the runner fails that lane and keeps its marker. A new step cannot overwrite the marker. A later run can reclaim the checkout once its owners and workers have exited.
 
 When changing worker cleanup, run this focused check before the full comparison. It covers normal completion, interrupted runs, worker handoffs and refused starts.
 

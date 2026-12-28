@@ -115,21 +115,27 @@ export const processMayRun = (pid: number): boolean => {
   return stat === undefined || !exitedStates.has(stat.state);
 };
 
-const groupPresence = (groupId: number): 'present' | 'exited' | 'unknown' => {
+const kernelPresence = (target: number): 'present' | 'exited' | 'unknown' => {
   try {
-    process.kill(-groupId, 0);
+    process.kill(target, 0);
     return 'present';
   } catch (cause) {
     return errorCode(cause) === 'ESRCH' ? 'exited' : 'unknown';
   }
 };
 
-const exitedGroupMembers = (groupId: number): Map<number, string> | 'running' | 'unknown' => {
+const exitedGroupMembers = (
+  groupId: number,
+): Map<number, string> | 'running' | 'unknown' | 'interrupted' => {
   const members = new Map<number, string>();
-  for (const entry of readdirSync('/proc')) {
-    if (!digits.test(entry)) continue;
-    const member = processStat(Number(entry));
-    if (!member || !Number.isSafeInteger(member.processGroup)) return 'unknown';
+  const pids = readdirSync('/proc')
+    .map(Number)
+    .filter(validPid)
+    .sort((a, b) => b - a);
+  for (const pid of pids) {
+    const member = processStat(pid);
+    if (!member) return kernelPresence(pid) === 'exited' ? 'interrupted' : 'unknown';
+    if (!Number.isSafeInteger(member.processGroup)) return 'unknown';
     if (member.processGroup !== groupId) continue;
     if (!exitedStates.has(member.state)) return 'running';
     members.set(member.pid, member.startTime);
@@ -139,24 +145,33 @@ const exitedGroupMembers = (groupId: number): Map<number, string> | 'running' | 
 
 export const processGroupState = (groupId: number): 'running' | 'exited' | 'unknown' => {
   if (!validPid(groupId) || groupId === 1 || process.platform !== 'linux') return 'unknown';
-  const presence = groupPresence(groupId);
+  const presence = kernelPresence(-groupId);
   if (presence !== 'present') return presence;
+  const maxScans = 4;
+  let previous: Map<number, string> | undefined;
   try {
-    const first = exitedGroupMembers(groupId);
-    if (first === 'running') return 'running';
-    if (first !== 'unknown') {
-      const second = exitedGroupMembers(groupId);
-      if (
-        second instanceof Map &&
-        first.size === second.size &&
-        [...first].every(([pid, start]) => second.get(pid) === start)
-      )
-        return 'exited';
+    for (let attempt = 0; attempt < maxScans; attempt++) {
+      const current = exitedGroupMembers(groupId);
+      if (current === 'running') return 'running';
+      if (current === 'unknown') break;
+      if (current === 'interrupted') {
+        previous = undefined;
+        continue;
+      }
+      if (previous) {
+        if (
+          previous.size === current.size &&
+          [...previous].every(([pid, start]) => current.get(pid) === start)
+        )
+          return 'exited';
+        break;
+      }
+      previous = current;
     }
   } catch {
     return 'unknown';
   }
-  return groupPresence(groupId) === 'exited' ? 'exited' : 'unknown';
+  return kernelPresence(-groupId) === 'exited' ? 'exited' : 'unknown';
 };
 
 export const recordProcess = (pid: number): RecordedProcess | undefined => {
