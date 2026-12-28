@@ -33,6 +33,7 @@
       "repro-phone-approval",
       "repro-plan-twice",
       "repro-resend-after-restart",
+      "repro-resume-frees-stopped",
       "repro-weak-close",
       "restart-submit"
     ],
@@ -42,6 +43,7 @@
       "repro-phone-approval": "ApprovalNeedsConfirmingRoute",
       "repro-plan-twice": "PlanOrderedOnce",
       "repro-resend-after-restart": "AtMostOneSubmit",
+      "repro-resume-frees-stopped": "StoppedWorkNeverSent",
       "repro-weak-close": "LedgerCoversVenue"
     },
     "replays": [

@@ -37,6 +37,11 @@
       "budget": "active"
     },
     {
+      "step": ["Lookup", ["not_found", "open"]],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
       "step": ["VenueLands"],
       "state": "reconciliation_required",
       "budget": "active"
@@ -52,12 +57,12 @@
       "budget": "active"
     },
     {
-      "step": ["AcceptanceCloses"],
+      "step": ["Lookup", ["found", "uncertain"]],
       "state": "reconciliation_required",
       "budget": "active"
     },
     {
-      "step": ["Lookup", ["found", "uncertain"]],
+      "step": ["AcceptanceCloses"],
       "state": "reconciliation_required",
       "budget": "active"
     },
