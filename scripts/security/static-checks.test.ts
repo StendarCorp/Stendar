@@ -660,9 +660,12 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const exited = childExit(child);
     const active: RecordedProcess[] = [];
     try {
-      await expect.poll(() => readdirSync(out).length, { timeout: 5_000 }).toBe(3);
       for (const name of ['scan', 'static', 'model']) {
-        for (const pid of readFileSync(join(out, name), 'utf8').trim().split(' ')) {
+        const file = join(out, name);
+        await expect
+          .poll(() => (existsSync(file) ? readFileSync(file, 'utf8') : ''), { timeout: 5_000 })
+          .toMatch(/^[1-9]\d* [1-9]\d*\n$/u);
+        for (const pid of readFileSync(file, 'utf8').trim().split(' ')) {
           const owned = recordProcess(Number(pid));
           assert(owned);
           active.push(owned);

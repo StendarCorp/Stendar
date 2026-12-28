@@ -147,14 +147,16 @@ export const processGroupState = (groupId: number): 'running' | 'exited' | 'unkn
   if (!validPid(groupId) || groupId === 1 || process.platform !== 'linux') return 'unknown';
   const presence = kernelPresence(-groupId);
   if (presence !== 'present') return presence;
-  const maxScans = 4;
+  const deadline = performance.now() + defaultGraceMilliseconds;
   let previous: Map<number, string> | undefined;
   try {
-    for (let attempt = 0; attempt < maxScans; attempt++) {
+    while (performance.now() < deadline) {
       const current = exitedGroupMembers(groupId);
       if (current === 'running') return 'running';
       if (current === 'unknown') break;
       if (current === 'interrupted') {
+        const remaining = kernelPresence(-groupId);
+        if (remaining !== 'present') return remaining;
         previous = undefined;
         continue;
       }
