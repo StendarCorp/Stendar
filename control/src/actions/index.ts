@@ -593,7 +593,13 @@ export type OutcomeExposure =
   | { readonly kind: 'open' }
   | { readonly kind: 'resolved'; readonly actualNotional: Decimal; readonly actualCount: number };
 
-export type OutcomeCancellation = 'none' | 'rejected' | 'pending' | 'confirmed' | 'irreversible';
+export type OutcomeCancellation =
+  | 'none'
+  | 'rejected'
+  | 'pending'
+  | 'confirmed'
+  | 'irreversible'
+  | 'ambiguous';
 
 export interface OutcomeInterpretation {
   readonly status: OutcomeStatus;

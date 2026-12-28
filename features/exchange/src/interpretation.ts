@@ -303,32 +303,11 @@ const fullFillDisagreesWithTerminalStatus = (
   compareDecimal(filled, quantity) === 0 &&
   (latestStatus.value === 'cancelled' || latestStatus.value === 'partially_filled_terminal');
 
-const lookupNotFoundTiesTopRank = (
-  evidence: readonly ExchangeEvidence[],
-  order: EvidenceOrder,
-): boolean => topRanked(evidence, order.rank).some((item) => item.kind === 'lookup_not_found');
-
-const uncertaintyNotSuperseded = (
-  uncertainties: readonly EvidenceOf<'uncertain'>[],
+const doubtNotSuperseded = (
+  doubts: readonly EvidenceOf<'lookup_not_found' | 'uncertain'>[],
   orderFacts: readonly ExchangeEvidence[],
   order: EvidenceOrder,
-): boolean =>
-  uncertainties.some((uncertainty) =>
-    orderFacts.every((item) => order.position(uncertainty, item) >= 0),
-  );
-
-const postureDisputed = (evidence: readonly ExchangeEvidence[], order: EvidenceOrder): boolean => {
-  const [first, ...rest] = evidence;
-  if (first === undefined) return false;
-  const latest = rest.reduce(laterItem(order), first);
-  return (
-    distinct(
-      evidence
-        .filter((item) => order.recency(item, latest) === 0)
-        .map((item) => item.executionPosture),
-    ).length > 1
-  );
-};
+): boolean => doubts.some((doubt) => orderFacts.every((item) => order.position(doubt, item) >= 0));
 
 const feeAssetAccepted = (envelope: ExchangeEnvelopeV2, asset: string): boolean => {
   if (envelope.feeRate === null) {
@@ -463,6 +442,21 @@ const objectiveMet = (
   }
 };
 
+const outcomeCancellation = (latest: Latest<CancellationEvidence['kind']>): OutcomeCancellation => {
+  switch (latest.kind) {
+    case 'none':
+      return 'none';
+    case 'contested':
+      return 'ambiguous';
+    case 'agreed':
+      return cancellationOutcomes[latest.value];
+    default: {
+      const unexpected: never = latest;
+      return unexpected;
+    }
+  }
+};
+
 const booksOrderStatus = ({
   rejected,
   latestStatus,
@@ -472,13 +466,8 @@ const booksOrderStatus = ({
   readonly latestStatus: Latest<VenueOrderStatus>;
   readonly filled: Decimal;
 }): ExchangeConsequences['order']['status'] => {
-  const nothingFilled = compareDecimal(filled, zero) === 0;
-  if (rejected && nothingFilled) return 'rejected';
-  if (latestStatus.kind !== 'agreed') return 'working';
-  if (latestStatus.value === 'cancelled') {
-    return nothingFilled ? 'cancelled' : 'partially_filled_terminal';
-  }
-  return latestStatus.value;
+  if (rejected && compareDecimal(filled, zero) === 0) return 'rejected';
+  return latestStatus.kind === 'agreed' ? latestStatus.value : 'working';
 };
 
 const booksOrder = ({
@@ -505,14 +494,14 @@ const booksOrder = ({
   return envelope.orderType === 'limit'
     ? {
         ...shared,
-        orderType: envelope.orderType,
+        orderType: 'limit',
         limitPrice: envelope.limitPrice,
-        worstPrice: envelope.worstPrice,
+        worstPrice: null,
       }
     : {
         ...shared,
-        orderType: envelope.orderType,
-        limitPrice: envelope.limitPrice,
+        orderType: 'market',
+        limitPrice: null,
         worstPrice: envelope.worstPrice,
       };
 };
@@ -602,10 +591,8 @@ const interpretParsedEvidence = ({
     (item) => item.payload.filledQuantity,
     order.statusRank,
   );
-  const latestCancellation = latestValue(
-    parsed.filter(isCancellation),
-    (item) => item.kind,
-    order.rank,
+  const cancellation = outcomeCancellation(
+    latestValue(parsed.filter(isCancellation), (item) => item.kind, order.position),
   );
   const correlationIds = distinct(
     [...accepted, ...rejected].map((item) => item.payload.correlationId),
@@ -620,7 +607,6 @@ const interpretParsedEvidence = ({
   const [actionId, ...otherActionIds] = correlationIds;
   const [venueOrderRef, ...otherOrderRefs] = orderRefs;
   const identityContested = otherActionIds.length > 0 || otherOrderRefs.length > 0;
-  const posturesDisagree = postureDisputed(parsed, order);
   const fillsDisputed = fillsContradicted || overfilled;
   const statusUnsupported = terminalStatusWithoutCountedFills(latestStatus, filled);
   const filledCountMismatch =
@@ -639,8 +625,8 @@ const interpretParsedEvidence = ({
   const rejectionBesideLiveCancellation =
     rejected.length > 0 &&
     compareDecimal(filled, zero) === 0 &&
-    latestCancellation.kind === 'agreed' &&
-    latestCancellation.value !== 'cancellation_rejected';
+    cancellation !== 'none' &&
+    cancellation !== 'rejected';
   const evidencePostureDiffersFromPlan = parsed.some(
     (item) => item.executionPosture !== plan.executionPosture,
   );
@@ -657,10 +643,22 @@ const interpretParsedEvidence = ({
     filled,
     envelope.quantity,
   );
+  const filledInFull = compareDecimal(filled, envelope.quantity) === 0;
+  const orderEnded =
+    filledInFull ||
+    (latestStatus.kind === 'agreed' && terminalVenueStatuses.has(latestStatus.value));
+  const endingFacts = [...rejected, ...statuses, ...(filledInFull ? fills : [])];
   const outcomeUnknown =
-    lookupNotFoundTiesTopRank(parsed, order) ||
-    uncertaintyNotSuperseded(ofKind(parsed, 'uncertain'), [...statuses, ...fills], order);
-  const cancellationContested = latestCancellation.kind === 'contested';
+    doubtNotSuperseded(
+      ofKind(parsed, 'lookup_not_found'),
+      orderEnded ? endingFacts : [...accepted, ...rejected, ...statuses, ...fills],
+      order,
+    ) ||
+    doubtNotSuperseded(
+      ofKind(parsed, 'uncertain'),
+      orderEnded ? endingFacts : [...statuses, ...fills],
+      order,
+    );
   const finishedDisagree =
     finishedStatusReopened(latestStatus, statuses) ||
     (replayPrefixes &&
@@ -682,7 +680,6 @@ const interpretParsedEvidence = ({
     identityContested ||
     latestStatus.kind === 'contested' ||
     finishedDisagree ||
-    cancellationContested ||
     statusUnsupported ||
     filledCountMismatch ||
     submissionDisputed ||
@@ -690,7 +687,6 @@ const interpretParsedEvidence = ({
     missingSubmissionCorrelation ||
     quantityDisagrees ||
     outcomeUnknown ||
-    posturesDisagree ||
     evidencePostureDiffersFromPlan ||
     outsideEnvelopeBound;
   const withholdTerminalBooks =
@@ -702,7 +698,6 @@ const interpretParsedEvidence = ({
     rejectionBesideLiveCancellation ||
     quantityDisagrees ||
     outcomeUnknown ||
-    cancellationContested ||
     outsideEnvelopeBound;
 
   const status = outcomeStatus({
@@ -713,13 +708,8 @@ const interpretParsedEvidence = ({
     filled,
     quantity: envelope.quantity,
   });
-  const cancellation: OutcomeCancellation =
-    latestCancellation.kind === 'agreed' ? cancellationOutcomes[latestCancellation.value] : 'none';
   const books =
-    actionId === undefined ||
-    identityContested ||
-    posturesDisagree ||
-    evidencePostureDiffersFromPlan
+    actionId === undefined || identityContested || evidencePostureDiffersFromPlan
       ? null
       : consequences({
           plan,

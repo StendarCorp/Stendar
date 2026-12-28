@@ -27,12 +27,6 @@
         "cancellation": "none"
       },
       {
-        "step": ["VenueDrops"],
-        "state": "executing",
-        "grant": "active",
-        "cancellation": "none"
-      },
-      {
         "step": ["SubmitReturns", "uncertain"],
         "state": "reconciliation_required",
         "grant": "active",
@@ -51,31 +45,7 @@
         "cancellation": "awaiting"
       },
       {
-        "step": ["Lookup", ["not_found", "open"]],
-        "state": "reconciliation_required",
-        "grant": "active",
-        "cancellation": "awaiting"
-      },
-      {
-        "step": ["CancelAttempt"],
-        "state": "reconciliation_required",
-        "grant": "active",
-        "cancellation": "attempted"
-      },
-      {
-        "step": ["CancelReturns", "uncertain"],
-        "state": "reconciliation_required",
-        "grant": "active",
-        "cancellation": "ambiguous"
-      },
-      {
-        "step": ["RequestCancel"],
-        "state": "reconciliation_required",
-        "grant": "active",
-        "cancellation": "awaiting"
-      },
-      {
-        "step": ["Lookup", ["not_found", "open"]],
+        "step": ["VenueDrops"],
         "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "awaiting"
@@ -105,19 +75,31 @@
         "cancellation": "ambiguous"
       },
       {
+        "step": ["Lookup", ["not_found", "open"]],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "ambiguous"
+      },
+      {
         "step": ["RequestCancel"],
         "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "awaiting"
+      },
+      {
+        "step": ["Lookup", ["not_found", "open"]],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
       },
       {
         "step": ["AcceptanceCloses"],
-        "state": "reconciliation_required",
-        "grant": "active",
-        "cancellation": "awaiting"
-      },
-      {
-        "step": ["CancelAttempt"],
         "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "attempted"
@@ -235,37 +217,37 @@
         "cancellation": "none"
       },
       {
+        "step": ["SubmitReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
         "step": ["VenueLands"],
-        "state": "executing",
+        "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "none"
       },
       {
         "step": ["VenueFills"],
-        "state": "executing",
+        "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "none"
       },
       {
         "step": ["AcceptanceCloses"],
-        "state": "executing",
-        "grant": "active",
-        "cancellation": "none"
-      },
-      {
-        "step": ["SubmitReturns", "working"],
-        "state": "executing",
-        "grant": "active",
-        "cancellation": "none"
-      },
-      {
-        "step": ["VenueCloses"],
-        "state": "executing",
+        "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "none"
       },
       {
         "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["Lookup", ["found", "working"]],
         "state": "executing",
         "grant": "active",
         "cancellation": "awaiting"
@@ -277,10 +259,16 @@
         "cancellation": "attempted"
       },
       {
+        "step": ["VenueCloses"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
         "step": ["CancelReturns", "succeeded"],
         "state": "succeeded",
         "grant": "consumed",
-        "cancellation": "final"
+        "cancellation": "ambiguous"
       }
     ],
     [
@@ -359,6 +347,12 @@
         "cancellation": "none"
       },
       {
+        "step": ["AcceptanceCloses"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
         "step": ["VenueCloses"],
         "state": "executing",
         "grant": "active",
@@ -369,10 +363,54 @@
         "state": "cancelled",
         "grant": "released",
         "cancellation": "none"
+      }
+    ],
+    [
+      {
+        "step": ["Propose"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Start", "reserved"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Commit", "committed"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Submit"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["VenueLands"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["SubmitReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Lookup", ["found", "failed"]],
+        "state": "failed",
+        "grant": "released",
+        "cancellation": "none"
       },
       {
         "step": ["AcceptanceCloses"],
-        "state": "cancelled",
+        "state": "failed",
         "grant": "released",
         "cancellation": "none"
       }
@@ -425,6 +463,118 @@
         "state": "failed",
         "grant": "released",
         "cancellation": "none"
+      }
+    ],
+    [
+      {
+        "step": ["Propose"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Start", "reserved"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Commit", "committed"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Submit"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["VenueLands"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["AcceptanceCloses"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["VenueFills"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["VenueCloses"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["SubmitReturns", "partially_succeeded"],
+        "state": "partially_succeeded",
+        "grant": "consumed",
+        "cancellation": "none"
+      }
+    ],
+    [
+      {
+        "step": ["Propose"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Start", "reserved"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Commit", "committed"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Submit"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["SubmitReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["VenueLands"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["Lookup", ["found", "failed"]],
+        "state": "failed",
+        "grant": "released",
+        "cancellation": "final"
+      },
+      {
+        "step": ["AcceptanceCloses"],
+        "state": "failed",
+        "grant": "released",
+        "cancellation": "final"
       }
     ],
     [
@@ -610,10 +760,78 @@
         "step": ["CancelReturns", "cancelled_before_fill"],
         "state": "cancelled",
         "grant": "released",
-        "cancellation": "final"
+        "cancellation": "ambiguous"
       },
       {
         "step": ["AcceptanceCloses"],
+        "state": "cancelled",
+        "grant": "released",
+        "cancellation": "ambiguous"
+      }
+    ],
+    [
+      {
+        "step": ["Propose"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Start", "reserved"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Commit", "committed"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Submit"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["SubmitReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["VenueLands"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["AcceptanceCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["VenueCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["CancelReturns", "cancelled_before_fill"],
         "state": "cancelled",
         "grant": "released",
         "cancellation": "final"
@@ -663,13 +881,25 @@
         "cancellation": "awaiting"
       },
       {
-        "step": ["CancelAttempt"],
+        "step": ["VenueFills"],
         "state": "reconciliation_required",
         "grant": "active",
-        "cancellation": "attempted"
+        "cancellation": "awaiting"
       },
       {
         "step": ["AcceptanceCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["VenueCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
         "state": "reconciliation_required",
         "grant": "active",
         "cancellation": "attempted"
@@ -681,10 +911,10 @@
         "cancellation": "ambiguous"
       },
       {
-        "step": ["Lookup", ["found", "failed"]],
-        "state": "failed",
-        "grant": "released",
-        "cancellation": "final"
+        "step": ["Lookup", ["found", "succeeded"]],
+        "state": "succeeded",
+        "grant": "consumed",
+        "cancellation": "ambiguous"
       }
     ],
     [
@@ -771,6 +1001,208 @@
         "state": "partially_succeeded",
         "grant": "consumed",
         "cancellation": "final"
+      }
+    ],
+    [
+      {
+        "step": ["Propose"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Start", "reserved"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Commit", "committed"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Submit"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["SubmitReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["Lookup", ["not_found", "open"]],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["VenueLands"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["VenueFills"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["VenueCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["AcceptanceCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["CancelReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "ambiguous"
+      },
+      {
+        "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["CancelReturns", "succeeded"],
+        "state": "succeeded",
+        "grant": "consumed",
+        "cancellation": "final"
+      }
+    ],
+    [
+      {
+        "step": ["Propose"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Start", "reserved"],
+        "state": "scheduled",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Commit", "committed"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Submit"],
+        "state": "executing",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["SubmitReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["Lookup", ["not_found", "open"]],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["VenueLands"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["VenueFills"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "none"
+      },
+      {
+        "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["AcceptanceCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["VenueCloses"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["CancelReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "ambiguous"
+      },
+      {
+        "step": ["RequestCancel"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "awaiting"
+      },
+      {
+        "step": ["CancelAttempt"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "attempted"
+      },
+      {
+        "step": ["CancelReturns", "uncertain"],
+        "state": "reconciliation_required",
+        "grant": "active",
+        "cancellation": "ambiguous"
+      },
+      {
+        "step": ["Lookup", ["found", "partially_succeeded"]],
+        "state": "partially_succeeded",
+        "grant": "consumed",
+        "cancellation": "ambiguous"
       }
     ]
   ]
