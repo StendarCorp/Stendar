@@ -121,7 +121,7 @@ Stendar accepts these limits:
 
 ## What reaches Stendar Corp.
 
-The Stendar-operated phone relay is the app's only built-in Stendar Corp. service. It stays off until you enable it with `stendar relay enable --hosted`. The relay forwards end-to-end encrypted frames and sees connection metadata such as IP addresses and connection times. The host also serves the phone page, which reads what the daemon sends the phone. A hostile page from that host could read it. See [Approve from your phone](./docs/src/content/docs/guides/paired-phones.md#what-the-relay-sees).
+The Stendar-operated phone relay is the app's only built-in Stendar Corp. service. It stays off until you enable it with `stendar relay enable --hosted`. The relay forwards end-to-end encrypted frames and sees connection metadata such as IP addresses and connection times, and a random mailbox ID for each phone. The address that both sides connect to carries the first four bits of that ID. The host also serves the phone page, which reads what the daemon sends the phone. A hostile page from that host could read it. See [Approve from your phone](./docs/src/content/docs/guides/paired-phones.md#what-the-relay-sees).
 
 If a relay is on, `stendar doctor` and `stendar relay check-page` fetch the phone page files from its host. The daemon log, disclosure diagnostics, audit log, and doctor report stay on your machine until you choose to share them. Stendar has no telemetry, crash reporting, update check, analytics, or upload.
 
