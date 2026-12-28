@@ -490,25 +490,36 @@ describe('relay logs', () => {
       await peer.closed;
     };
 
+    const firstMinute = { missing: 13, '7': 2, invalid: 1 };
+    const secondMinute = { missing: 2 };
+
     for (let count = 0; count < 12; count += 1) await refuse(runtime, '');
     await refuse(device, '?r=7');
+    relay.clock.advance(30_000);
     await refuse(runtime, '?r=7');
     await refuse(device, `?r=${'z'.repeat(2_000)}`);
+    relay.clock.advance(29_999);
+    await refuse(runtime, '');
     expect(refusedKeyLines(relay.logLines)).toEqual([]);
-    relay.clock.advance(60_000);
-    expect(refusedKeyLines(relay.logLines)).toEqual([{ missing: 12, '7': 2, invalid: 1 }]);
+    relay.clock.advance(1);
+    expect(refusedKeyLines(relay.logLines)).toEqual([firstMinute]);
+
+    await refuse(runtime, '');
+    relay.clock.advance(59_999);
+    await refuse(runtime, '');
+    expect(refusedKeyLines(relay.logLines)).toEqual([firstMinute]);
+    relay.clock.advance(1);
+    expect(refusedKeyLines(relay.logLines)).toEqual([firstMinute, secondMinute]);
 
     relay.clock.advance(600_000);
-    expect(refusedKeyLines(relay.logLines)).toHaveLength(1);
+    expect(refusedKeyLines(relay.logLines)).toEqual([firstMinute, secondMinute]);
 
     await refuse(runtime, '');
     await relay.relay.stop();
-    expect(refusedKeyLines(relay.logLines)).toEqual([
-      { missing: 12, '7': 2, invalid: 1 },
-      { missing: 1 },
-    ]);
+    expect(refusedKeyLines(relay.logLines)).toEqual([firstMinute, secondMinute, { missing: 1 }]);
     expect(logMessages(relay.logLines)).toEqual([
       'relay started',
+      'relay refused routing keys',
       'relay refused routing keys',
       'relay refused routing keys',
       'relay stopped',
