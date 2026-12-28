@@ -54,7 +54,7 @@ Each kernel step in the model is one storage transaction in `control/src/coordin
 - `vacc` is whether the venue still accepts a request for the action's correlation. `AcceptanceCloses` is the recorded attempt's acceptance deadline passing, whether or not its request was ever sent. A conclusive venue rejects a request that lands after that. A `none` venue, such as Coinbase, may accept it at any time.
 - `Reports` is what the venue's state lets an honest port report. `uncertain` is always possible: a timeout, a defect or contradicting evidence.
 - `LookupResults`: a `not_found` carries what the binding says about acceptance. A conclusive binding tells the truth (`open` or `closed`). A `none` binding may claim anything when `NoneBindingClaims` is set.
-- `halted` holds the actions that were unstarted when a stop came. A resume leaves them in it. In the code that is a number: an action carries the number of the latest stop or resume when it was accepted, and a covering stop with a higher number holds it.
+- `halted` holds the actions that were unstarted when a stop came. A resume leaves them in it. In the code that is a number: an action carries the number of the latest stop or resume when it was accepted, and a covering stop with a higher number holds it. A held action never starts. If the stop comes between its start and its commitment, `Commit` gives its claim and reservations back and leaves it scheduled. `CancelStopped` ends it.
 - `StateView` is the view TLC fingerprints states by. It leaves out `step` and `emitted`, because the step label and the audit events of the last step describe a transition, not a state.
 
 ## Constants

@@ -92,6 +92,7 @@ import {
   type CardShown,
   type CardState,
   createCardVerifier,
+  canBeDecided,
   decideCommand,
   readCard,
   relayCardAnswer,
@@ -1434,11 +1435,15 @@ const humanStep = (command: string, guidance: string): NextStep => ({
   guidance,
 });
 
+const endedOnCard = (card: CardOutcome): boolean =>
+  card.kind === 'decided' ||
+  (card.kind === 'not_decided' && ['emergency_stop', 'not_asking'].includes(card.reason));
+
 const proposalNext = (
   proposal: z.infer<typeof actionProposeContract.output>,
   shownInApp = false,
 ): NextStep | null => {
-  if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  if (!canBeDecided(proposal)) return null;
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {
@@ -1786,7 +1791,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     return {
       outcome: 'succeeded' as const,
       result: state.proposal,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
+      next: endedOnCard(card) ? null : proposalNext(state.proposal),
       card,
     };
   };
@@ -1815,7 +1820,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     return {
       ...identity,
       card,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+      next: endedOnCard(card) ? null : proposalNext(state.proposal, true),
     };
   };
   const tools: readonly ToolDefinition[] = [
@@ -1938,7 +1943,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
             host: shown.host,
           });
           if (card.kind === 'ask') asked.card = card.card;
-          return proposed;
+          return card.kind === 'no-longer-asking' ? { ...proposed, next: null } : proposed;
         });
         if (asked.card !== null && shown?.surface === 'form') {
           return inputRequired({

@@ -41,6 +41,7 @@ export type DecisionFailure =
   | PasskeyFailureReason
   | 'passkey-missing'
   | 'not-allowed-here'
+  | 'emergency-stop'
   | 'stale'
   | 'challenge-rejected'
   | 'assertion-rejected'
@@ -513,6 +514,8 @@ const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
   'not-allowed-here':
     'This phone may not decide this proposal. Its decision settings, or the amount, rule it out.',
   stale: 'This proposal moved on. Open it again to see where it stands.',
+  'emergency-stop':
+    'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
   'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
   'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',
   'clock-uncertain': "Stendar's clock is uncertain, so it approves nothing right now.",

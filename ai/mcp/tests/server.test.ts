@@ -3041,6 +3041,18 @@ const actionDto = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const heldAction = (overrides: Record<string, unknown> = {}) =>
+  actionDto({
+    state: 'awaiting_approval',
+    coverage: { kind: 'human_approval', standingAuthorizationId: null },
+    blocker: {
+      code: 'EMERGENCY_STOP',
+      message: 'an emergency stop at global holds this action, so it will not start',
+      details: { restrictionId: `emr_${'4'.repeat(32)}`, scopeKey: 'global' },
+    },
+    ...overrides,
+  });
+
 const acceptedProposal = (action: ReturnType<typeof actionDto>, replayed: boolean) => ({
   kind: 'accepted',
   record: {
@@ -3169,6 +3181,36 @@ describe('stendar_plan_propose decision guidance', () => {
     },
   );
 
+  it.each([null, 'approval_destination_unavailable', 'approval_route_conflict'])(
+    'names no step for a proposal that a stop holds, with the pending reason %s, however often it is proposed',
+    async (pendingReason) => {
+      const held = heldAction({ pendingReason });
+      const { client } = await connect(proposingServer(held).config);
+
+      for (const replayed of [false, true]) {
+        expect((await callPropose(client)).structuredContent).toEqual({
+          tool: 'stendar_plan_propose',
+          operation: 'action.propose',
+          outcome: 'succeeded',
+          result: acceptedProposal(held, replayed),
+          next: null,
+        });
+      }
+    },
+  );
+
+  it('names no step for a proposal when Stendar cannot tell whether a stop holds it', async () => {
+    const unknown = heldAction({
+      blocker: { code: 'EMERGENCY_STOP_UNKNOWN', message: 'cannot tell', details: {} },
+    });
+    const { client } = await connect(proposingServer(unknown).config);
+
+    expect((await callPropose(client)).structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      next: null,
+    });
+  });
+
   it.each([
     ['scheduled', actionDto()],
     [
@@ -3285,14 +3327,17 @@ const cardServer = (
     readonly approve?: 'offered' | 'above_cap';
     readonly answered?: unknown;
     readonly answerResponse?: ClientProtocolTransportResponse;
+    readonly proposed?: ReturnType<typeof actionDto>;
+    readonly read?: unknown;
   } = {},
 ) =>
   queryServer((request) => {
     if (request.kind !== 'invoke') return undefined;
     switch (request.invocation.operation.operationId) {
       case 'action.propose':
-        return normalized(acceptedProposal(awaitingCardAction, false));
+        return normalized(acceptedProposal(options.proposed ?? awaitingCardAction, false));
       case 'authority.proposal-card.read':
+        if (options.read !== undefined) return normalized(options.read);
         return normalized({
           kind: 'asking',
           action: cardAction('awaiting_approval'),
@@ -3504,6 +3549,63 @@ describe('stendar_plan_propose approval card', () => {
       card: { kind: 'decided', outcome: 'rejected' },
     });
   });
+
+  it('asks on no card and sends nobody to decide a proposal that a stop holds', async () => {
+    const ready = cardServer({ proposed: heldAction() });
+    const { client, asked } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', next: null });
+    expect(asked).toEqual([]);
+    expect(operationIdsOf(ready.daemon.requests)).toEqual(['action.propose']);
+  });
+
+  it('sends nobody to decide a proposal that a stop takes before its card is read', async () => {
+    const ready = cardServer({
+      read: { kind: 'not_asking', action: cardAction('awaiting_approval') },
+    });
+    const { client, asked } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', next: null });
+    expect(asked).toEqual([]);
+  });
+
+  it.each(['emergency_stop', 'not_asking'] as const)(
+    'sends nobody to decide an action whose card answer is %s, on the form and in the app',
+    async (kind) => {
+      const answered = { kind, action: cardAction('awaiting_approval') };
+      const form = await connectCardClient(cardServer({ answered }).config, {
+        action: 'accept',
+        content: { decision: 'approve' },
+      });
+      const app = await connectCardClient(
+        cardServer({ answered }).config,
+        { action: 'cancel' },
+        MODERN,
+        APPS_ONLY,
+      );
+      const card = appCardOf(await callPropose(app.client));
+
+      for (const result of [
+        await callPropose(form.client),
+        await answerAppCard(app.client, card, 'approve'),
+      ]) {
+        expect(result.structuredContent).toMatchObject({
+          next: null,
+          card: { kind: 'not_decided', reason: kind },
+        });
+      }
+    },
+  );
 
   it('relays nothing when the app returns Approve on a card above the cap', async () => {
     const ready = cardServer({ approve: 'above_cap' });
@@ -3884,6 +3986,9 @@ describe('stendar_plan_propose approval card app', () => {
           rejected: 'Rejected. Stendar will not run this action.',
           outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${ACTION_ID}\` to see whether it decided the action.`,
           above_cap: `This trade is above your card approval cap. To approve it, run \`stendar proposals decide ${ACTION_ID}\` or use your messaging channel.`,
+          emergency_stop:
+            'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+          not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
           not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
@@ -3977,6 +4082,31 @@ describe('stendar_plan_propose approval card app', () => {
       });
     },
   );
+
+  it.each([
+    [
+      'emergency_stop',
+      'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+    ],
+    [
+      'not_asking',
+      `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
+    ],
+  ] as const)('says on the card page why an answer decided nothing: %s', async (kind, text) => {
+    const { client } = await connectCardClient(
+      cardServer({ answered: { kind, action: cardAction('awaiting_approval') } }).config,
+      { action: 'cancel' },
+      MODERN,
+      APPS_ONLY,
+    );
+    const page = openCardPage(client, await callPropose(client));
+    await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+    page.button('approve').click();
+
+    await vi.waitFor(() => expect(page.statusText()).toBe(text));
+    expect(page.button('approve').disabled).toBe(true);
+  });
 
   it('lets the human answer again on the card page when the answer never reached the runtime', async () => {
     const ready = cardServer({

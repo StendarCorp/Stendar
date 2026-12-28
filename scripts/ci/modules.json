@@ -934,11 +934,13 @@
         "control/tests/kernel-coordinator.test.ts",
         "control/tests/messaging-decision.test.ts",
         "control/tests/paired-phone.test.ts",
+        "control/tests/stop-question-cost.test.ts",
         "control/tests/stop-sequences.test.ts",
         "control/tests/support/coordination-financial-harness.ts",
         "control/tests/support/emergency-stop-fixtures.ts",
         "control/tests/support/coordinator-participant.ts",
-        "control/tests/support/stop-check.ts"
+        "control/tests/support/stop-check.ts",
+        "control/tests/unreadable-stops.test.ts"
       ],
       "moneyPath": true
     },

@@ -61,6 +61,7 @@ type MessagingTapEnd =
   | 'action_stale'
   | 'approval_expired'
   | 'not_allowed'
+  | 'emergency_stop'
   | 'clock_uncertain';
 
 export type MessagingDecisionResult =
@@ -180,6 +181,7 @@ export const decideMessagingTap = (
       return decidedNothing('already_decided');
     }
     const cause = action.record.terminalCause;
+    if (cause === 'emergency_stop') return decidedNothing('emergency_stop');
     return decidedNothing(
       cause === 'plan_expired' || cause === 'approval_expired'
         ? 'approval_expired'
@@ -236,6 +238,7 @@ export const decideMessagingTap = (
     case 'assignment_stale':
       return refused('binding_mismatch');
     case 'emergency_stop':
+      return decidedNothing('emergency_stop');
     case 'stop_unreadable':
     case 'policy_denied':
       return decidedNothing('not_allowed');

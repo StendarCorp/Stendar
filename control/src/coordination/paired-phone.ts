@@ -2,7 +2,12 @@ import type { OperationGrantEvidence } from '../contracts/operation-contract.js'
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
+import { readActionRow, readStoredPlan, type ActionRow } from '../actions/assembly.js';
+import {
+  requireNotStopped,
+  stopHolding,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import {
   listActiveProposalAssignmentsForHuman,
   listRecentProposalDecisionsForHuman,
@@ -480,11 +485,12 @@ export const makePairedPhonePrograms = (
   const offeredOutcomes = (
     context: TransactionContext,
     phone: PairedPhoneChannel,
-    actionId: string,
+    offered: { readonly action: ActionRow; readonly notStopped: NotStopped },
   ): PhoneDecisionOutcomes => {
+    const { record } = offered.action;
+    requireNotStopped(context, offered.notStopped, record.id);
     if (phone.status.state !== 'active') return [];
-    const action = readActionRow(context, access, actionId);
-    const plan = action === null ? null : readStoredPlan(context, access, action.record.planId);
+    const plan = readStoredPlan(context, access, record.planId);
     if (plan === null) return [];
     return [
       ...messagingOfferOutcomes(
@@ -922,13 +928,20 @@ export const makePairedPhonePrograms = (
         if (assignment === null || assignment.assignedHumanId !== phone.humanId) {
           return { kind: 'not-found' };
         }
+        const action = readActionRow(context, access, actionId);
+        const hold =
+          action === null ? null : stopHolding(context, { access, actionId: action.record.id });
+        if (action === null || hold?.kind !== 'free') return { kind: 'not-found' };
         const read = materialOf(assignment.material);
         return read.kind === 'material'
           ? {
               kind: 'read',
               value: {
                 material: read.material,
-                outcomes: offeredOutcomes(context, phone, actionId),
+                outcomes: offeredOutcomes(context, phone, {
+                  action,
+                  notStopped: hold.notStopped,
+                }),
               },
             }
           : { kind: 'unavailable' };

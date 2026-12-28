@@ -279,7 +279,9 @@ After resolving the cause, log in as the installation owner. Run `stendar emerge
 stendar emergency resume --scope global
 ```
 
-Resuming leaves cancelled work cancelled. Other stops stay in effect.
+Resuming leaves cancelled work cancelled. An action that a stop holds and that is still open cannot start after the resume either: `stendar actions show <id>` prints the blocker `EMERGENCY_STOP`, and nobody is asked to decide it. Make a new proposal instead. Other stops stay in effect.
+
+If the daemon cannot read a record it needs to check for a stop, it does not start, approve or offer the actions that the record concerns. `stendar actions list` still shows them, with the blocker `EMERGENCY_STOP_UNKNOWN`. You can still cancel an action.
 
 ### Limit emergency authority
 

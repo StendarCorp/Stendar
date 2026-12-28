@@ -804,7 +804,7 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
     case 'policy_denied':
       return `${actionId} was not approved, because your policy denies it.`;
     case 'emergency_stop':
-      return `${actionId} was not approved, because an emergency stop covers it.`;
+      return `Skipped ${actionId}: an emergency stop holds it. Nothing was decided. After a resume, ask for a new proposal.`;
   }
 };
 

@@ -377,6 +377,8 @@ const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
       return 'passkey-already-registered';
     case 'not_allowed':
       return 'not-allowed';
+    case 'emergency_stop':
+      return 'emergency-stop';
     case 'stale':
       return 'stale';
     case 'challenge_rejected':

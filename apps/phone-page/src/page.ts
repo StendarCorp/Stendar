@@ -334,6 +334,8 @@ const decisionFailureOf = (code: PairedPhoneErrorCode): DecisionFailure => {
     case 'stale':
     case 'not-found':
       return 'stale';
+    case 'emergency-stop':
+      return 'emergency-stop';
     case 'challenge-rejected':
       return 'challenge-rejected';
     case 'assertion-rejected':

@@ -843,7 +843,7 @@ describe('execution start coordinated transition', () => {
     });
   });
 
-  it('ends a pinned human-approved action cancelled with emergency_stop under an active stop and writes no claim', async () => {
+  it('starts no pinned human-approved action that a stop holds, and writes no claim and no ending', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await startWorker(harness);
       await acceptPolicyDocument(harness, {
@@ -861,15 +861,16 @@ describe('execution start coordinated transition', () => {
 
       const result = await start(harness, startInput(action, fence));
 
-      expect(result).toMatchObject({
-        kind: 'ended',
-        action: { record: { state: 'cancelled', terminalCause: 'emergency_stop' } },
-      });
+      expect(result).toStrictEqual({ kind: 'held' });
       expect(await claimRows(harness)).toStrictEqual([]);
+      expect(await actionRecord(harness, action.record.id)).toMatchObject({
+        state: 'scheduled',
+        version: action.record.version,
+      });
     });
   });
 
-  it('releases the reservation and stale claim of a started action when an emergency stop ends it in a later generation', async () => {
+  it('starts no action again that a stop holds in a later generation, and ends nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await startWorker(harness);
       const grant = await createGrant(harness, '1', grantDocument('10', '10'));
@@ -884,20 +885,14 @@ describe('execution start coordinated transition', () => {
 
       const result = await start(harness, startInput(action, restarted));
 
-      expect(result).toMatchObject({
-        kind: 'ended',
-        action: { record: { state: 'cancelled', terminalCause: 'emergency_stop' } },
-      });
-      expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
-      expect(await claimRows(harness)).toStrictEqual([
-        {
-          action_id: action.record.id,
-          admission_epoch: fence.admissionEpoch,
-          execution_generation: fence.executionGeneration,
-          instance_id: workerInstance,
-          status: 'released',
-        },
+      expect(result).toStrictEqual({ kind: 'held' });
+      expect((await claimRows(harness)).map((row) => row.execution_generation)).toStrictEqual([
+        fence.executionGeneration,
       ]);
+      expect(await actionRecord(harness, action.record.id)).toMatchObject({
+        state: 'scheduled',
+        version: action.record.version,
+      });
     });
   });
 

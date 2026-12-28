@@ -98,6 +98,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
   damageStopFacts,
   restrictionsTable,
@@ -1140,7 +1141,8 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
       );
       await resumeEverything(harness);
       const action = await harness.propose('unreadable');
-      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      const approval = await openDecision(harness, { action, outcome: 'approve' });
+      const rejection = await openDecision(harness, { action, outcome: 'reject' });
       await damageStopFacts(
         harness.financial,
         `UPDATE ${restrictionsTable} SET actor_id = '' WHERE sequence = 1`,
@@ -1148,9 +1150,9 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
       );
 
       return {
-        approved: await confirm(harness, { ...challenge }),
+        approved: await confirm(harness, { ...approval }),
         waiting: await actionOf(harness, action),
-        rejected: await decide(harness, { action, outcome: 'reject' }),
+        rejected: await confirm(harness, { ...rejection }),
         action: await actionOf(harness, action),
       };
     });
@@ -1159,6 +1161,31 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
     expect(result.waiting.record.state).toBe('awaiting_approval');
     expect(result.rejected).toMatchObject({ kind: 'decided', outcome: 'rejected' });
     expect(result.action.record.state).toBe('denied');
+  });
+
+  it('opens no decision on a proposal that a stop holds, and names the stop on one that was open, also after the resume', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const action = await harness.propose('held');
+      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      await holdWaitingWork(harness.financial);
+
+      return {
+        begun: [
+          await beginDecision(harness, { action, outcome: 'approve' }),
+          await beginDecision(harness, { action, outcome: 'reject' }),
+        ],
+        decided: await confirm(harness, { ...challenge }),
+        decision: await decisionOf(harness, action),
+      };
+    });
+
+    expect(result).toEqual({
+      begun: [{ kind: 'emergency_stop' }, { kind: 'emergency_stop' }],
+      decided: { kind: 'emergency_stop' },
+      decision: null,
+    });
   });
 
   it('refuses every decision from a revoked phone', async () => {
@@ -1685,6 +1712,29 @@ describe('what a paired phone may decide on a waiting proposal', () => {
     if (read.kind !== 'read') throw new Error(`expected a read ${read.kind}`);
     return read.value;
   };
+
+  it('neither lists nor shows a proposal that a stop holds, also after the resume, and shows a new one', async () => {
+    const result = await withHarness(async (harness) => {
+      const { channelId, phones } = harness;
+      const held = await harness.propose('held');
+      await holdWaitingWork(harness.financial);
+      const fresh = await harness.propose('fresh');
+      const read = ({ record }: ActionRow) =>
+        run(phones.readDecisionMaterial({ channelId, actionId: record.id }));
+      return {
+        freshId: fresh.record.id,
+        listed: await run(phones.listWaitingProposals({ channelId })),
+        held: await read(held),
+        fresh: await read(fresh),
+      };
+    });
+
+    expect(result).toMatchObject({
+      listed: { kind: 'read', value: [{ actionId: result.freshId }] },
+      held: { kind: 'not-found' },
+      fresh: { kind: 'read' },
+    });
+  });
 
   it('offers what the settings allow, so a phone that only notifies is offered nothing', async () => {
     const result = await withHarness(async (harness) => {

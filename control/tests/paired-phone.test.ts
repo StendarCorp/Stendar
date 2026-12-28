@@ -1,5 +1,6 @@
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import { recordFixtureOwner, ownerGrant } from './support/owner-decision.js';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,11 @@ import {
   AUDIT_PERSISTENCE_DEFINITIONS,
   makeAuditPersistence,
 } from '@stendar/control/audit/assembly';
-import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
+import {
+  ACTIONS_PERSISTENCE_DEFINITIONS,
+  createActionRecord,
+  storePlan,
+} from '@stendar/control/actions/assembly';
 import type { AuditRecord } from '@stendar/control/audit';
 import { humanId } from '@stendar/control/identity';
 import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
@@ -63,6 +68,8 @@ import {
   type ProtectedSecretValueStore,
 } from '@stendar/control/resources/protected-secret-custody';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { agent } from './support/emergency-stop-fixtures.js';
+import { createStopTables } from './support/stop-check.js';
 import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
@@ -150,6 +157,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
             for (const member of [human, otherHuman]) {
               access.execute(
                 context,
@@ -278,6 +286,60 @@ const assign = (
   );
 
 const actionId = (digit: string) => `act_${digit.repeat(32)}`;
+
+const waitingAction = (owner: Owner): Promise<string> =>
+  run(
+    owner.resource.write((context) =>
+      Effect.sync(() => {
+        const { access } = owner;
+        const recordedAt = new Date(start).toISOString();
+        const plan = storePlan(context, {
+          access,
+          plan: {
+            principal: { kind: 'agent', id: agent.principalId },
+            workspaceId: 'default',
+            effectType: 'exchange',
+            envelope: {},
+            digest: createHash('sha256').update('{}').digest('hex'),
+            effectFacts: {
+              effectType: 'exchange',
+              workspaceId: 'default',
+              accountId: 'venue-account-1',
+              instrumentIds: ['VTK-USD'],
+              side: 'buy',
+              executionPosture: 'verification_fixture',
+              bindingId: 'verification-venue',
+              bindingRevision: 1,
+              capabilityDigest: 'b'.repeat(64),
+              recoveryStrength: 'conclusive_lookup',
+              worstCaseNotional: '100.5',
+              count: 1,
+            },
+            preview: { summary: 'Buy' },
+            executionPosture: 'verification_fixture',
+            validUntil: '2026-11-23T12:10:00.000Z',
+          },
+          recordedAt,
+        });
+        return createActionRecord(context, {
+          access,
+          plan,
+          principal: agent,
+          callerRequestId: 'caller-1',
+          coverageCutoff: 0,
+          acceptedPolicyRevision: 1,
+          explanation: null,
+          initial: {
+            state: 'awaiting_approval',
+            terminalCause: null,
+            pendingReason: null,
+            coverage: { kind: 'human_approval' },
+          },
+          recordedAt,
+        }).record.id;
+      }),
+    ),
+  );
 
 describe('paired phone records', () => {
   it('stores a confirmed phone as a paired-phone channel at notify, holds its relay token only in custody, and audits the pairing without any token', async () => {
@@ -827,32 +889,34 @@ describe('what a paired phone reads', () => {
     await withOwner(async (owner) => {
       await relayOn(owner);
       const channelId = await pairedChannel(owner);
+      const waiting = await waitingAction(owner);
+      const others = await waitingAction(owner);
       await assign(owner, {
-        actionId: actionId('1'),
+        actionId: waiting,
         to: human,
         title: 'Buy 0.01 BTC',
         at: '2026-11-23T11:00:00.000Z',
       });
       await assign(owner, {
-        actionId: actionId('2'),
+        actionId: others,
         to: otherHuman,
         title: 'Sell 1 ETH',
         at: '2026-11-23T11:30:00.000Z',
       });
 
       await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
+        run(owner.programs.readDecisionMaterial({ channelId, actionId: waiting })),
       ).resolves.toEqual({
         kind: 'read',
         value: { material: material('Buy 0.01 BTC'), outcomes: [] },
       });
       await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('2') })),
+        run(owner.programs.readDecisionMaterial({ channelId, actionId: others })),
       ).resolves.toEqual({ kind: 'not-found' });
 
       await run(owner.programs.revokePhone({ humanId: human, channelId }));
       await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
+        run(owner.programs.readDecisionMaterial({ channelId, actionId: waiting })),
       ).resolves.toEqual({ kind: 'not-found' });
       await expect(run(owner.programs.listWaitingProposals({ channelId }))).resolves.toEqual({
         kind: 'not-found',
@@ -864,8 +928,9 @@ describe('what a paired phone reads', () => {
     await withOwner(async (owner) => {
       await relayOn(owner);
       const channelId = await pairedChannel(owner);
+      const waiting = await waitingAction(owner);
       await assign(owner, {
-        actionId: actionId('1'),
+        actionId: waiting,
         to: human,
         title: 'Sell 1 ETH',
         at: '2026-11-23T11:30:00.000Z',
@@ -873,7 +938,7 @@ describe('what a paired phone reads', () => {
       });
 
       await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
+        run(owner.programs.readDecisionMaterial({ channelId, actionId: waiting })),
       ).resolves.toEqual({ kind: 'unavailable' });
     });
   });

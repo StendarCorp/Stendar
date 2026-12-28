@@ -194,6 +194,7 @@ const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action',
   challenge_limit: 'bare',
   challenge_capacity: 'bare',
   clock_uncertain: 'bare',
+  emergency_stop: 'bare',
   material_changed: 'bare',
   assignment_stale: 'bare',
   action_stale: 'with-action',
@@ -286,6 +287,7 @@ export const proposalDecisionBeginContract = {
         .strict(),
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     begun: 'succeeded' as const,
@@ -295,6 +297,7 @@ export const proposalDecisionBeginContract = {
     challenge_limit: 'refused' as const,
     challenge_capacity: 'refused' as const,
     clock_uncertain: 'refused' as const,
+    emergency_stop: 'refused' as const,
     material_changed: 'refused' as const,
     assignment_stale: 'refused' as const,
     action_stale: 'refused' as const,
@@ -452,9 +455,10 @@ export const proposalRoutingRetryContract = {
         })
         .strict(),
       actionStaleSchema,
-      bareKinds(['unknown', 'clock_uncertain']),
+      bareKinds(['unknown', 'clock_uncertain', 'emergency_stop']),
     ]),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     assigned: 'succeeded' as const,
@@ -463,6 +467,7 @@ export const proposalRoutingRetryContract = {
     action_stale: 'refused' as const,
     unknown: 'refused' as const,
     clock_uncertain: 'refused' as const,
+    emergency_stop: 'refused' as const,
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
@@ -1119,6 +1124,7 @@ export type ProposalDecisionBeginResult =
   | { readonly kind: 'challenge_limit' }
   | { readonly kind: 'challenge_capacity' }
   | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'emergency_stop' }
   | { readonly kind: 'material_changed' }
   | { readonly kind: 'assignment_stale' };
 
@@ -1185,7 +1191,7 @@ export interface ProposalOperationDependencies {
       }
     | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
     | { readonly kind: 'unknown' }
-    | { readonly kind: 'clock_uncertain' }
+    | { readonly kind: 'clock_uncertain' | 'emergency_stop' }
   >;
   readonly assignments: Pick<ReturnType<typeof createProposalAssignmentReader>, 'list'>;
 }
@@ -1308,6 +1314,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         case 'challenge_limit':
         case 'challenge_capacity':
         case 'clock_uncertain':
+        case 'emergency_stop':
         case 'material_changed':
         case 'forbidden':
         case 'unknown':
@@ -1362,6 +1369,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         case 'action_stale':
           return { kind: result.kind, ...actionView(result.action) };
         case 'clock_uncertain':
+        case 'emergency_stop':
         case 'unknown':
         default:
           return { kind: result.kind };

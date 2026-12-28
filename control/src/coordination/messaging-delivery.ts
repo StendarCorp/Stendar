@@ -8,6 +8,11 @@ import {
 } from '../actions/assembly.js';
 import type { ActionTerminalCause } from '../actions/index.js';
 import {
+  EmergencyStoredFactError,
+  stopHolding,
+  stopQuestion,
+} from '../authority/emergency/assembly.js';
+import {
   bindMessagingReferences,
   clearMessagingDeliveryReplaced,
   compactMessagingDelivery,
@@ -140,6 +145,9 @@ export interface MessagingDeliveryPrograms {
     readonly MessagingDeliveryWork[],
     StorageTransactionError
   >;
+  readonly isStillAsked: (
+    input: MessagingDeliveryRecordInput,
+  ) => Effect.Effect<boolean, StorageTransactionError>;
   readonly issueReferences: (
     input: MessagingDeliveryRecordInput & {
       readonly outcomes: readonly MessagingDecisionOutcome[];
@@ -249,8 +257,14 @@ export const makeMessagingDeliveryPrograms = (
     if (decision !== null && decision.assignmentVersion === subject.assignmentVersion) {
       return { title, result: decidedResults[decision.outcome] };
     }
-    const cause = readActionRow(context, access, subject.actionId)?.record.terminalCause ?? null;
-    return { title, result: cause === null ? 'no_longer_waiting' : endedActionResults[cause] };
+    const record = readActionRow(context, access, subject.actionId)?.record;
+    if (record === undefined) return { title, result: 'no_longer_waiting' };
+    if (record.terminalCause !== null) {
+      return { title, result: endedActionResults[record.terminalCause] };
+    }
+    const stop = stopQuestion(context, access)(record.id);
+    const isHeld = stop !== undefined && !(stop instanceof EmergencyStoredFactError);
+    return { title, result: isHeld ? 'held' : 'no_longer_waiting' };
   };
 
   const offerFor = (
@@ -458,26 +472,44 @@ export const makeMessagingDeliveryPrograms = (
             ),
     );
 
+  const askedProposal = (
+    context: TransactionContext,
+    { channelId, subject }: MessagingDeliveryRecordInput,
+  ) => {
+    const { actionId, assignmentVersion } = subject;
+    const channel = readTelegramChannel(context, { access, channelId });
+    const assignment = readActiveProposalAssignment(context, { access, actionId });
+    const action = readActionRow(context, access, actionId);
+    if (
+      channel?.status.state !== 'active' ||
+      assignment?.assignmentVersion !== assignmentVersion ||
+      assignment.assignedHumanId !== channel.humanId ||
+      action === null
+    ) {
+      return null;
+    }
+    const hold = stopHolding(context, { access, actionId: action.record.id });
+    if (hold.kind === 'held') return null;
+    const { account } = channel.status;
+    return { channel, account, assignment, action, notStopped: hold.notStopped };
+  };
+
+  const isStillAsked: MessagingDeliveryPrograms['isStillAsked'] = (input) =>
+    resource.read((context) =>
+      Effect.try({ try: () => askedProposal(context, input) !== null, catch: asStorageError }),
+    );
+
   const issueReferences: MessagingDeliveryPrograms['issueReferences'] = (input) =>
     Effect.map(
       runSingleOwnerWrite({
         requireTrustedTime: true,
         write: (context, { recordedAt, now }): MessagingReferenceIssue => {
-          const channel = readTelegramChannel(context, { access, channelId: input.channelId });
-          const assignment = readActiveProposalAssignment(context, {
-            access,
-            actionId: input.subject.actionId,
-          });
-          const action = readActionRow(context, access, input.subject.actionId);
-          const storedPlan =
-            action === null ? null : readStoredPlan(context, access, action.record.planId);
+          const asked = askedProposal(context, input);
+          if (asked === null) return { kind: 'stale' };
+          const { channel, account, assignment, action, notStopped } = asked;
+          const storedPlan = readStoredPlan(context, access, action.record.planId);
           if (
-            channel?.status.state !== 'active' ||
             messagingChannelPaused(channel) ||
-            assignment === null ||
-            assignment.assignmentVersion !== input.subject.assignmentVersion ||
-            assignment.assignedHumanId !== channel.humanId ||
-            action === null ||
             storedPlan === null ||
             planEndedBy(storedPlan, Date.parse(recordedAt)) ||
             !messagingChannelPolledRecently(context, {
@@ -492,7 +524,6 @@ export const makeMessagingDeliveryPrograms = (
           if (discontinuityCount === null || (now.kind === 'trusted' && now.hostResumed)) {
             return { kind: 'clock_uncertain' };
           }
-          const { account } = channel.status;
           return {
             kind: 'issued',
             references: input.outcomes.map((outcome) => {
@@ -502,6 +533,7 @@ export const makeMessagingDeliveryPrograms = (
               );
               issueMessagingReference(context, {
                 access,
+                notStopped,
                 record: {
                   referenceId,
                   referenceHash: minted.referenceHash,
@@ -534,6 +566,7 @@ export const makeMessagingDeliveryPrograms = (
 
   return {
     deliveryWork,
+    isStillAsked,
     issueReferences,
     recordSent: (input) =>
       runSingleOwnerWrite({

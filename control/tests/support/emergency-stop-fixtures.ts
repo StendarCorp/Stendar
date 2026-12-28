@@ -6,6 +6,8 @@ import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import {
   applyAcceptedEmergencyAuthority,
+  recordStopEvent,
+  resolveStopAuthority,
   resumeScope,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
@@ -140,6 +142,31 @@ export const stop = (harness: FinancialHarness, input: EmergencyStopInput) =>
 
 export const attemptStop = (harness: FinancialHarness, input: EmergencyStopInput) =>
   Effect.runPromise(Effect.result(makeEmergencyStop(dependencies(harness)).emergencyStop(input)));
+
+export const recordStopAlone = (
+  harness: FinancialHarness,
+  scope: EmergencyScope,
+  idempotencyKey: string,
+): Promise<string> =>
+  harness.write((context) => {
+    const { access } = harness;
+    const actor = { principalKind: 'human', principalId: enrolledHuman } as const;
+    const authority = resolveStopAuthority(context, { access, principal: actor, scope });
+    if (authority.kind === 'none') throw new Error('expected a permission to stop');
+    return recordStopEvent(context, {
+      access,
+      scope,
+      actor,
+      authority,
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest,
+        idempotencyKey,
+        callerRequestId: `caller-${idempotencyKey}`,
+      },
+      recordedAt: iso(financialStart),
+    }).id;
+  });
 
 const acceptanceDependencies = (harness: FinancialHarness) => ({
   ...dependencies(harness),
@@ -414,6 +441,13 @@ export const grantHumanStop = (harness: FinancialHarness, scope: EmergencyScope)
       },
     }),
   );
+
+export const holdWaitingWork = async (harness: FinancialHarness): Promise<string> => {
+  await grantHumanStop(harness, globalScope);
+  const stopId = await recordStopAlone(harness, globalScope, 'hold-key-1');
+  await resume(harness, globalScope, 'lift-key-1');
+  return stopId;
+};
 
 export const claimScheduled = async (
   harness: FinancialHarness,

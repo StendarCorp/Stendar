@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PlanDraft, StoredPlan } from '@stendar/control/actions';
+import { createActionsOwner } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   CapabilityControlsDocumentSchema,
@@ -51,6 +52,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { holdWaitingWork } from './support/emergency-stop-fixtures.js';
 import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import { matching } from '../../tests/matchers.js';
@@ -599,6 +601,43 @@ describe('proposal acceptance coordinated transition', () => {
         ['proposal-key-1', first.action.record.id],
         ['proposal-key-2', first.action.record.id],
       ]);
+    });
+  });
+
+  it('shows the stop that holds the action whenever its plan is proposed again, and to whoever reads it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      const { action } = await accepted(harness, agent, proposalBody(plan));
+      const restrictionId = await holdWaitingWork(harness);
+      const shown = {
+        ...action,
+        blocker: {
+          code: 'EMERGENCY_STOP',
+          message: 'an emergency stop at global holds this action, so it will not start',
+          details: { restrictionId, scopeKey: 'global' },
+        },
+      };
+
+      expect(await accepted(harness, agent, proposalBody(plan))).toStrictEqual({
+        kind: 'accepted',
+        action: shown,
+        replayed: true,
+      });
+      expect(
+        await accepted(harness, agent, proposalBody(plan, { idempotencyKey: 'proposal-key-2' })),
+      ).toStrictEqual({ kind: 'accepted', action: shown, replayed: true });
+      const owner = createActionsOwner(harness);
+      expect(await Effect.runPromise(owner.read(agent, action.record.id))).toStrictEqual({
+        kind: 'visible',
+        action: shown,
+      });
+      expect(await Effect.runPromise(owner.list(agent, { cursor: null }))).toMatchObject({
+        actions: [shown],
+      });
+      expect(
+        await harness.query('SELECT blocker_json, version FROM stendar_actions_records'),
+      ).toStrictEqual([{ blocker_json: null, version: 1 }]);
     });
   });
 

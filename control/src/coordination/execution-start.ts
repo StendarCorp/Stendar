@@ -501,6 +501,7 @@ export const approvalEnding = (
 
 export type DeadlineOrStop =
   | { readonly kind: 'ended'; readonly ending: ExecutionEnding }
+  | { readonly kind: 'held' }
   | { readonly kind: 'clear'; readonly notStopped: NotStopped };
 
 const ended = (ending: ExecutionEnding): DeadlineOrStop => ({ kind: 'ended', ending });
@@ -522,9 +523,7 @@ export const deadlineOrStopEnding = (
     access: start.dependencies.access,
     actionId: action.record.id,
   });
-  return hold.kind === 'held'
-    ? ended({ state: 'cancelled', terminalCause: 'emergency_stop' })
-    : { kind: 'clear', notStopped: hold.notStopped };
+  return hold.kind === 'held' ? hold : { kind: 'clear', notStopped: hold.notStopped };
 };
 
 export const policyDeniedEnding = (evaluation: PolicyEvaluation): ExecutionEnding => ({
@@ -748,6 +747,7 @@ const startOnContext = (
   };
   const early = deadlineOrStopEnding(context, start);
   if (early.kind === 'ended') return endAction(context, start, early.ending);
+  if (early.kind === 'held') return { kind: 'held' };
   const eligibility = readClaimEligibility(context, {
     access,
     actionId: stored.record.id,
@@ -878,6 +878,19 @@ const ownUncommittedStart = (
   return (attempts ?? []).every((attempt) => attempt.kind !== 'submission');
 };
 
+export const giveBackStart = (
+  context: TransactionContext,
+  start: Pick<StartContext, 'appendAudit' | 'plan' | 'recordedAt'> & {
+    readonly dependencies: FinancialCoordinationDependencies;
+  },
+  actionId: ActionId,
+): void => {
+  const { recordedAt } = start;
+  releaseActiveClaim(context, start, actionId);
+  releaseReservations(context, { access: start.dependencies.access, actionId, recordedAt });
+  executionAudit(start, context, FINANCIAL_AUDIT_EVENTS.executionReleased, { actionId });
+};
+
 const releaseOnContext = (
   context: TransactionContext,
   input: {
@@ -894,15 +907,8 @@ const releaseOnContext = (
   if (action === null || action.record.state !== 'scheduled') return { kind: 'not_eligible' };
   const plan = readStoredPlan(context, access, action.record.planId);
   if (plan === null) return { kind: 'not_eligible' };
-  const actionId = action.record.id;
-  releaseActiveClaim(context, { dependencies, recordedAt }, actionId);
-  releaseReservations(context, { access, actionId, recordedAt });
-  executionAudit(
-    { appendAudit: input.appendAudit, plan, recordedAt },
-    context,
-    FINANCIAL_AUDIT_EVENTS.executionReleased,
-    { actionId },
-  );
+  const { appendAudit } = input;
+  giveBackStart(context, { dependencies, appendAudit, plan, recordedAt }, action.record.id);
   return { kind: 'released' };
 };
 

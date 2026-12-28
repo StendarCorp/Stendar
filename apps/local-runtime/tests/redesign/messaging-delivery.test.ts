@@ -91,7 +91,12 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
-import { checkNotStopped } from '../../../../control/tests/support/stop-check.js';
+import {
+  actionNumbersTable,
+  checkNotStopped,
+  damageStopFacts,
+} from '../../../../control/tests/support/stop-check.js';
+import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -614,6 +619,45 @@ describe('messaging delivery work', () => {
     });
   });
 
+  it('lists no send for a proposal that a stop holds, and shows a sent one as held, also after the resume', async () => {
+    await withDelivery(async (harness) => {
+      const sent = await harness.propose('proposal-1');
+      await harness.propose('proposal-2');
+      await sendAndRecord(harness, sent);
+      await holdWaitingWork(harness.financial);
+
+      expect(await run(harness.programs.deliveryWork())).toMatchObject([
+        { kind: 'edit', messageId: 52, result: 'held' },
+      ]);
+    });
+  });
+
+  it('still lists the other proposals when it cannot tell whether a stop holds a sent one', async () => {
+    await withDelivery(async (harness) => {
+      const sent = await harness.propose('proposal-1');
+      await sendAndRecord(harness, sent);
+      await holdWaitingWork(harness.financial);
+      const fresh = await harness.propose('proposal-2');
+      await damageStopFacts(
+        harness.financial,
+        `UPDATE ${actionNumbersTable} SET accepted_after = 'x' WHERE action_id = ?`,
+        [sent.record.id],
+      );
+
+      const work = await run(harness.programs.deliveryWork());
+      expect(work).toHaveLength(2);
+      expect(work).toContainEqual(
+        matching.objectContaining({ kind: 'edit', messageId: 52, result: 'no_longer_waiting' }),
+      );
+      expect(work).toContainEqual(
+        matching.objectContaining({
+          kind: 'send',
+          subject: { actionId: fresh.record.id, assignmentVersion: 1 },
+        }),
+      );
+    });
+  });
+
   it('keeps a delivery that changed after it was read, since compaction deletes only the version it read', async () => {
     await withDelivery(async (harness) => {
       const action = await harness.propose('proposal-1');
@@ -1059,6 +1103,40 @@ describe('messaging delivery loop', () => {
         await run(deliverOnce(harness, telegram.transport));
         expect(telegram.of('sendMessage')).toHaveLength(2);
         expect(await harness.deliveryRows()).toMatchObject([{ state: 'sent', message_id: 53 }]);
+      });
+    },
+  );
+
+  it.each([
+    ['without buttons', 'notify'],
+    ['with buttons', 'approvals'],
+  ] as const)(
+    'sends no notice %s for a proposal that a stop takes after the pass read its work',
+    async (_name, mode) => {
+      await withDelivery(async (harness) => {
+        await harness.setSettings(mode === 'notify' ? notifyOnly : approvals);
+        await harness.propose('proposal-1');
+        const telegram = recordingTelegram();
+        const { programs } = harness;
+        const stoppedAfterTheRead = {
+          ...programs,
+          deliveryWork: () =>
+            Effect.tap(programs.deliveryWork(), (work) => {
+              expect(work).toMatchObject([{ kind: 'send' }]);
+              return Effect.promise(() => holdWaitingWork(harness.financial));
+            }),
+        };
+
+        await run(
+          deliverMessagingOnce({
+            deliveries: stoppedAfterTheRead,
+            transport: telegram.transport,
+            pacing: makeMessagingChatPacing(),
+          }),
+        );
+
+        expect(telegram.requests).toEqual([]);
+        expect(await referenceStates(harness)).toEqual([]);
       });
     },
   );
@@ -2739,6 +2817,17 @@ describe('messaging decision references and the trusted-time discontinuity count
 
       expect(issued).toEqual({ kind: 'clock_uncertain' });
       expect(await referenceStates(harness)).toEqual([]);
+    });
+  });
+
+  it('issues no reference for a proposal that a stop holds, also after the resume', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      await holdWaitingWork(harness.financial);
+
+      expect(await issueFor(harness, action)).toEqual({ kind: 'stale' });
+      expect(await referenceStatesOf(harness, action)).toEqual([]);
     });
   });
 

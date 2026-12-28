@@ -912,24 +912,34 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.decisions()).toEqual([]);
   }, 60_000);
 
-  it('says that Stendar did not accept the confirmation when it refuses the assertion', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: browserPath !== undefined,
-      reason: noBrowser,
-    });
-    const harness = await setUp();
-    await harness.page.addPlatformAuthenticator({ verifiesUser: true });
-    await pairPage(harness);
-    await registerPasskey(harness);
-    harness.stendar.refuse('decide', 'assertion-rejected');
-    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+  it.for([
+    ['assertion-rejected', 'Stendar did not accept the confirmation from this phone.'],
+    [
+      'emergency-stop',
+      'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
+    ],
+  ] as const)(
+    'says why Stendar refused an approval with %s',
+    { timeout: 60_000 },
+    async ([code, text], context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+      await pairPage(harness);
+      await registerPasskey(harness);
+      harness.stendar.refuse('decide', code);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
 
-    await harness.page.click('#approve');
-    await harness.page.waitForText('Stendar did not accept the confirmation from this phone.');
+      await harness.page.click('#approve');
+      await harness.page.waitForText(text);
 
-    expect(harness.stendar.decisions()).toEqual([]);
-  }, 60_000);
+      expect(harness.stendar.decisions()).toEqual([]);
+    },
+  );
 
   it('stops everything on a confirmed emergency stop, with no passkey on the phone', async (context) => {
     requireLane(context, {
