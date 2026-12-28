@@ -1,7 +1,8 @@
 import { fork } from 'node:child_process';
 import { addAbortListener, once } from 'node:events';
-import { readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
@@ -43,7 +44,10 @@ export async function runWorkspace(
   using _abort = addAbortListener(signal, () => {
     if (child.connected) child.disconnect();
   });
-  await once(child, 'close');
+  const closed = once(child, 'close');
+  await Promise.race([closed, once(child, 'disconnect')]);
+  if (status === undefined) child.unref();
+  else await closed;
   signal.throwIfAborted();
   if (child.exitCode !== 0 || status === undefined)
     throw new Error('Workspace supervisor failed in ' + command.cwd);
@@ -65,32 +69,59 @@ async function withDescendants(run: () => Promise<number | null>, drained: () =>
   const setChildSubreaper = 36;
   if (libc.functions.prctl(setChildSubreaper, 1n, 0n, 0n, 0n) !== 0)
     throw new Error('Cannot take ownership of detached workspace fixtures');
-  const drain = async () => {
-    const errno = libc.functions.__errno_location();
+  const errno = libc.functions.__errno_location();
+  const reap = (mode: 'poll' | 'wait') => {
     const noHang = 1;
-    for (;;) {
-      const pid = libc.functions.waitpid(-1, null, noHang);
-      if (pid < 0) {
-        const code = getInt32(errno);
-        if (code === constants.errno.ECHILD) break;
-        throw new Error('Cannot verify workspace process cleanup, waitpid errno ' + String(code));
-      }
-      if (pid > 0) continue;
-      const adopted = readdirSync('/proc').flatMap((name) => {
+    const pid = libc.functions.waitpid(-1, null, mode === 'poll' ? noHang : 0);
+    if (pid > 0) return 'reaped';
+    if (pid === 0) return 'pending';
+    const code = getInt32(errno);
+    if (code === constants.errno.ECHILD) return 'empty';
+    if (code === constants.errno.EINTR) return 'interrupted';
+    throw new Error('Cannot verify workspace process cleanup, waitpid errno ' + String(code));
+  };
+  const drain = async () => {
+    const deadline = performance.now() + 2_000;
+    while (performance.now() < deadline) {
+      const state = reap('poll');
+      if (state === 'empty') return;
+      if (state !== 'pending') continue;
+      const adopted = [];
+      for (const name of readdirSync('/proc')) {
+        if (performance.now() >= deadline) break;
         const child = processStat(Number(name));
-        return child?.parentPid === process.pid && processRunning(child) ? [child] : [];
-      });
-      const stopped = await Promise.all(
-        adopted.map((child) => stopProcess(child, { graceMilliseconds: 500 })),
+        if (child?.parentPid === process.pid && processRunning(child)) adopted.push(child);
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      const graceMilliseconds = Math.min(500, remaining / 2);
+      const stopped = await Promise.allSettled(
+        adopted.map((child) => stopProcess(child, { graceMilliseconds })),
       );
-      if (stopped.includes(false)) throw new Error('A detached workspace fixture is still running');
-      if (!adopted.length) await delay(10);
+      if (stopped.some((result) => result.status === 'rejected' || !result.value))
+        throw new Error('A detached workspace fixture is still running');
+      if (!adopted.length) await delay(Math.min(10, remaining));
     }
+    throw new Error('Workspace cleanup deadline expired');
+  };
+  const retainUntilEmpty = async (cause: unknown): Promise<never> => {
+    if (process.connected && process.disconnect) {
+      const disconnected = new Promise<void>((resolve) => {
+        process.once('disconnect', resolve);
+      });
+      process.disconnect();
+      await disconnected;
+    }
+    closeSync(1);
+    closeSync(2);
+    while (reap('wait') !== 'empty') continue;
+    drained();
+    throw cause;
   };
   try {
     return await run();
   } finally {
-    await drain();
+    await drain().catch(retainUntilEmpty);
     drained();
   }
 }
@@ -107,6 +138,7 @@ if (import.meta.main) {
     const status = await withDescendants(
       () => {
         controller.signal.throwIfAborted();
+        writeFileSync(active + '.owner', ownerRecord(), { mode: 0o600 });
         needsDrain = true;
         return runInCheckout({
           name: process.cwd(),

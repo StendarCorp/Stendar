@@ -126,13 +126,17 @@ const kernelPresence = (target: number): 'present' | 'exited' | 'unknown' => {
 
 const exitedGroupMembers = (
   groupId: number,
+  deadline: number,
 ): Map<number, string> | 'running' | 'unknown' | 'interrupted' => {
   const members = new Map<number, string>();
-  const pids = readdirSync('/proc')
+  const entries = readdirSync('/proc');
+  if (performance.now() >= deadline) return 'unknown';
+  const pids = entries
     .map(Number)
     .filter(validPid)
     .sort((a, b) => b - a);
   for (const pid of pids) {
+    if (performance.now() >= deadline) return 'unknown';
     const member = processStat(pid);
     if (!member) return kernelPresence(pid) === 'exited' ? 'interrupted' : 'unknown';
     if (!Number.isSafeInteger(member.processGroup)) return 'unknown';
@@ -145,13 +149,14 @@ const exitedGroupMembers = (
 
 export const processGroupState = (groupId: number): 'running' | 'exited' | 'unknown' => {
   if (!validPid(groupId) || groupId === 1 || process.platform !== 'linux') return 'unknown';
+  const deadline = performance.now() + defaultGraceMilliseconds;
   const presence = kernelPresence(-groupId);
   if (presence !== 'present') return presence;
-  const deadline = performance.now() + defaultGraceMilliseconds;
   let previous: Map<number, string> | undefined;
   try {
     while (performance.now() < deadline) {
-      const current = exitedGroupMembers(groupId);
+      const current = exitedGroupMembers(groupId, deadline);
+      if (performance.now() >= deadline) break;
       if (current === 'running') return 'running';
       if (current === 'unknown') break;
       if (current === 'interrupted') {
@@ -163,7 +168,8 @@ export const processGroupState = (groupId: number): 'running' | 'exited' | 'unkn
       if (previous) {
         if (
           previous.size === current.size &&
-          [...previous].every(([pid, start]) => current.get(pid) === start)
+          [...previous].every(([pid, start]) => current.get(pid) === start) &&
+          performance.now() < deadline
         )
           return 'exited';
         break;

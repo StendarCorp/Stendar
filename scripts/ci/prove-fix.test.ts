@@ -346,6 +346,10 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         }),
       );
       repo.write(
+        'packages/peer/package.json',
+        JSON.stringify({ name: 'peer', private: true, scripts: { test: 'node ../../start.mjs' } }),
+      );
+      repo.write(
         'start.mjs',
         [
           "import { spawn } from 'node:child_process';",
@@ -389,23 +393,24 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         ].join('\n'),
       );
       const head = repo.commit();
-      const launch = (cwd: string) =>
+      const launch = (cwd: string, retry = false) =>
         spawnSync(
           process.execPath,
           [
             join(workspaceRoot, 'scripts/ci/test-runs.ts'),
             join(dirname(cwd), 'proof'),
             'tests/integration/total.test.ts',
+            ...(retry ? ['packages/peer/total.test.ts'] : []),
           ],
           {
             cwd,
-            stdio: 'ignore',
+            encoding: 'utf8',
             timeout: 8_000,
             killSignal: 'SIGKILL',
             env: {
               ...isolatedChildEnvironment(),
               PATH: process.env.PATH,
-              NODE_OPTIONS: '--import=./observe.mjs',
+              NODE_OPTIONS: retry ? '' : '--import=./observe.mjs',
             },
           },
         );
@@ -433,7 +438,9 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         const marker = join(directory, 'active-group-proof-0.owner');
         const fixture = recordProcess(Number(readFileSync(child, 'utf8')));
         assert(fixture);
-        expect(existsSync(marker)).toBe(true);
+        expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
+          pid: processStat(fixture.pid)?.parentPid,
+        });
         writeFileSync(
           join(directory, 'owner'),
           JSON.stringify({
@@ -444,7 +451,7 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         );
         expect(sweep().reason).toBe('full-verifier-passed');
         expect(retained()).toBe(true);
-        expect(launch(checkout).status).toBe(1);
+        expect(launch(checkout, true).status).toBe(1);
         expect(existsSync(late)).toBe(false);
         expect(processRunning(fixture)).toBe(true);
         expect(existsSync(signaled)).toBe(false);

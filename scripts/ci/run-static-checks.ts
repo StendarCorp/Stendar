@@ -236,12 +236,15 @@ const groupInUse = (path: string): boolean => {
 
 export const proofLanes = ['proof-0', 'proof-1'] as const;
 
+export const proofWorkspaceInUse = (directory: string): boolean =>
+  proofLanes.some((lane) => existsSync(join(directory, 'active-group-' + lane + '.owner')));
+
 export const mergedCheckoutInUse = (directory: string): boolean => {
   const parent = dirname(directory);
   const owners = ['static-owner', 'proof-owner'].map((name) => join(parent, name));
   return (
     owners.some((owner) => existsSync(owner) && !deadOwner(owner)) ||
-    proofLanes.some((lane) => existsSync(join(parent, 'active-group-' + lane + '.owner'))) ||
+    proofWorkspaceInUse(parent) ||
     ['tests', 'checks', ...proofLanes].some((lane) =>
       groupInUse(join(parent, 'active-group-' + lane)),
     )

@@ -6,7 +6,7 @@ import { Schema } from 'effect';
 
 import { holdTermination } from '../../control/src/resources/termination.ts';
 import { runWorkspace } from './proof-worker.ts';
-import { ownerRecord, proofLanes } from './run-static-checks.ts';
+import { ownerRecord, proofLanes, proofWorkspaceInUse } from './run-static-checks.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { runLogged } from './logged-run.ts';
 
@@ -276,21 +276,30 @@ export function runTestFiles(
 async function runWorkspaces(report: string, files: readonly string[]) {
   const directory = dirname(report);
   const owner = join(directory, 'proof-owner');
-  writeFileSync(owner, ownerRecord(), { mode: 0o600 });
+  writeFileSync(owner, ownerRecord(), { mode: 0o600, flag: 'wx' });
   const controller = new AbortController();
   const hold = holdTermination(() => controller.abort());
   try {
+    if (proofWorkspaceInUse(directory))
+      throw new Error('A workspace supervisor still owns this checkout');
     const commands = testCommands(process.cwd(), files, report);
     const pending = commands.entries();
     const statuses: number[] = [];
+    let blocked = false;
     const workers = await Promise.allSettled(
       proofLanes.map(async (lane) => {
         for (const [index, command] of pending) {
-          statuses[index] = await runWorkspace(
-            command,
-            join(directory, 'active-group-' + lane),
-            controller.signal,
-          );
+          if (blocked) break;
+          try {
+            statuses[index] = await runWorkspace(
+              command,
+              join(directory, 'active-group-' + lane),
+              controller.signal,
+            );
+          } catch (cause) {
+            blocked = true;
+            throw cause;
+          }
         }
       }),
     );
