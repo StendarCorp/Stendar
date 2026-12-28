@@ -38,7 +38,12 @@ import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
 import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
-import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
+import {
+  scenarioApplies,
+  type InvariantResult,
+  type RunVerifierInput,
+  type ScenarioModule,
+} from '../src/types.js';
 import { matching } from '../../../tests/matchers.js';
 import {
   processRunning,
@@ -162,6 +167,7 @@ async function reservePort(): Promise<number> {
 async function withFailedLivenessRead<T>(
   target: () => number | undefined,
   run: (denied: Promise<number>) => Promise<T>,
+  failure: 'denied' | 'missing' | 'malformed' = 'denied',
 ) {
   const read = fs.readFileSync;
   let rejected: number | undefined;
@@ -175,6 +181,9 @@ async function withFailedLivenessRead<T>(
         if (pid !== undefined && path === `/proc/${pid}/stat`) {
           rejected = pid;
           denied.resolve(pid);
+          if (failure === 'malformed') return Buffer.from('invalid process statistics');
+          if (failure === 'missing')
+            throw Object.assign(new Error('missing stat'), { code: 'ENOENT' });
           throw Object.assign(new Error('cannot observe launched process'), { code: 'EACCES' });
         }
       }
@@ -2009,7 +2018,7 @@ describe('verify-stendar verification launch groups', () => {
     expect(existsSync(scratch)).toBe(false);
   });
 
-  it.each(['present', 'absent', 'unreadable'])(
+  it.each(['present', 'absent', 'unreadable', 'missing stat'])(
     'blocks a second mount after partial namespace launch with PID record %s',
     async (observation) => {
       const recorded = observation !== 'absent';
@@ -2072,10 +2081,11 @@ describe('verify-stendar verification launch groups', () => {
           },
         );
       const { result, rejected } =
-        observation === 'unreadable'
+        observation === 'unreadable' || observation === 'missing stat'
           ? await withFailedLivenessRead(
               () => positivePidIn(join(scratch, 'first', 'coinbase', 'daemon.pid')),
               verify,
+              observation === 'missing stat' ? 'missing' : 'denied',
             )
           : { result: await verify(), rejected: undefined };
       const pids = readdirSync(evidence)
@@ -2086,10 +2096,13 @@ describe('verify-stendar verification launch groups', () => {
       expect(opened).toEqual([join(scratch, 'first', 'coinbase')]);
       const pid = pids[0]!;
       expect(result.exitCode).toBe(1);
-      if (observation === 'unreadable') expect(rejected).toBe(pid);
+      if (observation === 'unreadable' || observation === 'missing stat')
+        expect(rejected).toBe(pid);
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('completed')]);
       expect(result.summary.cleanup).toBe(
-        observation === 'present' ? 'refused-signal' : 'unresolved-launch',
+        observation === 'present' || observation === 'missing stat'
+          ? 'refused-signal'
+          : 'unresolved-launch',
       );
       expect(result.refusedSignals).toEqual(recorded ? [pid] : []);
       expect(processRunning(pid)).toBe(true);
@@ -2194,14 +2207,48 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
+  it('confirms release after an inconclusive first process observation during shutdown', async () => {
+    const evidence = temporaryDirectory();
+    const signals = join(evidence, 'signals');
+    let target: number | undefined;
+    const { result, rejected } = await withFailedLivenessRead(
+      () => target,
+      () =>
+        runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          daemonEnvironment: { STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals },
+          scenarios: [
+            scenario('shutdown', ['ready'], async ({ daemonPid }) => {
+              remember(daemonPid);
+              target = daemonPid;
+              return [passed('ready')];
+            }),
+          ],
+        }),
+      'malformed',
+    );
+    expect(rejected).toBeDefined();
+    expect(rejected).toBe(target);
+    expect(result.summary.cleanup).toBe('released');
+    expect(processRunning(Number(target))).toBe(false);
+    expect(readFileSync(signals, 'utf8').trim()).toBe('SIGTERM ' + String(target));
+  });
+
   it.each([
     { fault: 'stale record', error: 'stendar daemon start exited 4' },
     { fault: 'command overflow', error: 'product command output exceeded the byte limit' },
     { fault: 'log append', error: 'EISDIR' },
     { fault: 'startup timeout', error: 'daemon start timed out' },
-  ])(
+    { fault: 'failed but live', error: 'stendar daemon start exited 4', observation: 'missing' },
+    {
+      fault: 'error after start',
+      error: 'stendar daemon start exited 4',
+      observation: 'malformed',
+    },
+  ] as const)(
     'accounts for a detached replacement after a production restart fails by $fault',
-    async ({ fault, error }) => {
+    async (failure) => {
+      const { fault, error } = failure;
       const evidence = temporaryDirectory();
       const scratch = temporaryDirectory();
       const launches = join(evidence, 'launches');
@@ -2212,7 +2259,7 @@ describe('verify-stendar verification launch groups', () => {
       let before: ReturnType<typeof readDaemonRunRecord> | undefined;
       let afterStop = false;
       try {
-        const result = await runVerifier({
+        const input: RunVerifierInput = {
           ...groupInput(packageRoot, evidence, scratch),
           ...(fault === 'startup timeout'
             ? { startupTimeoutMs: 1_500, signal: AbortSignal.timeout(5_000) }
@@ -2254,11 +2301,23 @@ describe('verify-stendar verification launch groups', () => {
               }),
             ),
           ],
-        });
+        };
+        const verify = () => runVerifier(input);
+        const replacementPid = () => {
+          if (before?.kind !== 'present' || !('pid' in before.record)) return undefined;
+          const now = readDaemonRunRecord(state);
+          if (now.kind !== 'present' || !('pid' in now.record)) return undefined;
+          return now.record.pid === before.record.pid ? undefined : now.record.pid;
+        };
+        const { result, rejected } =
+          'observation' in failure
+            ? await withFailedLivenessRead(replacementPid, verify, failure.observation)
+            : { result: await verify(), rejected: undefined };
         const production = () => readEnvironmentLog(launches).filter((row) => !row.config);
         await expect.poll(() => production().length, { timeout: 5_000 }).toBe(2);
         const [initial, replacement] = production().map((row) => row.pid);
         expect(before).toMatchObject({ kind: 'present', record: { pid: initial } });
+        if ('observation' in failure) expect(rejected).toBe(replacement);
         const stale = fault === 'stale record';
         if (stale) expect(readDaemonRunRecord(state)).toEqual(before);
         else
@@ -2287,7 +2346,7 @@ describe('verify-stendar verification launch groups', () => {
         }).toEqual({
           afterStop: false,
           launches: 5,
-          cleanup: stale ? 'unresolved-launch' : 'refused-signal',
+          cleanup: stale || fault === 'failed but live' ? 'unresolved-launch' : 'refused-signal',
           refused: stale ? [] : [replacement],
         });
         expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
@@ -2311,6 +2370,62 @@ describe('verify-stendar verification launch groups', () => {
       }
     },
   );
+
+  it('fails a restart that closes successfully after the deadline and releases the owned replacement', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const launches = join(evidence, 'launches');
+    const signals = join(evidence, 'signals');
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        startupTimeoutMs: 1_500,
+        signal: AbortSignal.timeout(5_000),
+        requiredEndStates: [],
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+          STENDAR_VERIFY_FAKE_RESTART_FAILURE: 'late success',
+        },
+        scenarios: [
+          scenario('restart', ['ready'], async (context) => {
+            await context.restartDaemon();
+            return [passed('ready')];
+          }),
+          verificationScenario('peer', ['peer-ready'], async () => [passed('peer-ready')]),
+        ],
+      });
+      const launched = readEnvironmentLog(launches);
+      const production = launched.filter((row) => !row.config);
+      expect(production).toHaveLength(2);
+      expect(readFileSync(join(evidence, 'daemon.stdout.log'), 'utf8')).toContain(
+        'closing successfully after SIGTERM',
+      );
+      expect(readDaemonRunRecord(join(scratch, 'state'))).toMatchObject({
+        kind: 'present',
+        record: { pid: production[1]?.pid, end: { kind: 'started' } },
+      });
+      expect(result.summary.scenarios[0]?.invariants).toEqual([
+        { id: 'ready', status: 'failed', detail: 'stendar daemon start timed out' },
+      ]);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer-ready')]);
+      expect(readJsonRecord(join(evidence, 'peer.result.json'))).toEqual({
+        name: 'peer',
+        invariants: [passed('peer-ready')],
+      });
+      expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+        cleanup: 'released',
+        refusedSignals: [],
+      });
+      expect(launched.filter((row) => processRunning(row.pid))).toEqual([]);
+      expect(readFileSync(signals, 'utf8').trim().split('\n').sort()).toEqual(
+        launched.map((row) => 'SIGTERM ' + String(row.pid)).sort(),
+      );
+    } finally {
+      for (const row of readEnvironmentLog(launches)) remember(row.pid);
+    }
+  });
 
   it.each(['failed and exited', 'failed but live'])(
     'distinguishes a failed restart with a fresh PID that %s before scheduling the next group',

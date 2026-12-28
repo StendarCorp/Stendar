@@ -590,15 +590,17 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
   it('retains a merged checkout while either installed worker survives its killed runner', async () => {
     const repo = divergedRepository();
     const out = outputs();
-    const step = (name: string, file: string, other: string) => `      - name: ${name}
+    const step = (name: string, file: string) => `      - name: ${name}
         run: |
-          echo "$$" > "${out}/${file}"
-          for i in {1..200}; do
-            if test -e "${out}/${other}"; then break; fi
-            sleep 0.02
-          done
-          test -e "${out}/${other}"
+          printf '%s' "$$" > "${out}/${file}"
           if test "${file}" = checks; then
+            for lane in checks tests; do
+              for i in {1..200}; do
+                if test -s "${out}/$lane" && cmp -s "${out}/$lane" "../active-group-$lane"; then break; fi
+                sleep 0.02
+              done
+              cmp "${out}/$lane" "../active-group-$lane"
+            done
             grep -aq 'scripts/ci/run-static-checks.ts' "/proc/$PPID/cmdline"
             kill -KILL "$PPID"
           fi
@@ -613,8 +615,8 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       workflowWith(
         setup,
         install +
-          step('Installed check', 'checks', 'tests') +
-          step('Test the Doctor and MCP documentation against the workspace', 'tests', 'checks'),
+          step('Installed check', 'checks') +
+          step('Test the Doctor and MCP documentation against the workspace', 'tests'),
         setup,
       ),
     );
@@ -649,6 +651,8 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       const checks = observed('checks');
       const tests = observed('tests');
       assert(checks && tests);
+      expect(readFileSync(join(directory, 'active-group-checks'), 'utf8')).toBe(String(checks.pid));
+      expect(readFileSync(join(directory, 'active-group-tests'), 'utf8')).toBe(String(tests.pid));
       writeFileSync(
         join(directory, 'owner'),
         JSON.stringify({

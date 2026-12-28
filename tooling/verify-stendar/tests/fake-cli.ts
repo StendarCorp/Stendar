@@ -62,7 +62,14 @@ const launch = (directory: string): number => {
     end: failed ? { kind: 'failed_to_start', reason: 'untyped' } : { kind: 'started' },
   });
   if (exited) child.ref();
-  if (failed) return 4;
+  if (failed || fault === 'error after start') return 4;
+  if (fault === 'late success') {
+    child.ref();
+    process.once('SIGTERM', () => {
+      process.stdout.write('closing successfully after SIGTERM\n');
+      child.unref();
+    });
+  }
   if (fault === 'command overflow') process.stdout.write('x'.repeat(1_048_577));
   process.stdout.write(`fake ${launcher.slice(0, 2).join(' ')} started ${child.pid}\n`);
   if (fault === 'startup timeout') child.ref();
