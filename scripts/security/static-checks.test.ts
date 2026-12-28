@@ -743,17 +743,28 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(failure.message).toMatch(/EEXIST/u);
   }, 30_000);
 
-  it('rechecks a stopped group when an unrelated process disappears during checkout recovery', async () => {
+  it('rechecks a stopped group as unrelated processes disappear during checkout recovery', async () => {
     const { repo, directory, sweep } = await recoveryCheckout();
     const child = join(directory, 'unrelated');
-    const other = spawn('bash', ['-c', 'sleep 45 & echo $! > "$1"; wait', 'other', child], {
-      detached: true,
-      stdio: 'ignore',
-    });
+    const other = spawn(
+      'bash',
+      ['-c', 'for i in {1..4}; do sleep 45 & echo $!; done > "$1"; wait', 'other', child],
+      {
+        detached: true,
+        stdio: 'ignore',
+      },
+    );
     try {
-      await expect.poll(() => existsSync(child)).toBe(true);
-      const unrelated = recordProcess(Number(readFileSync(child, 'utf8')));
-      assert(unrelated);
+      const children = () =>
+        existsSync(child) ? readFileSync(child, 'utf8').trim().split('\n') : [];
+      await expect.poll(children).toHaveLength(4);
+      const unrelated = new Map(
+        children().map((value) => {
+          const record = recordProcess(Number(value));
+          assert(record);
+          return [record.pid, record];
+        }),
+      );
       const stopped = spawn('true', { detached: true, stdio: 'ignore' });
       const pid = stopped.pid;
       assert(pid);
@@ -761,22 +772,22 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       try {
         waitForZombie(pid);
         writeFileSync(join(directory, 'active-group-tests'), String(pid));
-        let vanished = false;
         using _fault = interceptStat((observed) => {
-          if (observed !== unrelated.pid || vanished) return undefined;
-          vanished = true;
-          signalProcess(unrelated, 'SIGTERM');
+          const record = unrelated.get(observed);
+          if (!record) return undefined;
+          unrelated.delete(observed);
+          signalProcess(record, 'SIGTERM');
           const wait = spawnSync('bash', [
             '-c',
             'for i in {1..250}; do if ! test -d "/proc/$1"; then exit 0; fi; sleep 0.01; done; exit 1',
             'observe',
-            String(unrelated.pid),
+            String(record.pid),
           ]);
           expect(wait.status).toBe(0);
           return undefined;
         });
         expect(sweep().reason).toBe('full-verifier-passed');
-        expect(vanished).toBe(true);
+        expect(unrelated.size).toBe(0);
         expect(worktrees(repo.cwd)).toHaveLength(1);
       } finally {
         await closed;
