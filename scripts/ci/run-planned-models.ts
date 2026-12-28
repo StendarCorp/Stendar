@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { Schema } from 'effect';
+import * as Schema from 'effect/Schema';
 import { declarationsOf } from '../../formal/declarations.ts';
 import {
   decodeModelRegistry,
@@ -26,7 +26,7 @@ import {
   requireKeptSetting,
   requireProtectedModels,
 } from './protected-models.ts';
-import { mergedTree, reviewGit, reviewGitText } from './review-git.ts';
+import { mergedTree, reviewGit, reviewGitText, reviewReader } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -40,17 +40,16 @@ const plan = Schema.decodeUnknownSync(
 
 const registryPath = 'formal/models.json';
 
-function readBlob(tree: string, path: string) {
-  const entry = reviewGitText(process.cwd(), 'ls-tree', tree, '--', path);
-  if (!entry) return undefined;
-  if (!/^100(?:644|755) blob /.test(entry))
-    throw new Error('Expected a regular model input: ' + path);
-  return reviewGit(process.cwd(), 'show', tree + ':' + path);
-}
+const reader = reviewReader(process.cwd());
+const blobs = new Map<string, Buffer>();
 
 function requireBlob(tree: string, path: string) {
-  const blob = readBlob(tree, path);
-  if (blob === undefined) throw new Error('Missing regular model input: ' + path);
+  const entry = reader.entries(tree).get(path);
+  if (!entry) throw new Error('Missing regular model input: ' + path);
+  const oid = /^100(?:644|755) blob ([a-f0-9]+)$/u.exec(entry)?.[1];
+  if (!oid) throw new Error('Expected a regular model input: ' + path);
+  const blob = blobs.get(oid) ?? reviewGit(process.cwd(), 'cat-file', 'blob', oid);
+  blobs.set(oid, blob);
   return blob;
 }
 
@@ -105,17 +104,14 @@ async function requireSoundSettings(
   for (const path of paths) readSetting(path, textIn(trees.landing, path));
   const protectedPaths = before === undefined ? [] : settingPaths(before);
   const same = (path: string) => textIn(trees.base, path) === textIn(trees.landing, path);
-  if (
-    paths.length === 0 ||
-    (before !== undefined &&
-      same(after.model) &&
-      paths.every((path) => protectedPaths.includes(path) && same(path)))
-  )
-    return;
+  if (paths.length === 0) return;
+  const sameModel = before !== undefined && same(after.model);
+  if (sameModel && paths.every((path) => protectedPaths.includes(path) && same(path))) return;
   const jar = await toolJar();
+  const proposed = declaredIn(jar, trees.landing, after);
   const [model, modelBefore] = await Promise.all([
-    declaredIn(jar, trees.landing, after),
-    before === undefined ? undefined : declaredIn(jar, trees.base, before),
+    proposed,
+    before === undefined ? undefined : sameModel ? proposed : declaredIn(jar, trees.base, before),
   ]);
   for (const path of paths) {
     const setting = { path, source: textIn(trees.landing, path), model };

@@ -26,9 +26,34 @@ afterAll(() => {
 
 const lightJava = mkdtempSync(join(tmpdir(), 'planned-model-java-'));
 directories.push(lightJava);
+const supportsArchive = execFileSync('java', ['-XX:+PrintFlagsFinal', '-version'], {
+  encoding: 'utf8',
+  stdio: ['ignore', 'pipe', 'ignore'],
+}).includes('ArchiveClassesAtExit');
+writeFileSync(join(lightJava, 'jar'), jar);
+const archiveClasses = `set -- -Xlog:cds=off:stdout -Xlog:cds=warning:stderr "$@"
+for arg do
+  if [ "$previous" = "-cp" ] && [ "$arg" != "$(cat "$cache/jar")" ]; then break; fi
+  previous="$arg"
+  case "$arg" in
+    tla2sany.xml.XMLExporter|tlc2.TLC)
+      archive="$cache/$arg.jsa"
+      if [ -f "$archive" ]; then exec java "-XX:SharedArchiveFile=$archive" "$@"; fi
+      java "-XX:ArchiveClassesAtExit=$archive.$$" "$@" || exit $?
+      if [ -f "$archive.$$" ]; then mv "$archive.$$" "$archive"; fi
+      exit 0
+      ;;
+  esac
+done`;
 writeFileSync(
   join(lightJava, 'java'),
-  '#!/bin/sh\nPATH="${PATH#*:}"\nexec java -XX:ActiveProcessorCount=1 -XX:+PerfDisableSharedMem -XX:TieredStopAtLevel=1 -XX:+UseSerialGC "$@"\n',
+  `#!/bin/sh
+cache="\${PATH%%:*}"
+PATH="\${PATH#*:}"
+set -- -XX:ActiveProcessorCount=1 -XX:+PerfDisableSharedMem -XX:TieredStopAtLevel=1 -XX:+UseSerialGC "$@"
+${supportsArchive ? archiveClasses : ''}
+exec java "$@"
+`,
   { mode: 0o755 },
 );
 const toolPath = `${lightJava}:${process.env.PATH}`;

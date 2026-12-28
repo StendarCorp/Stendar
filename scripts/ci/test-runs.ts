@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { Schema } from 'effect';
 
+import { holdTermination } from '../../control/src/resources/termination.ts';
+import { ownerRecord, proofLanes, runInCheckout } from './run-static-checks.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { runLogged } from './logged-run.ts';
 
@@ -185,23 +187,100 @@ export function testGroups(tree: string, files: readonly string[]) {
   return groups;
 }
 
-export function runTestFiles(
-  { tree, files, report, log }: TestRunInput,
-  env: NodeJS.ProcessEnv,
-): readonly TestRun[] {
-  const groups = testGroups(tree, files);
-  return [...groups].map(([workspace, group], index) => {
+function testCommands(tree: string, files: readonly string[], report: string) {
+  return [...testGroups(tree, files)].map(([workspace, group], index) => {
     const groupReport = reportOf(report, index);
     const prefix = workspace ? `${workspace}/` : '';
-    const { status } = pnpmIn(
-      [
+    return {
+      cwd: join(tree, workspace),
+      args: [
         'run',
         workspace ? 'test' : 'test:integration',
         ...group.map((file) => file.slice(prefix.length)),
         ...reportTo(groupReport),
       ],
-      env,
-    )({ tree: join(tree, workspace), log });
-    return readTestRun({ tree, files: group, report: groupReport, status });
+      files: group,
+      report: groupReport,
+    };
   });
+}
+
+const readStatuses = Schema.decodeUnknownSync(Schema.Array(Schema.Number));
+
+export function runTestFiles(
+  { tree, files, report, log }: TestRunInput,
+  env: NodeJS.ProcessEnv,
+): readonly TestRun[] {
+  const commands = testCommands(tree, files, report);
+  if (commands.length <= 1)
+    return commands.map((command) => {
+      const { status } = pnpmIn(command.args, env)({ tree: command.cwd, log });
+      return readTestRun({ tree, files: command.files, report: command.report, status });
+    });
+  const result = runLogged({
+    log,
+    append: true,
+    run: (descriptor) =>
+      spawnSync(process.execPath, [import.meta.filename, report, ...files], {
+        cwd: tree,
+        env,
+        stdio: ['ignore', 'pipe', descriptor],
+        encoding: 'utf8',
+      }),
+  });
+  if (result.status !== 0)
+    throw new Error('Workspace test runner failed. See ' + log, { cause: result.error });
+  const statuses = readStatuses(JSON.parse(result.stdout));
+  if (statuses.length !== commands.length) throw new Error('Incomplete workspace test statuses');
+  return commands.map((command, index) =>
+    readTestRun({
+      tree,
+      files: command.files,
+      report: command.report,
+      status: statuses[index] ?? null,
+    }),
+  );
+}
+
+async function runWorkspaces(report: string, files: readonly string[]) {
+  const directory = dirname(report);
+  const owner = join(directory, 'proof-owner');
+  writeFileSync(owner, ownerRecord(), { mode: 0o600 });
+  const controller = new AbortController();
+  const hold = holdTermination(() => controller.abort());
+  try {
+    const commands = testCommands(process.cwd(), files, report);
+    const pending = commands.entries();
+    const statuses: (number | null)[] = [];
+    const workers = await Promise.allSettled(
+      proofLanes.map(async (lane) => {
+        for (const [index, command] of pending) {
+          controller.signal.throwIfAborted();
+          statuses[index] = await runInCheckout({
+            name: command.cwd,
+            command: 'corepack',
+            args: ['pnpm', ...command.args],
+            cwd: command.cwd,
+            env: process.env,
+            active: join(directory, 'active-group-' + lane),
+            signal: controller.signal,
+            stdio: ['ignore', 2, 2],
+          });
+        }
+      }),
+    );
+    for (const worker of workers) if (worker.status === 'rejected') throw worker.reason;
+    controller.signal.throwIfAborted();
+    if (statuses.includes(null)) throw new Error('A workspace test command did not exit normally');
+    process.stdout.write(JSON.stringify(statuses));
+  } finally {
+    hold.release();
+    rmSync(owner);
+  }
+}
+
+if (import.meta.main) {
+  const [report, ...files] = process.argv.slice(2);
+  if (!report || !files.length) throw new Error('Expected a report path and test files');
+  await runWorkspaces(report, files);
 }

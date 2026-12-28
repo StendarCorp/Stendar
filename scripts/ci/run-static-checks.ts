@@ -227,12 +227,16 @@ const groupInUse = (path: string): boolean => {
   });
 };
 
+export const proofLanes = ['proof-0', 'proof-1'] as const;
+
 export const mergedCheckoutInUse = (directory: string): boolean => {
   const parent = dirname(directory);
-  const runner = join(parent, 'static-owner');
+  const owners = ['static-owner', 'proof-owner'].map((name) => join(parent, name));
   return (
-    (existsSync(runner) && !deadOwner(runner)) ||
-    ['tests', 'checks'].some((lane) => groupInUse(join(parent, 'active-group-' + lane)))
+    owners.some((owner) => existsSync(owner) && !deadOwner(owner)) ||
+    ['tests', 'checks', ...proofLanes].some((lane) =>
+      groupInUse(join(parent, 'active-group-' + lane)),
+    )
   );
 };
 
@@ -456,21 +460,49 @@ async function runCheck(
   for (const [name, commit] of Object.entries(check.commits)) env[name] = compared[commit];
   const active =
     !check.packages && checkout.directory ? activeGroupFile(checkout.directory) : installedGroup;
+  return (
+    (await runInCheckout({
+      name: check.name,
+      command: 'bash',
+      args: ['-e', '-o', 'pipefail', '-c', check.run],
+      cwd: checkout.directory,
+      env,
+      signal,
+      active,
+      stdio: 'inherit',
+    })) === 0
+  );
+}
+
+export async function runInCheckout({
+  name,
+  command,
+  args,
+  cwd,
+  env,
+  signal,
+  active,
+  stdio,
+}: {
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string | undefined;
+  readonly env: NodeJS.ProcessEnv;
+  readonly signal: AbortSignal;
+  readonly active: string | undefined;
+  readonly stdio: 'inherit' | ['ignore', number, number];
+}): Promise<number | null> {
   if (active) writeFileSync(active, 'starting', { mode: 0o600 });
   const group = process.platform === 'linux';
-  const child = spawn('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
-    cwd: checkout.directory,
-    env,
-    stdio: 'inherit',
-    detached: group,
-  });
-  const outcome = Promise.withResolvers<boolean>();
+  const child = spawn(command, args, { cwd, env, stdio, detached: group });
+  const outcome = Promise.withResolvers<number | null>();
   child.once('error', (error) => {
-    process.stderr.write(`${check.name}: ${error.message}\n`);
-    outcome.resolve(false);
+    process.stderr.write(`${name}: ${error.message}\n`);
+    outcome.resolve(null);
   });
-  child.once('close', (status) => outcome.resolve(status === 0));
-  const abort = addAbortListener(signal, () => outcome.resolve(false));
+  child.once('close', (status) => outcome.resolve(status));
+  const abort = addAbortListener(signal, () => outcome.resolve(null));
   try {
     if (active && child.pid !== undefined) writeFileSync(active, String(child.pid));
     return await outcome.promise;

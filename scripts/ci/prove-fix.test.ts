@@ -158,7 +158,7 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
           `const events = ${JSON.stringify(events)};`,
           "it('adds two amounts', async () => {",
           `  appendFileSync(events, '${index}');`,
-          "  for (let i = 0; i < 100 && readFileSync(events, 'utf8').length < 2; i++) await wait(20);",
+          "  for (let i = 0; i < 175 && readFileSync(events, 'utf8').length < 2; i++) await wait(20);",
           "  appendFileSync(events, '.');",
           `  expect(total(1, 2)).toBe(${index === 0 ? 4 : 3});`,
           '});',
@@ -177,7 +177,7 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         }),
       ),
     );
-    expect(readFileSync(events, 'utf8').slice(0, 2)).toMatch(/^(01|10)$/u);
+    expect(readFileSync(events, 'utf8')).toMatch(/^(01|10)\.(\.2|2\.)\.$/u);
   }, 30_000);
 
   it('proves a fix whose test fails by assertion on the base twice and passes on the merged tree', () => {

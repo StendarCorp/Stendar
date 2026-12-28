@@ -195,6 +195,7 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
         env: {
           ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
+          NODE_COMPILE_CACHE: join(shared, 'node-cache'),
           STENDAR_REVIEW_FIX_PROOF: json,
         },
       });

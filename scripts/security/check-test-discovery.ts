@@ -3,7 +3,6 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path, { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
-import { createVitest, parseCLI } from 'vitest/node';
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
 import { isolatedHomeSetup } from '../../tests/isolated-home.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
@@ -157,6 +156,7 @@ async function discoverVitest({
   readonly repoRoot: string;
   readonly args: readonly string[];
 }): Promise<Discovery> {
+  const { createVitest, parseCLI } = await import('vitest/node');
   const { filter, options } = parseCLI([...args]);
   if (options.json || options.outputFile) {
     throw new Error(

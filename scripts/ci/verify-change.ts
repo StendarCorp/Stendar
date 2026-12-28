@@ -885,7 +885,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
   if (scratch) {
     try {
       if (mergedCheckoutInUse(scratch))
-        throw new Error('Static checks may still use the merged checkout');
+        throw new Error('Verification workers may still use the merged checkout');
       git('worktree', 'remove', '--force', scratch);
     } catch {
       if (result.status !== 'failed') result.reason = 'merged-cleanup-failed';

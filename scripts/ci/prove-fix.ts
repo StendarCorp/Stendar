@@ -10,7 +10,7 @@ import { firstParentMessages, trailerValuesInMessage } from './change-trailers.t
 import { shownRun } from './model-replays.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 import { reviewReader, type ReviewReader } from './review-git.ts';
-import { withoutImplicitInstall } from './run-static-checks.ts';
+import { mergedCheckoutInUse, withoutImplicitInstall } from './run-static-checks.ts';
 import {
   pnpmIn,
   readTestRun,
@@ -444,8 +444,11 @@ export function proveFix({
     const second = repeat.length ? replay(repeat, 2) : [];
     return outcome(judgeFixProof({ head: headRun, base: [first, second] }));
   };
-  const removeBase = () =>
-    spawnSync('git', ['worktree', 'remove', '--force', baseTree], { cwd, encoding: 'utf8' });
+  const removeBase = () => {
+    if (mergedCheckoutInUse(baseTree))
+      throw new Error('The base checkout still has active workers');
+    return spawnSync('git', ['worktree', 'remove', '--force', baseTree], { cwd, encoding: 'utf8' });
+  };
   let proof: FixProof;
   try {
     proof = onBase();
