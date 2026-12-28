@@ -207,6 +207,7 @@ const appOutcomeTexts = (actionId: string) => ({
   not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${posixWord(actionId)}\` to see where it stands.`,
   retry: 'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
   not_decided: `Nothing was decided. Decide with \`${decideCommand(actionId)}\` or in your messaging channel.`,
+  nothing_decided: `Nothing was decided. Run \`stendar actions show ${posixWord(actionId)}\` to see where this action stands.`,
 });
 
 const ClientFactsSchema = z.object({

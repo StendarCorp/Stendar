@@ -1,8 +1,8 @@
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { Buffer } from 'node:buffer';
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Effect, Fiber } from 'effect';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
 import { readActiveProposalAssignment } from '@stendar/control/authority/proposals/assembly';
@@ -2072,6 +2072,59 @@ describe('pushing to a paired phone when a proposal starts waiting', () => {
         evidence: matching.objectContaining({ reason: 'push_service_refused' }),
       },
     ]);
+  });
+
+  it('answers no phone and pushes nothing while a stop cannot be read, and keeps trying until it can be read again', async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([], async ({ harness, service, start, turn }) => {
+      const { channelId, phones, financial } = harness;
+      const warnings: string[] = [];
+      const push = start({
+        logWarning: (warning) => {
+          warnings.push(warning);
+        },
+      });
+      await run(harness.decisions.stopFromPhone({ channelId, stopId: stopId() }));
+      await resumeEverything(harness);
+      await harness.settings(decisionSettings({ kind: 'reject' }));
+      await turn(receiver.subscription());
+      await run(push.pass);
+      const action = await harness.propose('waiting');
+      const nameStopper = (actor: string) =>
+        damageStopFacts(
+          financial,
+          `UPDATE ${restrictionsTable} SET actor_id = ? WHERE sequence = 1`,
+          [actor],
+        );
+      await nameStopper('');
+      const failureOf = <A, E>(program: Effect.Effect<A, E>) => run(Effect.flip(program));
+      const failures = [
+        await failureOf(phones.listWaitingProposals({ channelId })),
+        await failureOf(phones.readDecisionMaterial({ channelId, actionId: action.record.id })),
+        await failureOf(
+          harness.decisions.beginDecision({
+            channelId,
+            actionId: action.record.id,
+            outcome: 'reject',
+          }),
+        ),
+      ];
+      const loop = Effect.runFork(push.run);
+      await vi.waitFor(() => expect(warnings).toHaveLength(1), { timeout: 10_000 });
+      const pushedMeanwhile = service.sent.length;
+      await nameStopper(enrolledHuman);
+      await vi.waitFor(() => expect(service.sent).toHaveLength(1), { timeout: 10_000 });
+      await run(Fiber.interrupt(loop));
+      return { failures, pushedMeanwhile, warning: warnings[0] };
+    });
+
+    expect(result).toEqual({
+      failures: Array.from({ length: 3 }, (): unknown =>
+        matching.objectContaining({ _tag: 'StorageTransactionError', kind: 'operation-failed' }),
+      ),
+      pushedMeanwhile: 0,
+      warning: matching.stringContaining('the next pass retries'),
+    });
   });
 
   it('waits before trying a failed push again instead of sending on every pass', async () => {

@@ -908,7 +908,7 @@ describe('kernel action worker', () => {
     });
   });
 
-  it('starts nothing that a stop takes during a pass with many actions left, ends none of it, and runs new work and a cancellation request', async () => {
+  it('starts nothing that a stop takes during a pass with many actions left, ends none of it, gives back what the start it interrupted had taken, and runs new work and a cancellation request', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
       const grant = await createGrant(harness);
@@ -947,10 +947,13 @@ describe('kernel action worker', () => {
           [executingId],
         ),
       ).toEqual([{ state: 'scheduled', version: 1, actions: waiting.length }]);
+      const kept: unknown[] = [];
       for (const { record } of waiting) {
-        expect(await claimStatuses(harness, record.id)).not.toContain('active');
-        expect(await reservationStatuses(harness, record.id)).not.toContain('active');
+        const claims = await claimStatuses(harness, record.id);
+        const reservations = await reservationStatuses(harness, record.id);
+        if (claims.length + reservations.length > 0) kept.push({ claims, reservations });
       }
+      expect(kept).toEqual([{ claims: ['released'], reservations: ['released'] }]);
 
       const { action: fresh } = await scheduleExchange(harness, { grant, caller: 'caller-new' });
       expect(await Effect.runPromise(worker.runActionWorkerPass(workerInput(fence)))).toEqual({

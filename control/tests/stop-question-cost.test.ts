@@ -78,6 +78,8 @@ describe('what a page of the proposals to decide reads', () => {
   it('fills the page with the free proposals behind many held ones, reads the stops once, and reads on in large steps', async () => {
     await withStops(async (harness) => {
       await proposeMore(harness, 'free', pageLimit);
+      harness.readings.wallClockMilliseconds += 1_000;
+      harness.readings.monotonicMilliseconds += 1_000;
       await proposeMore(harness, 'held', 120, venueB);
       await recordStopAlone(harness, elsewhere, 'stop-key-1');
 

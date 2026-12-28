@@ -2,7 +2,6 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActionId } from '@stendar/control/actions';
 import { createActionsOwner, transitionAction } from '@stendar/control/actions/assembly';
-import { EmergencyStoredFactError } from '@stendar/control/authority/emergency/assembly';
 import { listActiveProposalAssignmentsForHuman } from '@stendar/control/authority/proposals/assembly';
 import { matching } from '../../tests/matchers.js';
 import {
@@ -115,7 +114,10 @@ describe('work beside a record of the stops that cannot be read', () => {
     await twoWaiting(async (harness) => {
       await breakAStop(harness);
 
-      await expect(toDecide(harness)).rejects.toThrow(EmergencyStoredFactError);
+      await expect(toDecide(harness)).rejects.toMatchObject({
+        _tag: 'StorageTransactionError',
+        cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' },
+      });
     });
   });
 

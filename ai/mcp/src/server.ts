@@ -1776,25 +1776,23 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     state: CardState,
     choice: CardChoice,
     signal: AbortSignal,
-  ): Promise<CardOutcome> => {
-    const relayed = await withRuntime(config, signal, async (client) =>
-      relayCardAnswer({ relay: await cardSession(client), state, choice }),
-    );
-    return 'kind' in relayed ? relayed : { kind: 'not_decided', reason: 'not_sent' };
+    shownInApp = false,
+  ): Promise<{ readonly card: CardOutcome; readonly next: NextStep | null }> => {
+    const relayed = await withRuntime(config, signal, async (client) => {
+      const relay = await cardSession(client);
+      const card = await relayCardAnswer({ relay, state, choice });
+      const asks = !endedOnCard(card) && (await readCard({ ...state, relay })).kind === 'ask';
+      return { card, next: asks ? proposalNext(state.proposal, shownInApp) : null };
+    });
+    return 'card' in relayed
+      ? relayed
+      : { card: { kind: 'not_decided', reason: 'not_sent' }, next: null };
   };
-  const answeredCard = async (state: CardState, context: ServerContext) => {
-    const card = await relayedCard(
-      state,
-      cardChoice(context.mcpReq.inputResponses),
-      context.mcpReq.signal,
-    );
-    return {
-      outcome: 'succeeded' as const,
-      result: state.proposal,
-      next: endedOnCard(card) ? null : proposalNext(state.proposal),
-      card,
-    };
-  };
+  const answeredCard = async (state: CardState, context: ServerContext) => ({
+    outcome: 'succeeded' as const,
+    result: state.proposal,
+    ...(await relayedCard(state, cardChoice(context.mcpReq.inputResponses), context.mcpReq.signal)),
+  });
   const answeredAppCard = async (answer: AppCardAnswer, context: ServerContext) => {
     const identity = {
       tool: APP_CARD_ANSWER_TOOL,
@@ -1811,16 +1809,10 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         next: null,
       };
     }
-    const { state } = read;
-    const card = await relayedCard(
-      state,
-      { kind: 'answer', answer: answer.decision },
-      context.mcpReq.signal,
-    );
+    const choice = { kind: 'answer', answer: answer.decision } as const;
     return {
       ...identity,
-      card,
-      next: endedOnCard(card) ? null : proposalNext(state.proposal, true),
+      ...(await relayedCard(read.state, choice, context.mcpReq.signal, true)),
     };
   };
   const tools: readonly ToolDefinition[] = [

@@ -734,9 +734,15 @@ const reviewOne = (
   runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
   shown: WaitingProposal,
+  justListed: boolean,
 ): Effect.Effect<Reviewed, unknown> =>
   Effect.gen(function* () {
     const { actionId, material } = shown;
+    if (!justListed) {
+      const waiting = yield* currentAssignment(connection, shown);
+      if (waiting.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+      if (waiting.kind !== 'current') return waiting;
+    }
     const answer = yield* answerProposal(runtime, {
       actionId,
       material,
@@ -798,7 +804,7 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
     case 'skipped':
       return `Skipped ${actionId}. Nothing was decided.`;
     case 'changed':
-      return `Skipped ${actionId}: it changed or ended after its terms were shown. Nothing was decided.`;
+      return `Skipped ${actionId}: it changed or ended after this review listed it. Nothing was decided.`;
     case 'expired':
       return `Skipped ${actionId}: its decision challenge expired before the decision arrived. Nothing was decided.`;
     case 'policy_denied':
@@ -871,7 +877,7 @@ const reviewProposals = (
     if (total === 0) runtime.stderr.write('No proposals wait for your decision.\n');
     for (const [index, shown] of oldestFirst.entries()) {
       runtime.stderr.write(`\nProposal ${index + 1} of ${total}\n`);
-      const reviewed = yield* reviewOne(runtime, connection, shown).pipe(
+      const reviewed = yield* reviewOne(runtime, connection, shown, index === 0).pipe(
         Effect.catchIf(
           (cause): cause is InvocationOutcomeUnknown => cause instanceof InvocationOutcomeUnknown,
           (unknown) =>

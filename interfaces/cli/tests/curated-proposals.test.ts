@@ -1051,8 +1051,10 @@ describe('curated proposals commands', () => {
       begin(reviewIds[0]),
       approve(reviewIds[0]),
       list,
+      list,
       begin(reviewIds[1]),
       decline(reviewIds[1]),
+      list,
       list,
       begin(reviewIds[2]),
       decline(reviewIds[2]),
@@ -1145,7 +1147,13 @@ describe('curated proposals commands', () => {
       });
 
       expect(result.exitCode).toBe(0);
-      expect(operations(world)).toEqual([list, list, begin(reviewIds[1]), approve(reviewIds[1])]);
+      expect(operations(world)).toEqual([
+        list,
+        list,
+        list,
+        begin(reviewIds[1]),
+        approve(reviewIds[1]),
+      ]);
       expect(world.signatures).toHaveLength(1);
       expect(result.stderr).toContain(`Skipped ${reviewIds[0]}. Nothing was decided.\n`);
       expect(JSON.parse(result.stdout)).toMatchObject({
@@ -1163,7 +1171,7 @@ describe('curated proposals commands', () => {
     const result = await run(['proposals', 'review'], world.client, { answer: '' });
 
     expect(result.exitCode).toBe(0);
-    expect(operations(world)).toEqual([list]);
+    expect(operations(world)).toEqual(ids.map(() => list));
     expect(JSON.parse(result.stdout)).toMatchObject({ decided: [], stopped: null });
     expect(JSON.parse(result.stdout)).toHaveProperty('skipped.length', 9);
   });
@@ -1192,7 +1200,13 @@ describe('curated proposals commands', () => {
       });
 
       expect(result.exitCode).toBe(2);
-      expect(operations(world)).toEqual([list, list, begin(reviewIds[0]), approve(reviewIds[0])]);
+      expect(operations(world)).toEqual([
+        list,
+        list,
+        begin(reviewIds[0]),
+        approve(reviewIds[0]),
+        list,
+      ]);
       expect(result.stderr).toContain(
         `Stopped after deciding 1 of 3 proposals. Nothing more was decided. ${why}\n`,
       );
@@ -1219,6 +1233,7 @@ describe('curated proposals commands', () => {
       begin(reviewIds[0]),
       approve(reviewIds[0]),
       list,
+      list,
       begin(reviewIds[1]),
     ]);
     expect(result.stderr).toContain(
@@ -1241,11 +1256,12 @@ describe('curated proposals commands', () => {
       list,
       list,
       list,
+      list,
       begin(reviewIds[1]),
       approve(reviewIds[1]),
     ]);
     expect(result.stderr).toContain(
-      `Skipped ${reviewIds[0]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
+      `Skipped ${reviewIds[0]}: it changed or ended after this review listed it. Nothing was decided.\n`,
     );
     expect(JSON.parse(result.stdout)).toMatchObject({
       decided: [{ actionId: reviewIds[1], outcome: 'approved_once' }],
@@ -1264,6 +1280,27 @@ describe('curated proposals commands', () => {
     expect(operations(world)).toEqual([list, list]);
     expect(JSON.parse(result.stdout)).toMatchObject({
       skipped: [{ actionId: reviewIds[0], reason: 'changed' }],
+    });
+  });
+
+  it('review shows no terms of a proposal that left the list while the one before it was decided', async () => {
+    const world = reviewWorld([], {}, (_cursor, listCall) =>
+      listedFor(listCall < 3 ? [reviewIds[1], reviewIds[0]] : [], null),
+    );
+
+    const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+    expect(operations(world)).toEqual([
+      list,
+      list,
+      begin(reviewIds[0]),
+      approve(reviewIds[0]),
+      list,
+    ]);
+    expect(result.stderr.split(reviewPrompt)).toHaveLength(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      decided: [{ actionId: reviewIds[0] }],
+      skipped: [{ actionId: reviewIds[1], reason: 'changed' }],
     });
   });
 
@@ -1320,7 +1357,7 @@ describe('curated proposals commands', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toContain(
         {
-          changed: `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
+          changed: `Skipped ${reviewIds[1]}: it changed or ended after this review listed it. Nothing was decided.\n`,
           expired: `Skipped ${reviewIds[1]}: its decision challenge expired before the decision arrived. Nothing was decided.\n`,
           emergency_stop: `Skipped ${reviewIds[1]}: an emergency stop holds it. Nothing was decided. After a resume, ask for a new proposal.\n`,
         }[reason],
@@ -1598,7 +1635,13 @@ describe('curated proposals commands', () => {
     });
 
     expect(result.exitCode).toBe(0);
-    expect(operations(world)).toEqual([list, list, begin(reviewIds[0]), approve(reviewIds[0])]);
+    expect(operations(world)).toEqual([
+      list,
+      list,
+      begin(reviewIds[0]),
+      approve(reviewIds[0]),
+      list,
+    ]);
     expect(JSON.parse(result.stdout)).toMatchObject({
       decided: [{ actionId: reviewIds[0], outcome: 'approved_once' }],
       skipped: [{ actionId: reviewIds[1], reason: 'skipped' }],
@@ -1637,7 +1680,19 @@ describe('curated proposals commands', () => {
     const result = await run(['proposals', 'review'], world.client, { answer: '' });
 
     expect(result.exitCode).toBe(0);
-    expect(operations(world)).toEqual(Array.from({ length: 10 }, () => list));
+    expect(world.calls.slice(0, 10)).toEqual(
+      Array.from({ length: 10 }, (_, page) =>
+        matching.objectContaining({
+          operationId: list,
+          input:
+            page === 0 ? { limit: 100 } : matching.objectContaining({ cursor: `page.${page}` }),
+        }),
+      ),
+    );
+    expect(world.calls.map((call) => call.input)).not.toContainEqual(
+      matching.objectContaining({ cursor: 'page.10' }),
+    );
+    expect(result.stderr).toContain('Proposal 10 of 10\n');
     expect(JSON.parse(result.stdout)).toMatchObject({ more: true });
     expect(result.stderr).toContain(
       'More proposals wait than one run reads. Run stendar proposals review again for the rest.',

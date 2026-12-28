@@ -52,7 +52,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
-import { holdWaitingWork } from './support/emergency-stop-fixtures.js';
+import { claimScheduled, holdWaitingWork, startWorker } from './support/emergency-stop-fixtures.js';
 import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import { matching } from '../../tests/matchers.js';
@@ -1108,6 +1108,46 @@ describe('proposal acceptance coordinated transition', () => {
           count_window_milliseconds: day,
         },
       ]);
+    });
+  });
+
+  it('keeps the capacity of a scheduled action that a stop held before its first start, so the next proposal waits for approval', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await createAgentGrant(
+        harness,
+        '2',
+        StandingAuthorizationDocumentSchema.parse({
+          ...agentGrant,
+          perActionNotional: { kind: 'bounded', amount: '100' },
+          rollingNotional: { kind: 'bounded', amount: '100', windowMilliseconds: day },
+          rollingCount: { kind: 'bounded', count: 1, windowMilliseconds: day },
+        }),
+      );
+      const fence = await startWorker(harness);
+      const held = await accepted(
+        harness,
+        agent,
+        proposalBody(await storedPlan(harness, agent, tenUnits, '80')),
+      );
+      const reserved = await reservationRows(harness);
+      await holdWaitingWork(harness);
+
+      await expect(claimScheduled(harness, fence, held.action)).rejects.toThrow(
+        'expected a reserved start held',
+      );
+      const next = await accepted(
+        harness,
+        agent,
+        proposalBody(await storedPlan(harness, agent, twentyUnits, '80'), {
+          idempotencyKey: 'proposal-key-2',
+        }),
+      );
+
+      expect(held.action.record.state).toBe('scheduled');
+      expect(next.action.record.state).toBe('awaiting_approval');
+      expect(reserved).toMatchObject([{ action_id: held.action.record.id, status: 'active' }]);
+      expect(await reservationRows(harness)).toStrictEqual(reserved);
     });
   });
 

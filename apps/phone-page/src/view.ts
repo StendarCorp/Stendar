@@ -554,7 +554,8 @@ const decisionButtons = (
 ): readonly Node[] => {
   const { actionId, outcomes } = opened;
   const decision = view.decision;
-  if (decision.kind === 'decided' && decision.actionId === actionId) return [];
+  const stopped = decision.kind === 'failed' && decision.reason === 'emergency-stop';
+  if ((decision.kind === 'decided' || stopped) && decision.actionId === actionId) return [];
   if (outcomes.length === 0) {
     return [
       notice(

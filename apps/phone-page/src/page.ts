@@ -461,6 +461,7 @@ const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): voi
   if (paired.view.link !== 'connected' || paired.view.decision.kind === 'deciding') return;
   const refused = (reason: DecisionFailure): void => {
     updatePaired(paired, { decision: { kind: 'failed', actionId, outcome, reason } });
+    if (reason === 'emergency-stop') void listProposals(paired).catch(broken);
   };
   updatePaired(paired, { decision: { kind: 'deciding', actionId, outcome } });
   void (async () => {

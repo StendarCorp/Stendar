@@ -3329,14 +3329,18 @@ const cardServer = (
     readonly answerResponse?: ClientProtocolTransportResponse;
     readonly proposed?: ReturnType<typeof actionDto>;
     readonly read?: unknown;
+    readonly readAgain?: unknown;
   } = {},
-) =>
-  queryServer((request) => {
+) => {
+  let reads = 0;
+  return queryServer((request) => {
     if (request.kind !== 'invoke') return undefined;
     switch (request.invocation.operation.operationId) {
       case 'action.propose':
         return normalized(acceptedProposal(options.proposed ?? awaitingCardAction, false));
       case 'authority.proposal-card.read':
+        reads += 1;
+        if (reads > 1 && options.readAgain !== undefined) return normalized(options.readAgain);
         if (options.read !== undefined) return normalized(options.read);
         return normalized({
           kind: 'asking',
@@ -3364,6 +3368,7 @@ const cardServer = (
         return undefined;
     }
   });
+};
 
 type CardReply = {
   readonly action: 'accept' | 'decline' | 'cancel';
@@ -3504,6 +3509,32 @@ describe('stendar_plan_propose approval card', () => {
         card: { kind: 'not_decided', reason: 'dismissed' },
       });
       expect(operationIdsOf(ready.daemon.requests)).not.toContain('authority.proposal-card.answer');
+    },
+  );
+
+  it.each([
+    ['dismissed', { action: 'cancel' }, {}],
+    [
+      'stale',
+      { action: 'accept', content: { decision: 'approve' } },
+      { answered: { kind: 'stale', action: cardAction('awaiting_approval') } },
+    ],
+    ['above_cap', { action: 'accept', content: { decision: 'approve' } }, { approve: 'above_cap' }],
+  ] as const)(
+    'names no decision after a %s card when the proposal no longer asks',
+    async (reason, reply, options) => {
+      const ready = cardServer({
+        ...options,
+        readAgain: { kind: 'not_asking', action: cardAction('awaiting_approval') },
+      });
+      const { client } = await connectCardClient(ready.config, reply);
+
+      const result = await callPropose(client);
+
+      expect(result.structuredContent).toMatchObject({
+        next: null,
+        card: { kind: 'not_decided', reason },
+      });
     },
   );
 
@@ -3992,6 +4023,7 @@ describe('stendar_plan_propose approval card app', () => {
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
           not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
+          nothing_decided: `Nothing was decided. Run \`stendar actions show ${ACTION_ID}\` to see where this action stands.`,
         },
       });
       expect(textOf(result)).not.toContain(card.token);
@@ -4092,9 +4124,16 @@ describe('stendar_plan_propose approval card app', () => {
       'not_asking',
       `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
     ],
+    [
+      'stale',
+      `Nothing was decided. Run \`stendar actions show ${ACTION_ID}\` to see where this action stands.`,
+    ],
   ] as const)('says on the card page why an answer decided nothing: %s', async (kind, text) => {
     const { client } = await connectCardClient(
-      cardServer({ answered: { kind, action: cardAction('awaiting_approval') } }).config,
+      cardServer({
+        answered: { kind, action: cardAction('awaiting_approval') },
+        readAgain: { kind: 'unknown' },
+      }).config,
       { action: 'cancel' },
       MODERN,
       APPS_ONLY,

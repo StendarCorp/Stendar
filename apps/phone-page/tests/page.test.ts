@@ -913,15 +913,22 @@ describe('the phone page in headless Chrome', () => {
   }, 60_000);
 
   it.for([
-    ['assertion-rejected', 'Stendar did not accept the confirmation from this phone.'],
+    [
+      'assertion-rejected',
+      'Stendar did not accept the confirmation from this phone.',
+      'decide',
+      true,
+    ],
     [
       'emergency-stop',
       'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
+      'list-waiting-proposals',
+      false,
     ],
   ] as const)(
-    'says why Stendar refused an approval with %s',
+    'says why Stendar refused an approval with %s, and offers another decision only while one can follow',
     { timeout: 60_000 },
-    async ([code, text], context) => {
+    async ([code, text, lastRequest, offered], context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: browserPath !== undefined,
@@ -936,7 +943,11 @@ describe('the phone page in headless Chrome', () => {
 
       await harness.page.click('#approve');
       await harness.page.waitForText(text);
+      await vi.waitFor(() => expect(requestTypes(harness.stendar).at(-1)).toBe(lastRequest), {
+        timeout: 10_000,
+      });
 
+      expect(((await buttonLabels(harness.page)) as string[]).includes('Approve')).toBe(offered);
       expect(harness.stendar.decisions()).toEqual([]);
     },
   );

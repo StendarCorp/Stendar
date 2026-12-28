@@ -870,7 +870,7 @@ describe('execution start coordinated transition', () => {
     });
   });
 
-  it('starts no action again that a stop holds in a later generation, and ends nothing', async () => {
+  it('starts no action again that a stop holds in a later generation, ends nothing, and keeps its earlier claim and its reserved budget', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await startWorker(harness);
       const grant = await createGrant(harness, '1', grantDocument('10', '10'));
@@ -880,14 +880,23 @@ describe('execution start coordinated transition', () => {
         coverageCutoff: 1,
       });
       await start(harness, startInput(action, fence));
+      const reserved = await activeReservations(harness, action.record.id);
+      expect(reserved).not.toEqual([]);
       await stopAgentSelf(harness);
       const restarted = await advanceGeneration(harness, fence);
 
       const result = await start(harness, startInput(action, restarted));
 
       expect(result).toStrictEqual({ kind: 'held' });
-      expect((await claimRows(harness)).map((row) => row.execution_generation)).toStrictEqual([
-        fence.executionGeneration,
+      expect(await activeReservations(harness, action.record.id)).toStrictEqual(reserved);
+      expect(await claimRows(harness)).toStrictEqual([
+        {
+          action_id: action.record.id,
+          admission_epoch: fence.admissionEpoch,
+          execution_generation: fence.executionGeneration,
+          instance_id: workerInstance,
+          status: 'active',
+        },
       ]);
       expect(await actionRecord(harness, action.record.id)).toMatchObject({
         state: 'scheduled',
