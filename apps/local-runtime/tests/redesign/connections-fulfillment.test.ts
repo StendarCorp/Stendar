@@ -1511,7 +1511,7 @@ describe('connections fulfillment of new connections', () => {
       expect(await Effect.runPromise(owner.secretEffects.recoverAtStartup())).toEqual({
         applied: 0,
         removed: 1,
-        failed: 0,
+        unrecovered: [],
       });
       expect(await effectsOfRequest(owner, requestId)).toEqual([
         matching.objectContaining({ state: 'removed' }),
@@ -1855,7 +1855,7 @@ describe('connections fulfillment of new connections', () => {
       expect(await Effect.runPromise(owner.secretEffects.recoverAtStartup())).toEqual({
         applied: 0,
         removed: 1,
-        failed: 0,
+        unrecovered: [],
       });
       expect(await effectsOfRequest(owner, colliding.requestId)).toEqual([
         matching.objectContaining({ kind: 'import', state: 'removed' }),

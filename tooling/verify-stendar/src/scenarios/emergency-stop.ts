@@ -51,6 +51,7 @@ export interface EmergencyStopObservation {
     readonly kind: string;
     readonly scopeKey: string | null;
     readonly cancelledActionIds: readonly string[] | null;
+    readonly coversUnlistedActions: boolean | null;
   };
   readonly p2: { readonly proposed: ProposedDetail; readonly read: ActionDetail | null };
   readonly agentResumeRejection: Rejection;
@@ -114,6 +115,11 @@ const selfStopFailures = (observed: EmergencyStopObservation): string[] => {
       `self-stop cancelled ${JSON.stringify(stop.cancelledActionIds)}, expected exactly P1 ${proposed.id}`,
     );
   }
+  if (stop.coversUnlistedActions !== false) {
+    failures.push(
+      `self-stop answered coversUnlistedActions ${String(stop.coversUnlistedActions)}, expected false`,
+    );
+  }
   failures.push(...cancelledByStopFailures('P1 after the stop', afterStop));
   return failures;
 };
@@ -171,7 +177,11 @@ const humanResumeFailures = ({ human, eventTypes }: EmergencyStopObservation): s
       `emergency list printed ${human.list.kind} with active restrictions ${JSON.stringify(human.list.restrictionScopeKeys)}, expected emergency with none`,
     );
   }
-  for (const eventType of ['authority.emergency.stopped', 'authority.emergency.resume']) {
+  for (const eventType of [
+    'authority.emergency.stopped',
+    'action.execution.ended',
+    'authority.emergency.resume',
+  ]) {
     const count = occurrences(eventTypes, eventType);
     if (count !== 1) failures.push(`audit held ${eventType} ${count} times, expected 1`);
   }
@@ -310,6 +320,7 @@ const stopOutputSchema = z.object({
   kind: z.literal('stopped'),
   scopeKey: z.string(),
   cancelledActionIds: z.array(z.string()).nullable(),
+  coversUnlistedActions: z.boolean().nullable(),
 });
 const authorityOutputSchema = z.object({
   kind: z.string(),
@@ -330,6 +341,7 @@ const stopView = (invoked: AgentInvocation): EmergencyStopObservation['stop'] =>
         : rejectionText(invoked.rejection),
     scopeKey: null,
     cancelledActionIds: null,
+    coversUnlistedActions: null,
   };
 };
 
