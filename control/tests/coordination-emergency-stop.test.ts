@@ -995,35 +995,47 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('stops again on a key the person already resumed instead of replaying the resumed restriction', async () => {
-    await withFinancialDatabase(async (harness) => {
-      await grantHumanStop(harness, globalScope);
-      const input = stopInput(human, globalScope, 'stop-key-1');
-      const first = await stop(harness, input);
-      if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
-      await resume(harness, globalScope, 'resume-key-1');
-      const waiting = await pendingAction(harness);
+  it.each([
+    { contract: 'unchanged', digest: operationContractDigest },
+    { contract: 'changed', digest: 'f'.repeat(64) },
+  ])(
+    'stops again after resume with the same key and a $contract operation contract',
+    async ({ digest }) => {
+      await withFinancialDatabase(async (harness) => {
+        await grantHumanStop(harness, globalScope);
+        const input = stopInput(human, globalScope, 'stop-key-1');
+        const first = await stop(harness, input);
+        if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
+        await resume(harness, globalScope, 'resume-key-1');
+        const waiting = await pendingAction(harness);
 
-      const again = await stop(harness, input);
+        const again = await stop(harness, { ...input, operationContractDigest: digest });
 
-      expect(again).toMatchObject({
-        kind: 'stopped',
-        cancelledActionIds: [waiting.record.id],
-        replayed: false,
+        expect(again).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: [waiting.record.id],
+          replayed: false,
+        });
+        if (again.kind !== 'stopped') throw new Error(`expected a stop ${again.kind}`);
+        expect(again.restriction.id).not.toBe(first.restriction.id);
+        const audits = await stopAudits(harness);
+        expect(audits).toHaveLength(2);
+        expect(auditEvidence(audits[1])).toMatchObject({
+          restrictionId: again.restriction.id,
+          cancelled: [{ actionId: waiting.record.id }],
+        });
+        expect((await restrictionRows(harness)).map((row) => row.event)).toStrictEqual([
+          'stop',
+          'resume',
+          'stop',
+        ]);
+        expect(await actionRecord(harness, waiting.record.id)).toMatchObject({
+          state: 'cancelled',
+          terminal_cause: 'emergency_stop',
+        });
       });
-      if (again.kind !== 'stopped') throw new Error(`expected a stop ${again.kind}`);
-      expect(again.restriction.id).not.toBe(first.restriction.id);
-      expect((await restrictionRows(harness)).map((row) => row.event)).toStrictEqual([
-        'stop',
-        'resume',
-        'stop',
-      ]);
-      expect(await actionRecord(harness, waiting.record.id)).toMatchObject({
-        state: 'cancelled',
-        terminal_cause: 'emergency_stop',
-      });
-    });
-  });
+    },
+  );
 
   it('returns idempotency-mismatch and writes nothing when a key is reused for another scope', async () => {
     await withFinancialDatabase(async (harness) => {

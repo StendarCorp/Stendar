@@ -19,6 +19,8 @@ import {
   StorageSettingError,
   StorageTransactionError,
   storageTransactionError as transactionError,
+  StoredRow,
+  StoredRows,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
   type DamagedProductDatabaseResource,
@@ -118,11 +120,8 @@ const missingDatabaseError = (databasePath: string): StorageOpenError =>
 interface SqliteProductDatabaseOpenOptions extends ProductDatabaseOpenOptions {}
 
 export interface SqliteReadAccess {
-  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
-  readonly queryRows: (
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => StoredRow;
+  readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
 export interface SqliteWriteAccess extends SqliteReadAccess {
@@ -283,17 +282,17 @@ const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess =>
   queryValue: (sql, parameters = []) =>
     runSqlite(() => {
       const row: unknown = database.prepare(sql).get(...storableParameters(parameters));
-      if (row === undefined) {
-        return undefined;
-      }
-      return Object.values(sqliteRow(row))[0];
+      return new StoredRow(row === undefined ? {} : { ...sqliteRow(row) });
     }),
   queryRows: (sql, parameters = []) =>
-    runSqlite(() =>
-      database
-        .prepare(sql)
-        .all(...storableParameters(parameters))
-        .map(sqliteRow),
+    runSqlite(
+      () =>
+        new StoredRows(
+          database
+            .prepare(sql)
+            .all(...storableParameters(parameters))
+            .map(sqliteRow),
+        ),
     ),
 });
 

@@ -65,6 +65,7 @@ import {
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -264,7 +265,9 @@ const withV2Tables = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         const query: Harness['query'] = (sql, parameters) =>
           Effect.runPromise(
             resource.read((context) =>
-              Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+              Effect.sync(() =>
+                columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+              ),
             ),
           );
         return yield* Effect.promise(() =>

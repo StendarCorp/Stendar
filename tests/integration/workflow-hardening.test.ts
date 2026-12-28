@@ -865,15 +865,27 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('splits the fast-lane unit tests of the affected packages and their readers into three shards', () => {
-    const unitTests = job(workflow('ci.yml'), 'pull-request-unit-tests');
-    const steps = jobSteps('pull-request-unit-tests');
-    const tests = steps.find((step) => step.name === 'Run unit tests');
-
-    expect(unitTests).toMatch(/^      fail-fast: false$/m);
-    expect(unitTests).toMatch(/^        shard: \[1, 2, 3\]$/m);
+  it('runs every root and package shard on separate runners and waits for failures in both suites', () => {
+    const unitTests = parsedWorkflow('ci.yml').jobs['pull-request-unit-tests'];
+    expect(unitTests?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { suite: ['packages', 'root'], shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
+    });
+    expect(unitTests?.['continue-on-error'] ?? false).toBe(false);
+    const commands = jobSteps('pull-request-unit-tests').filter((step) =>
+      step.run?.includes('scripts/ci/select-scope.ts'),
+    );
+    expect(commands).toHaveLength(3);
+    for (const step of commands) expect(step['continue-on-error'] ?? false).toBe(false);
+    const [scope, rootTests, tests] = commands;
+    expect(scope?.id).toBe('scope');
+    expect(scope?.run).toBe('node scripts/ci/select-scope.ts');
+    expect(scope?.if).toBe("matrix.suite == 'packages'");
+    expect(rootTests?.if).toBe("matrix.suite == 'root'");
+    expect(rootTests?.run).toBe('node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}');
+    expect(tests?.if).toBe("matrix.suite == 'packages'");
     expect(tests?.run).toBe(
-      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests',
+      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }} --passWithNoTests',
     );
     expect(tests?.env).toEqual({
       CI_AFFECTED: '${{ steps.scope.outputs.affected }}',
@@ -1636,6 +1648,41 @@ describe('workflow security and required CI contracts', () => {
         "github.event_name == 'workflow_dispatch' && inputs.extended_checks",
       );
     }
+  });
+
+  it('shards full unit tests while keeping exactly two coverage maps and one build cache writer', () => {
+    const build = parsedWorkflow('ci.yml').jobs['build-test'];
+    const steps = jobSteps('build-test');
+    const unit = steps.find((step) => step.name === 'Run unit tests');
+    const coverage = steps.find((step) => step.id === 'coverage');
+    const reports = jobSteps('coverage-baseline').filter((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+
+    expect(build?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        os: ['ubuntu-latest'],
+        packages: ['@stendar/cli', '!@stendar/cli'],
+        shard:
+          "${{ fromJSON((github.event_name == 'schedule' || inputs.coverage) && '[1]' || '[1,2]') }}",
+      },
+    });
+    expect(unit?.if).toBe("github.event_name != 'schedule' && !inputs.coverage");
+    expect(unit?.run).toBe(
+      'corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }} -- --shard=${{ matrix.shard }}/2',
+    );
+    expect(coverage?.if).toBe("github.event_name == 'schedule' || inputs.coverage");
+    expect(coverage?.run).toContain('--collect --concurrency=2 --filter=${{ matrix.packages }}');
+    expect(coverage?.run).not.toContain('--shard');
+    expect(reports.map((step) => step.with?.name)).toEqual(['coverage-maps-0', 'coverage-maps-1']);
+    const writers = steps.filter(
+      (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === '.turbo/cache',
+    );
+    expect(writers).toHaveLength(1);
+    expect(writers[0]?.if).toBe(
+      "github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1",
+    );
   });
 
   it('runs property tests with a random seed only on the nightly schedule', () => {
