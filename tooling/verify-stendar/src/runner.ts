@@ -19,7 +19,11 @@ import {
 import { tmpdir, homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import { readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import {
+  readDaemonRunRecord,
+  type LaunchedDaemonRunRecord,
+  type ReadDaemonRunRecord,
+} from '@stendar/client-protocol/installation';
 import { readVenueExternalRecord } from '@stendar/verification-venue';
 import {
   COINBASE_FIXTURE_CONFIGURATION_VARIABLE,
@@ -50,7 +54,7 @@ import {
   enrollThroughDescriptor,
   type DescriptorAdmission,
 } from './descriptor-enrollment.js';
-import { runProductCommand } from './product-command.js';
+import { runProductCommand, type ProductCommandResult } from './product-command.js';
 import {
   ownershipMatches,
   processCommandLine,
@@ -252,6 +256,29 @@ function incompleteCleanup(state: ReleaseState): string | undefined {
   if (state.unresolved) return 'incomplete daemon cleanup after an unresolved launch';
   const pids = [...state.refusedSignals, ...state.leftRunning];
   return pids.length ? 'incomplete daemon cleanup for PID ' + pids.join(', ') : undefined;
+}
+
+function readCliRecord(directory: string): ReadDaemonRunRecord {
+  try {
+    return readDaemonRunRecord(directory);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+}
+
+function newCliProcess(
+  previous: ReadDaemonRunRecord,
+  current: ReadDaemonRunRecord,
+): LaunchedDaemonRunRecord | undefined {
+  if (current.kind !== 'present' || !('pid' in current.record)) return undefined;
+  if (
+    previous.kind === 'present' &&
+    'pid' in previous.record &&
+    previous.record.pid === current.record.pid &&
+    previous.record.startTimeTicks === current.record.startTimeTicks
+  )
+    return undefined;
+  return current.record;
 }
 
 interface DaemonSlot {
@@ -1158,37 +1185,41 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       ): Promise<DaemonHandle> => {
         const launcher = start === 'create' ? setupArguments : daemonStartArguments;
         state.unresolved = true;
-        const result = await runProductCommand({
-          command: run.entrypoints.cli.command,
-          args: [...run.entrypoints.cli.args, ...launcher],
-          cwd: input.root,
-          env: launcherEnvironment(startupNonce),
-          ...(start === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
-          descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
-          signal: acquisitionSignal(start),
-        });
+        const directory = join(group.scratchRoot, 'state');
+        const previous = readCliRecord(directory);
+        if (previous.kind === 'unreadable')
+          throw new Error('the previous daemon record is unreadable');
+        let result: ProductCommandResult;
+        let launched: LaunchedDaemonRunRecord | undefined;
+        try {
+          result = await runProductCommand({
+            command: run.entrypoints.cli.command,
+            args: [...run.entrypoints.cli.args, ...launcher],
+            cwd: input.root,
+            env: launcherEnvironment(startupNonce),
+            ...(start === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
+            descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
+            signal: acquisitionSignal(start),
+          });
+        } finally {
+          launched = newCliProcess(previous, readCliRecord(directory));
+          pendingPid = launched?.pid;
+          state.unresolved = launched?.end.kind !== 'started';
+        }
         appendFileSync(join(run.evidenceRoot, `${group.logName}.stdout.log`), result.stdout, {
           mode: 0o600,
         });
         appendFileSync(join(run.evidenceRoot, `${group.logName}.stderr.log`), result.stderr, {
           mode: 0o600,
         });
-        const recorded = readDaemonRunRecord(join(group.scratchRoot, 'state'));
-        const launched =
-          recorded.kind === 'present' &&
-          'pid' in recorded.record &&
-          recorded.record.end.kind === 'started'
-            ? recorded.record
-            : undefined;
-        pendingPid = launched?.pid;
-        state.unresolved = launched === undefined;
         if (result.status !== 0) {
           if (pendingPid !== undefined && !processRunning(pendingPid)) pendingPid = undefined;
           throw new Error(
             `stendar ${start === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
           );
         }
-        if (launched === undefined) throw new Error('the launcher recorded no started daemon');
+        if (launched?.end.kind !== 'started')
+          throw new Error('the launcher provided no new readable record of a started daemon');
         const startTime = readStartTime(launched.pid);
         if (startTime === undefined || startTime !== launched.startTimeTicks) {
           throw new Error('daemon start time was not proved');
