@@ -1182,6 +1182,24 @@ const recordUnreachableDeletion = async (
   return secretEffectId;
 };
 
+const recordManyDeletions = (owner: Owner): Promise<readonly SecretEffectId[]> =>
+  write(owner, (context) =>
+    Array.from({ length: 1_000 }, () => {
+      const secretEffectId = generateSecretEffectId();
+      recordSecretEffectIntent(context, {
+        access: owner.access,
+        secretEffectId,
+        workspaceId,
+        kind: 'delete',
+        credentialHandle: generateCredentialHandle(),
+        requestId: null,
+        connectionId: null,
+        recordedAt: intentRecordedAt,
+      });
+      return secretEffectId;
+    }),
+  );
+
 const importedHandle = async (owner: Owner): Promise<CredentialHandle> => {
   const handle = generateCredentialHandle();
   await importGeneratedKey(owner, handle);
@@ -1504,25 +1522,30 @@ describe('connections secret-effect records that startup recovery leaves unrecov
     });
   });
 
+  it('stores no part of a long summary when its second part cannot be stored, and returns the storage failure', async () => {
+    const installation = await createInstallation();
+    const faults: CustodyFaults = { failing: new Set(['listHandles']) };
+    await withOwner(installation, { faults }, async (owner) => {
+      await recordManyDeletions(owner);
+      await executeInOwnWrite(
+        owner,
+        `CREATE TRIGGER fail_second_part BEFORE INSERT ON stendar_audit_records WHEN NEW.event_type = '${unrecoveredSummaryEvent}' AND json_extract(NEW.evidence_json, '$.part') = 2 BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
+      );
+
+      const exit = await Effect.runPromiseExit(owner.secretEffects.recoverAtStartup());
+      expect(failureOf(exit)).toBeInstanceOf(StorageTransactionError);
+      expect(summariesOf(await owner.auditRecords())).toEqual([]);
+
+      await executeInOwnWrite(owner, 'DROP TRIGGER fail_second_part');
+      await Effect.runPromise(owner.secretEffects.recoverAtStartup());
+      expect(summariesOf(await owner.auditRecords()).length).toBeGreaterThan(1);
+    });
+  }, 120_000);
+
   it('completes and audits every unrecovered record once when one audit record cannot hold them all', async () => {
     const installation = await createInstallation();
     await withOwner(installation, {}, async (owner) => {
-      const recorded = await write(owner, (context) =>
-        Array.from({ length: 1_000 }, () => {
-          const secretEffectId = generateSecretEffectId();
-          recordSecretEffectIntent(context, {
-            access: owner.access,
-            secretEffectId,
-            workspaceId,
-            kind: 'delete',
-            credentialHandle: generateCredentialHandle(),
-            requestId: null,
-            connectionId: null,
-            recordedAt: intentRecordedAt,
-          });
-          return secretEffectId;
-        }),
-      );
+      const recorded = await recordManyDeletions(owner);
 
       const report = await recoverWithNewOwner(installation, {
         failing: new Set(['listHandles']),
