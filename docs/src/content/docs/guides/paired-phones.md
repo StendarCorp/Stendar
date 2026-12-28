@@ -194,13 +194,13 @@ Each decision is bound to the proposal it names:
 
 So one challenge decides one outcome of one proposal once, and a challenge or an assertion for another action, outcome, digest, assignment or epoch decides nothing. That holds for a rejection too: a rejection answers one proposal as its terms stood when the phone asked.
 
-The daemon refuses with `stale` when the proposal, its terms, its assignment or your authority moved on since the challenge, `challenge-rejected` for a challenge that expired or was already used, `not-allowed` when the settings or the cap rule out the outcome, `passkey-missing` for an approval from a phone with no passkey or with no signature, `not-found` for a revoked phone or a proposal that no longer waits on you, `clock-uncertain` for an approval while Stendar's clock is uncertain, where a rejection still decides, and `assertion-rejected` with the check that failed.
+The daemon refuses with `stale` when the proposal, its terms, its assignment or your authority moved on since the challenge, `challenge-rejected` for a challenge that expired or was already used, `not-allowed` when the settings or the cap rule out the outcome, `emergency-stop` for an approval of an action that a stop covered, `passkey-missing` for an approval from a phone with no passkey or with no signature, `not-found` for a revoked phone or a proposal that no longer waits on you, `clock-uncertain` for an approval while Stendar's clock is uncertain, where a rejection still decides, and `assertion-rejected` with the check that failed.
 
 A decision from the phone records the method `paired-device` in the audit log, with the phone's name, and with the credential ID of the passkey that confirmed it where one did.
 
 ## Stop everything from the phone
 
-Choose **Emergency stop** and confirm to stop trading globally. Even in notify mode, the paired phone can stop trading with its own key. It needs no passkey or separate stop grant. The page reports how many actions Stendar cancelled. An order with a recorded attempt can still settle.
+Choose **Emergency stop** and confirm to stop trading globally. Even in notify mode, the paired phone can stop trading with its own key. It needs no passkey or separate stop grant. The page reports how many actions Stendar cancelled. When many were waiting, it says that some are still to be cancelled. None of them can start. An order with a recorded attempt can still settle.
 
 If the answer is lost, **Try again** repeats the same stop. Check the audit log for cancellations. If someone resumed trading in the meantime, another stop takes effect again. A revoked phone cannot stop trading, and no phone can while the relay is off.
 

@@ -202,6 +202,8 @@ const appOutcomeTexts = (actionId: string) => ({
   rejected: 'Rejected. Stendar will not run this action.',
   outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${posixWord(actionId)}\` to see whether it decided the action.`,
   above_cap: `This trade is above your card approval cap. To approve it, run \`${decideCommand(actionId)}\` or use your messaging channel.`,
+  emergency_stop:
+    'An emergency stop covered this action, so it cannot start, even after a resume. Only a new proposal can.',
   retry: 'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
   not_decided: `Nothing was decided. Decide with \`${decideCommand(actionId)}\` or in your messaging channel.`,
 });

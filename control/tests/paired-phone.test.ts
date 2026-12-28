@@ -1,5 +1,6 @@
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import { recordFixtureOwner, ownerGrant } from './support/owner-decision.js';
+import { EMERGENCY_TABLE_STATEMENTS } from './support/emergency-tables.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -150,6 +151,7 @@ const withOwner = async <A>(operation: (owner: Owner) => Promise<A>): Promise<A>
             ]) {
               access.execute(context, definition.createStatement);
             }
+            for (const statement of EMERGENCY_TABLE_STATEMENTS) access.execute(context, statement);
             for (const member of [human, otherHuman]) {
               access.execute(
                 context,

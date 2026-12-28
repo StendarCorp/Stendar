@@ -1432,6 +1432,9 @@ const humanStep = (command: string, guidance: string): NextStep => ({
   guidance,
 });
 
+const endedOnCard = (card: CardOutcome): boolean =>
+  card.kind === 'decided' || (card.kind === 'not_decided' && card.reason === 'emergency_stop');
+
 const proposalNext = (
   proposal: z.infer<typeof actionProposeContract.output>,
   shownInApp = false,
@@ -1784,7 +1787,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     return {
       outcome: 'succeeded' as const,
       result: state.proposal,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
+      next: endedOnCard(card) ? null : proposalNext(state.proposal),
       card,
     };
   };
@@ -1813,7 +1816,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     return {
       ...identity,
       card,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+      next: endedOnCard(card) ? null : proposalNext(state.proposal, true),
     };
   };
   const tools: readonly ToolDefinition[] = [

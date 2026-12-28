@@ -912,24 +912,37 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.decisions()).toEqual([]);
   }, 60_000);
 
-  it('says that Stendar did not accept the confirmation when it refuses the assertion', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: browserPath !== undefined,
-      reason: noBrowser,
-    });
-    const harness = await setUp();
-    await harness.page.addPlatformAuthenticator({ verifiesUser: true });
-    await pairPage(harness);
-    await registerPasskey(harness);
-    harness.stendar.refuse('decide', 'assertion-rejected');
-    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+  it.for([
+    {
+      code: 'assertion-rejected' as const,
+      text: 'Stendar did not accept the confirmation from this phone.',
+    },
+    {
+      code: 'emergency-stop' as const,
+      text: 'An emergency stop covered this proposal, so it cannot start, even after a resume. Only a new proposal can.',
+    },
+  ])(
+    'says why Stendar refused an approval with $code',
+    { timeout: 60_000 },
+    async ({ code, text }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+      await pairPage(harness);
+      await registerPasskey(harness);
+      harness.stendar.refuse('decide', code);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
 
-    await harness.page.click('#approve');
-    await harness.page.waitForText('Stendar did not accept the confirmation from this phone.');
+      await harness.page.click('#approve');
+      await harness.page.waitForText(text);
 
-    expect(harness.stendar.decisions()).toEqual([]);
-  }, 60_000);
+      expect(harness.stendar.decisions()).toEqual([]);
+    },
+  );
 
   it('stops everything on a confirmed emergency stop, with no passkey on the phone', async (context) => {
     requireLane(context, {
@@ -950,6 +963,25 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.stops()).toBe(1);
     expect(await harness.page.text()).toContain('stendar emergency resume');
     await harness.page.waitForText('No proposal waits for your decision.');
+  }, 60_000);
+
+  it('says that some actions are still to be cancelled when Stendar names no number', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    harness.stendar.leaveWorkToCancel();
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText(
+      'Stendar is stopped. It has not cancelled every waiting action yet, and none of them can start.',
+    );
+
+    expect(harness.stendar.stops()).toBe(1);
   }, 60_000);
 
   it('keeps going when the person turns the emergency stop down', async (context) => {

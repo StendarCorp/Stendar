@@ -35,6 +35,7 @@ import {
 import {
   requireNotStopped,
   stopHolding,
+  type HoldingStop,
   type NotStopped,
 } from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
@@ -144,7 +145,9 @@ export interface StartContext<
   readonly recordedAt: string;
 }
 
-export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'>;
+export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'> & {
+  readonly restrictionId?: HoldingStop['id'];
+};
 
 export type EndingStep = Pick<
   StartContext<FinancialCoordinationDependencies>,
@@ -167,7 +170,9 @@ export const restartHoldBlocksUnstartedAction = (
 ): boolean => hold.held && !(Date.parse(createdAt) >= Date.parse(activatedAt));
 
 export const executionAudit = (
-  start: Pick<StartContext, 'appendAudit' | 'plan' | 'recordedAt'>,
+  start: Pick<StartContext, 'appendAudit' | 'recordedAt'> & {
+    readonly plan: Pick<StoredPlan, 'workspaceId' | 'executionPosture'>;
+  },
   context: TransactionContext,
   eventType: FinancialAuditEvent,
   evidence: Readonly<Record<string, unknown>>,
@@ -195,15 +200,21 @@ const releaseActiveClaim = (
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt: start.recordedAt });
 };
 
-export const endingEvidence = ({ state, terminalCause, blocker }: ExecutionEnding) => ({
+export const endingEvidence = ({
   state,
   terminalCause,
+  blocker,
+  restrictionId,
+}: ExecutionEnding) => ({
+  state,
+  terminalCause,
+  ...(restrictionId === undefined ? {} : { restrictionId }),
   ...(terminalCause === 'approval_expired' && blocker !== undefined ? { blocker } : {}),
 });
 
 export const endAction = (
   context: TransactionContext,
-  start: EndingStep,
+  start: Omit<EndingStep, 'plan'>,
   ending: ExecutionEnding,
 ): EndedExecution => {
   const { access } = start.dependencies;
@@ -223,7 +234,8 @@ export const endAction = (
   releaseReservations(context, { access, actionId, recordedAt: start.recordedAt });
   invalidateProposalAssignments(context, { access, actionId, recordedAt: start.recordedAt });
   releaseActiveClaim(context, start, actionId);
-  executionAudit(start, context, FINANCIAL_AUDIT_EVENTS.executionEnded, {
+  const audit = { ...start, plan: start.action };
+  executionAudit(audit, context, FINANCIAL_AUDIT_EVENTS.executionEnded, {
     actionId,
     ...endingEvidence(ending),
   });
@@ -509,6 +521,12 @@ export type DeadlineOrStop =
 
 const ended = (ending: ExecutionEnding): DeadlineOrStop => ({ kind: 'ended', ending });
 
+export const stopEnding = (stop: HoldingStop): ExecutionEnding => ({
+  state: 'cancelled',
+  terminalCause: 'emergency_stop',
+  restrictionId: stop.id,
+});
+
 export const deadlineOrStopEnding = (
   context: TransactionContext,
   start: StartContext<FinancialCoordinationDependencies>,
@@ -527,7 +545,7 @@ export const deadlineOrStopEnding = (
     actionId: action.record.id,
   });
   return hold.kind === 'held'
-    ? ended({ state: 'cancelled', terminalCause: 'emergency_stop' })
+    ? ended(stopEnding(hold.stop))
     : { kind: 'clear', notStopped: hold.notStopped };
 };
 

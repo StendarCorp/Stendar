@@ -84,6 +84,7 @@ import {
   makeProposalDecision,
   type ProposalDecisionPrograms,
 } from '@stendar/control/coordination/proposal-decision';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import { humanId } from '@stendar/control/identity';
 import { refreshTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
 import { createIdentityOwner } from '@stendar/control/identity/assembly';
@@ -1620,7 +1621,7 @@ describe('messaging channel decisions', () => {
     });
   });
 
-  it('refuses an Approve tap while an emergency stop covers the plan, as a CLI approval is refused, and leaves the proposal waiting', async () => {
+  it('refuses an Approve tap while an emergency stop covers the plan, as a CLI approval is refused, and names the stop again once the action is cancelled', async () => {
     const result = await withHarness(async (harness) => {
       await enableApprovals(harness);
       const action = await harness.propose('stopped');
@@ -1640,17 +1641,29 @@ describe('messaging channel decisions', () => {
           recordedAt: iso(financialStart),
         }),
       );
-      return {
-        stopped: await tap(harness, {
+      const approve = () =>
+        tap(harness, {
           reference: referenceOf(sentFor(delivered, action), 'approve'),
           messageId: sentFor(delivered, action).messageId,
-        }),
-        action: await actionOf(harness, action),
+        });
+      const whileHeld = { answer: await approve(), action: await actionOf(harness, action) };
+      await Effect.runPromise(makeStoppedWork(harness.financial).endHeldWork);
+      return {
+        whileHeld,
+        onceCancelled: { answer: await approve(), action: await actionOf(harness, action) },
       };
     });
 
-    expect(result.stopped).toEqual({ kind: 'not_allowed' });
-    expect(result.action.record.state).toBe('awaiting_approval');
+    expect(result).toMatchObject({
+      whileHeld: {
+        answer: { kind: 'emergency_stop' },
+        action: { record: { state: 'awaiting_approval' } },
+      },
+      onceCancelled: {
+        answer: { kind: 'emergency_stop' },
+        action: { record: { state: 'cancelled' } },
+      },
+    });
   });
 
   it('retires a reference that an earlier runtime instance issued', async () => {

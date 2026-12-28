@@ -27,9 +27,11 @@ import {
 } from '@stendar/control/authority/proposals/assembly';
 import { EffectFactsSchema } from '@stendar/control/contracts';
 import { humanId } from '@stendar/control/identity';
+import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { EMERGENCY_TABLE_STATEMENTS } from './support/emergency-tables.js';
 import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
@@ -92,9 +94,11 @@ const withAuthority = async <A>(operation: (authority: Authority) => Promise<A>)
               ...IDENTITY_PERSISTENCE_DEFINITIONS,
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
+              ...ACTIONS_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
+            for (const statement of EMERGENCY_TABLE_STATEMENTS) access.execute(context, statement);
             access.execute(
               context,
               "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 3, '2026-09-23T00:00:00.000Z')",

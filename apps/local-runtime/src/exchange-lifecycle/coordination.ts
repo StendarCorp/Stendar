@@ -33,6 +33,7 @@ import {
   makeRestartClassification,
   makeStartupObservation,
 } from '@stendar/control/coordination/restart-classification';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 
 export const EXCHANGE_LIFECYCLE_OWNED_FIBERS = ['action-worker', 'reconciliation-loop'] as const;
 
@@ -114,6 +115,7 @@ export const makeExchangeLifecycleCoordination = (
     runActionWorker: actionWorker.runActionWorker,
     reconcileOnce: reconciliation.reconcileOnce,
     runReconciliationLoop: reconciliation.runReconciliationLoop,
+    endHeldWork: makeStoppedWork(financial).endHeldWork,
     expireOnce: makeExpiry(financial).expireOnce,
     classifyAtStartup: makeRestartClassification(financial).classifyAtStartup,
     observeBindingsAtStartup: makeStartupObservation({ ...financial, ports })

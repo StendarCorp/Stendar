@@ -41,6 +41,7 @@ export type DecisionFailure =
   | PasskeyFailureReason
   | 'passkey-missing'
   | 'not-allowed-here'
+  | 'emergency-stop'
   | 'stale'
   | 'challenge-rejected'
   | 'assertion-rejected'
@@ -70,7 +71,7 @@ type DecisionView =
 
 type StopView =
   | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
-  | { readonly kind: 'stopped'; readonly cancelled: number }
+  | { readonly kind: 'stopped'; readonly cancelled: number | null }
   | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
 type PasskeyView =
@@ -513,6 +514,8 @@ const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
   'not-allowed-here':
     'This phone may not decide this proposal. Its decision settings, or the amount, rule it out.',
   stale: 'This proposal moved on. Open it again to see where it stands.',
+  'emergency-stop':
+    'An emergency stop covered this proposal, so it cannot start, even after a resume. Only a new proposal can.',
   'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
   'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',
   'clock-uncertain': "Stendar's clock is uncertain, so it approves nothing right now.",
@@ -629,9 +632,11 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          stop.cancelled === 0
-            ? 'Stendar is stopped. It had nothing to cancel.'
-            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
+          stop.cancelled === null
+            ? 'Stendar is stopped. It has not cancelled every waiting action yet, and none of them can start.'
+            : stop.cancelled === 0
+              ? 'Stendar is stopped. It had nothing to cancel.'
+              : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
         ),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];

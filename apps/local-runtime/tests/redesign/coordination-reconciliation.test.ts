@@ -2030,6 +2030,7 @@ describe('reconciliation loop', () => {
           const loop = yield* Effect.forkChild(
             programs(world).reconciliation.runReconciliationLoop({
               executionGeneration: world.fence.executionGeneration,
+              endHeldWork: Effect.void,
               expireOnce,
             }),
           );
@@ -2052,6 +2053,35 @@ describe('reconciliation loop', () => {
       expect(RECONCILIATION_INTERVAL_MILLISECONDS).toBe(1_000);
       expect(observed).toEqual([[1], [1], [1, 2], [1, 2], [1, 2, 3]]);
       expect(venue.lookups).toHaveLength(3);
+    });
+  });
+
+  it('ends held work before it asks about sent orders, in every round', async () => {
+    await withWorld(async (world) => {
+      const { venue } = world;
+      await uncertainAfterSubmit(world, 'caller-loop-held-work');
+      const lookupsBeforeEnding: number[] = [];
+
+      await withTestClock(
+        Effect.gen(function* () {
+          const loop = yield* Effect.forkChild(
+            programs(world).reconciliation.runReconciliationLoop({
+              executionGeneration: world.fence.executionGeneration,
+              endHeldWork: Effect.sync(() => {
+                lookupsBeforeEnding.push(venue.lookups.length);
+              }),
+              expireOnce: () => Effect.succeed(nothingExpired),
+            }),
+          );
+          yield* settle;
+          yield* TestClock.adjust(RECONCILIATION_INTERVAL_MILLISECONDS);
+          yield* settle;
+          yield* Fiber.interrupt(loop);
+        }),
+      );
+
+      expect(lookupsBeforeEnding).toEqual([0, 1]);
+      expect(venue.lookups).toHaveLength(2);
     });
   });
 
@@ -2079,6 +2109,7 @@ describe('reconciliation loop', () => {
           const loop = yield* Effect.forkChild(
             programs(world).reconciliation.runReconciliationLoop({
               executionGeneration: world.fence.executionGeneration,
+              endHeldWork: Effect.void,
               expireOnce,
             }),
           );
@@ -2103,6 +2134,7 @@ describe('reconciliation loop', () => {
         Effect.exit(
           programs(world).reconciliation.runReconciliationLoop({
             executionGeneration: world.fence.executionGeneration,
+            endHeldWork: Effect.void,
             expireOnce: () => Effect.die(new Error('expiry crashed')),
           }),
         ),

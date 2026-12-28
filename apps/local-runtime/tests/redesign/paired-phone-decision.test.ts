@@ -12,6 +12,7 @@ import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import {
   applyAcceptedEmergencyAuthority,
+  recordStopEvent,
   resumeScope,
 } from '@stendar/control/authority/emergency/assembly';
 import {
@@ -1127,6 +1128,38 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
     expect(result.action.record.state).toBe('awaiting_approval');
   });
 
+  it('says that an emergency stop covered the proposal when it refuses its approval', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const action = await harness.propose('held');
+      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      const stopper = { principalKind: 'agent', principalId: action.principalId } as const;
+      await harness.financial.write((context) =>
+        recordStopEvent(context, {
+          access: harness.financial.access,
+          scope: { kind: 'self', ...stopper },
+          actor: stopper,
+          authority: { kind: 'derived_self_stop' },
+          idempotency: {
+            workspaceId: 'default',
+            operationContractDigest: 'f'.repeat(64),
+            idempotencyKey: 'self-stop',
+            callerRequestId: 'self-stop',
+          },
+          recordedAt: iso(harness.financial.readings.wallClockMilliseconds),
+        }),
+      );
+
+      return {
+        decided: await confirm(harness, { ...challenge }),
+        decision: await decisionOf(harness, action),
+      };
+    });
+
+    expect(result).toEqual({ decided: { kind: 'emergency_stop' }, decision: null });
+  });
+
   it('refuses every decision from a revoked phone', async () => {
     const result = await withHarness(async (harness) => {
       await harness.settings(approveUpTo('1000'));
@@ -1454,6 +1487,7 @@ describe('stopping from a paired phone', () => {
     expect(result.stopped).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.action.record.id],
+      coversUnlistedActions: false,
     });
     expect(result.action.record.state).toBe('cancelled');
   });
@@ -1483,6 +1517,7 @@ describe('stopping from a paired phone', () => {
     expect(result.again).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.waiting.record.id],
+      coversUnlistedActions: false,
     });
     expect(result.waiting.record.state).toBe('cancelled');
     expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume', 'stop']);

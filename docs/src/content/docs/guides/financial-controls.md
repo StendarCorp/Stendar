@@ -263,7 +263,7 @@ To stop all work in the installation that has no submission attempt, run this co
 stendar emergency stop --scope global
 ```
 
-The stop cancels every action in its scope that has no submission attempt. The answer names up to 100 of them in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the stop cancelled more actions than the list shows.
+The stop holds every action in its scope that has no submission attempt, so none of them can start, also after a resume. Stendar then cancels them. The answer names up to 100 that it has cancelled in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the list can be incomplete, and the daemon goes on cancelling what the stop holds. Until then, `stendar actions show <id>` prints the blocker `EMERGENCY_STOP` for such an action. To trade on it again, make a new proposal once no stop covers it.
 
 Each run of the command records a new stop, and its answer covers only the actions that this run cancelled. Both fields are `null` only when an agent repeats a stop with the same `idempotencyKey` and Stendar returns the recorded stop with `replayed: true`. See [how agents retry](/guides/mcp/#lost-answers).
 
@@ -279,7 +279,7 @@ After resolving the cause, log in as the installation owner. Run `stendar emerge
 stendar emergency resume --scope global
 ```
 
-Resuming leaves cancelled work cancelled. Other stops stay in effect.
+Resuming leaves cancelled work cancelled, and an action that a stop held before you resumed still cannot start. Other stops stay in effect.
 
 ### Limit emergency authority
 

@@ -39,6 +39,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { EMERGENCY_TABLE_STATEMENTS } from './support/emergency-tables.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
 
@@ -132,6 +133,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             for (const definition of ACTIONS_PERSISTENCE_DEFINITIONS) {
               access.execute(context, definition.createStatement);
             }
+            for (const statement of EMERGENCY_TABLE_STATEMENTS) access.execute(context, statement);
           }),
         );
         return yield* Effect.promise(() => operation({ resource, access }));

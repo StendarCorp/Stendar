@@ -426,6 +426,7 @@ export type TelegramTapAnswer =
   | 'action_stale'
   | 'approval_expired'
   | 'not_allowed'
+  | 'emergency_stop'
   | 'clock_uncertain'
   | 'refused';
 
@@ -443,6 +444,8 @@ const tapAnswerTexts: Readonly<Record<TelegramTapAnswer, string>> = {
     'This button no longer works. Use the newest message or stendar proposals list.',
   action_stale: 'This proposal changed or ended. Nothing was decided.',
   approval_expired: 'This proposal expired. Nothing was decided.',
+  emergency_stop:
+    'An emergency stop covered this proposal, so it cannot start, even after a resume. Nothing was decided. Only a new proposal can start.',
   not_allowed: 'Your Telegram decision settings do not allow this. Nothing was decided.',
   clock_uncertain: 'Stendar cannot trust its clock right now. Try again in a minute.',
   refused: 'This button cannot decide anything.',

@@ -40,9 +40,13 @@ import {
 export {
   EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
   EmergencyStoredFactError,
+  heldBlocker,
   holdingStopId,
   requireNotStopped,
   stopHolding,
+  stopHoldingActionNamed,
+  waitingActionsAfter,
+  waitingActionsCoveredBy,
   type EmergencyPersistenceAccess,
   type HoldingStop,
   type NotStopped,

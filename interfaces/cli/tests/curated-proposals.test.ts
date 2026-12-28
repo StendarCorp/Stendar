@@ -1303,6 +1303,7 @@ describe('curated proposals commands', () => {
       { kind: 'challenge_expired' },
       'expired',
     ],
+    ['an emergency stop covers it', 'approve', { kind: 'emergency_stop' }, 'emergency_stop'],
   ] as const)(
     'review skips a proposal when %s, says so, and still decides the next one',
     async (_case, step, answer, reason) => {
@@ -1312,9 +1313,11 @@ describe('curated proposals commands', () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toContain(
-        reason === 'changed'
-          ? `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`
-          : `Skipped ${reviewIds[1]}: its decision challenge expired before the decision arrived. Nothing was decided.\n`,
+        {
+          changed: `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
+          expired: `Skipped ${reviewIds[1]}: its decision challenge expired before the decision arrived. Nothing was decided.\n`,
+          emergency_stop: `${reviewIds[1]} was not approved, because an emergency stop covered it, so it cannot start, even after a resume. Only a new proposal can.\n`,
+        }[reason],
       );
       expect(JSON.parse(result.stdout)).toMatchObject({
         decided: [

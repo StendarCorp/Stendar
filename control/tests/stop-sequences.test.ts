@@ -6,10 +6,6 @@ import { readActionRow } from '@stendar/control/actions/assembly';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { emergencyScopeKey, type EmergencyScope } from '@stendar/control/authority/emergency';
 import {
-  recordStopEvent,
-  resolveStopAuthority,
-} from '@stendar/control/authority/emergency/assembly';
-import {
   PROPOSAL_DECISION_TABLE_DEFINITIONS,
   readActiveProposalAssignment,
 } from '@stendar/control/authority/proposals/assembly';
@@ -23,6 +19,7 @@ import {
   commitProposalDecision,
   proposalDecisionPreconditions,
 } from '@stendar/control/coordination/proposal-decision';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
   createCredentialOwner,
   decisionReference,
@@ -46,7 +43,6 @@ import {
   human,
   installGlobalRoute,
   iso,
-  operationContractDigest,
   propose,
   resumeAnswer,
   selfScope,
@@ -56,6 +52,7 @@ import {
   venueA,
   venueB,
 } from './support/emergency-stop-fixtures.js';
+import { recordStopAlone } from './support/held-work-fixtures.js';
 
 const agents = ['agent-1', 'agent-2'] as const;
 const venues = [venueA, venueB] as const;
@@ -76,6 +73,7 @@ type Step =
   | { readonly step: 'stop'; readonly scope: EmergencyScope; readonly cancels: boolean }
   | { readonly step: 'resume'; readonly scope: EmergencyScope }
   | { readonly step: 'propose'; readonly agent: Agent; readonly venue: Venue }
+  | { readonly step: 'end held work'; readonly restarted: boolean }
   | { readonly step: 'approve' | 'start' | 'send'; readonly pick: number }
   | {
       readonly step: 'damage';
@@ -165,31 +163,6 @@ const issuedAgent = async (
     credentialId,
   });
 };
-
-const stopWithoutCancelling = (
-  harness: FinancialHarness,
-  scope: EmergencyScope,
-  idempotencyKey: string,
-): Promise<string> =>
-  harness.write((context) => {
-    const { access } = harness;
-    const actor = { principalKind: 'human', principalId: enrolledHuman } as const;
-    const authority = resolveStopAuthority(context, { access, principal: actor, scope });
-    if (authority.kind === 'none') throw new Error('expected a permission to stop');
-    return recordStopEvent(context, {
-      access,
-      scope,
-      actor,
-      authority,
-      idempotency: {
-        workspaceId: 'default',
-        operationContractDigest,
-        idempotencyKey,
-        callerRequestId: `caller-${idempotencyKey}`,
-      },
-      recordedAt: iso(financialStart),
-    }).id;
-  });
 
 type Approval =
   | { readonly kind: 'approved' }
@@ -321,6 +294,7 @@ const runSequence = (steps: readonly Step[]) =>
       runtimeInstanceId: 'runtime-stop-sequences',
     });
     const commitment = makeCommitment(harness);
+    let stoppedWork = makeStoppedWork(harness);
     const events: ExpectedEvent[] = [];
     const actions: ExpectedAction[] = [];
 
@@ -340,7 +314,7 @@ const runSequence = (steps: readonly Step[]) =>
           expect(stopped.cancelledActionIds).toEqual(cancelled.map(({ id }) => id).toSorted());
           events.push({ event: 'stop', scope, id: stopped.restriction.id });
         } else {
-          const id = await stopWithoutCancelling(harness, scope, key);
+          const id = await recordStopAlone(harness, scope, key, iso(financialStart));
           events.push({ event: 'stop', scope, id });
         }
       } else if (step.step === 'resume') {
@@ -352,6 +326,17 @@ const runSequence = (steps: readonly Step[]) =>
         expect(answer.kind).toBe(stopped ? 'resumed' : 'not_stopped');
         if (answer.kind === 'resumed') {
           events.push({ event: 'resume', scope: step.scope, id: answer.restriction.id });
+        }
+      } else if (step.step === 'end held work') {
+        if (step.restarted) stoppedWork = makeStoppedWork(harness);
+        await Effect.runPromise(stoppedWork.endHeldWork);
+        for (const action of actions) {
+          if (
+            ['awaiting_approval', 'scheduled'].includes(action.state) &&
+            expectedHold(events, action) !== undefined
+          ) {
+            Object.assign(action, { state: 'cancelled', claim: null });
+          }
         }
       } else if (step.step === 'propose') {
         const { record } = await propose(harness, principals[step.agent], key, step.venue);
@@ -479,6 +464,10 @@ const stepOf: fc.Arbitrary<Step> = fc.oneof(
       agent: fc.constantFrom(...agents),
       venue: fc.constantFrom(...venues),
     }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({ step: fc.constant('end held work'), restarted: fc.boolean() }),
   },
   {
     weight: 8,

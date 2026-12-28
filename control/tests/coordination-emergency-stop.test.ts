@@ -23,6 +23,7 @@ import {
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
   createCredentialOwner,
   decisionReference,
@@ -620,7 +621,7 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('stores the stop first and then its audit record and the actions it ends together or not at all', async () => {
+  it('stores the stop first and then its audit record whole or not at all', async () => {
     await withFinancialDatabase(async (harness) => {
       await seedAgentInWorkspace(harness, 'agent-1', 'default');
       await waitingActions(harness, 3);
@@ -643,7 +644,7 @@ describe('emergency stop transition', () => {
           ...access,
           execute: (context, sql, parameters) => {
             if (sql.startsWith('INSERT INTO stendar_audit_chain_state')) counted += 1;
-            if (counted === 3) {
+            if (counted === 1) {
               throw new StorageTransactionError({ kind: 'operation-failed', cause: null });
             }
             access.execute(context, sql, parameters);
@@ -656,7 +657,7 @@ describe('emergency stop transition', () => {
       );
 
       expect(answer._tag).toBe('Failure');
-      expect(counted).toBe(3);
+      expect(counted).toBe(1);
       expect(await durableState(harness)).toMatchObject({
         ...before,
         restrictions: [{ scope_key: 'self:agent:agent-1' }],
@@ -681,6 +682,7 @@ describe('emergency stop transition', () => {
         kind: 'stopped',
         restriction: first.restriction,
         cancelledActionIds: null,
+        coversUnlistedActions: null,
         replayed: true,
       });
       expect(await durableState(harness)).toStrictEqual(written);
@@ -713,6 +715,7 @@ describe('emergency stop transition', () => {
         kind: 'stopped',
         restriction: first.restriction,
         cancelledActionIds: null,
+        coversUnlistedActions: null,
         replayed: true,
       });
       expect(await durableState(harness)).toStrictEqual(written);
@@ -913,29 +916,6 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('leaves no restriction, both actions unchanged, and no audit record when a storage fault hits transitionAction for the second of two actions', async () => {
-    await withFinancialDatabase(async (harness) => {
-      await grantHumanStop(harness, globalScope);
-      await pendingAction(harness);
-      await pendingAction(harness);
-      await harness.execute(
-        "CREATE TRIGGER inject_storage_fault BEFORE UPDATE ON stendar_actions_records WHEN NEW.state = 'cancelled' AND (SELECT COUNT(*) FROM stendar_actions_records WHERE state = 'cancelled') = 1 BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
-      );
-      const before = await durableState(harness);
-
-      const result = await attemptStop(harness, stopInput(human, globalScope, 'stop-key-1'));
-
-      if (result._tag !== 'Failure') throw new Error('expected the stop to fail');
-      expect(result.failure).toBeInstanceOf(StorageTransactionError);
-      expect(before.restrictions).toStrictEqual([]);
-      expect(before.actions.map((row) => row.state)).toStrictEqual([
-        'awaiting_approval',
-        'awaiting_approval',
-      ]);
-      expect(await durableState(harness)).toStrictEqual(before);
-    });
-  });
-
   it('fails a self stop with a storage error and writes no restriction, cancellation, or audit record when the identity lookup fails', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
@@ -1033,7 +1013,10 @@ describe('emergency stop audit records', () => {
         const result = await send(harness);
 
         if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
-        expect(result.cancelledActionIds).toStrictEqual(sortedIds(waiting));
+        expect(result.cancelledActionIds).toStrictEqual(sortedIds(waiting).slice(0, 100));
+        expect(result.coversUnlistedActions).toBe(true);
+        const { endHeldWork } = makeStoppedWork(dependencies(harness));
+        for (let round = 0; round < 19; round += 1) await Effect.runPromise(endHeldWork);
         expect(
           await harness.query(
             'SELECT state, terminal_cause, COUNT(*) AS actions FROM stendar_actions_records GROUP BY state, terminal_cause',
@@ -1053,13 +1036,13 @@ describe('emergency stop audit records', () => {
     60_000,
   );
 
-  it('keeps no plan in memory after it has read it, whether or not the stop covers its action', async () => {
+  it('keeps no plan in memory after it has read it, and reads none outside the stopped connector', async () => {
     await withFinancialDatabase(async (harness) => {
-      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      await grantHumanStop(harness, globalScope);
       const covered = await waitingActions(harness, 60);
       const others = [];
       for (let index = 0; index < 60; index += 1) {
-        others.push(await pendingAction(harness, { principal: otherAgent }));
+        others.push(await pendingAction(harness, { bindingId: venueB }));
       }
       const planCharacters = 200_000;
       await harness.execute('UPDATE stendar_actions_plans SET preview_json = ?', [
@@ -1080,7 +1063,7 @@ describe('emergency stop audit records', () => {
       const heapBefore = liveHeapBytes();
 
       const result = await Effect.runPromise(
-        emergencyStop(stopInput(agent, selfScope('agent-1'), 'stop-key-1')),
+        emergencyStop(stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-1')),
       );
 
       if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
@@ -1093,7 +1076,7 @@ describe('emergency stop audit records', () => {
           "SELECT id FROM stendar_actions_records WHERE state = 'awaiting_approval' ORDER BY id",
         ),
       ).toStrictEqual(sortedIds(others).map((id) => ({ id })));
-      expect(heapAtEachRead).toHaveLength(covered.length + others.length);
+      expect(heapAtEachRead).toHaveLength(covered.length);
       expect(Math.max(...heapAtEachRead) - heapBefore).toBeLessThan(10 * planCharacters);
     });
   });

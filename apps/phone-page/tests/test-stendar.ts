@@ -144,6 +144,7 @@ export interface TestStendar {
   readonly pushServerKey: Uint8Array<ArrayBuffer>;
   readonly pushSubscription: () => PhonePushSubscription | null;
   readonly pinnedSessions: () => number;
+  readonly leaveWorkToCancel: () => void;
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
   readonly stopAnswering: () => void;
   readonly loseAnswerAndGoOffline: (type: PhoneRequestType) => void;
@@ -233,6 +234,7 @@ export const startTestStendar = async (input: {
 
   const expiresAt = (): string => new Date(Date.now() + 120_000).toISOString();
 
+  let cancelsEverything = true;
   const refused = (requestId: string, code: PairedPhoneErrorCode): RuntimeMessage => ({
     version: 1,
     type: 'error',
@@ -391,7 +393,12 @@ export const startTestStendar = async (input: {
         takenStops.add(request.stopId);
         const cancelled = waiting().map((proposal) => proposal.summary.actionId);
         for (const actionId of cancelled) settled.add(actionId);
-        return { version: 1, type: 'stopped', requestId, cancelled: cancelled.length };
+        return {
+          version: 1,
+          type: 'stopped',
+          requestId,
+          cancelled: cancelsEverything ? cancelled.length : null,
+        };
       }
       case 'list-recent-decisions':
         return { version: 1, type: 'recent-decisions', requestId, decisions: [] };
@@ -636,6 +643,9 @@ export const startTestStendar = async (input: {
     pushServerKey,
     pushSubscription: () => pushSubscription,
     pinnedSessions: () => pinnedSessions,
+    leaveWorkToCancel: () => {
+      cancelsEverything = false;
+    },
     refuse: (type, code) => {
       refusals.set(type, code);
     },

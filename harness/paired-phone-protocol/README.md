@@ -57,7 +57,7 @@ Every message is one JSON text with `version` 1 and a `type`, sealed as one tran
 | Phone  | `decide`                         | Answer a decision challenge, with a passkey assertion to approve, or with none to reject.              |
 | Daemon | `decided`                        | The daemon recorded the decision, with the proposal, the outcome and its title.                        |
 | Phone  | `emergency-stop`                 | Stop everything, with a stop ID that the phone sends again when the person retries an unanswered stop. |
-| Daemon | `stopped`                        | Stendar stopped, with how many actions that stop cancelled.                                            |
+| Daemon | `stopped`                        | Stendar stopped, with how many actions that stop cancelled, or `null` while more wait to be cancelled. |
 | Daemon | `already-stopped`                | Stendar had already taken a stop with this ID, so it stopped nothing more.                             |
 | Phone  | `read-notifications`             | Ask whether this phone gets a push when a proposal starts waiting, and for Stendar's push key.         |
 | Phone  | `turn-on-notifications`          | Store the browser's push subscription, whose endpoint is on a push service Stendar sends to.           |
@@ -77,7 +77,8 @@ An `error` answer carries one of these codes:
 | `not-found`                  | The phone is revoked, the proposal no longer waits on this person, or Stendar refused the stop.                             |
 | `passkey-already-registered` | The phone already holds a passkey.                                                                                          |
 | `passkey-missing`            | An approval came from a phone with no passkey, or with no signature.                                                        |
-| `not-allowed`                | The decision settings or the cap rule out the outcome, an emergency stop is in force, or policy denies it.                  |
+| `not-allowed`                | The decision settings or the cap rule out the outcome, or policy denies it.                                                 |
+| `emergency-stop`             | An emergency stop covered the proposal, so it cannot start.                                                                 |
 | `stale`                      | The proposal, its terms, its assignment or the person's authority moved on, or the proposal no longer waits for a decision. |
 | `challenge-rejected`         | The challenge expired or was used, or the passkey or page origin changed since it was issued.                               |
 | `assertion-rejected`         | The passkey assertion failed a check.                                                                                       |

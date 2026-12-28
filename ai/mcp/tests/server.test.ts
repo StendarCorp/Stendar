@@ -3465,6 +3465,23 @@ describe('stendar_plan_propose approval card', () => {
     });
   });
 
+  it('sends nobody to decide an action that an emergency stop covered', async () => {
+    const ready = cardServer({
+      answered: { kind: 'emergency_stop', action: cardAction('awaiting_approval') },
+    });
+    const { client } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({
+      next: null,
+      card: { kind: 'not_decided', reason: 'emergency_stop' },
+    });
+  });
+
   it('offers only Reject on the card for a trade above the card approval cap and relays the rejection', async () => {
     const ready = cardServer({ approve: 'above_cap' });
     const { client, asked } = await connectCardClient(ready.config, {
@@ -3872,6 +3889,8 @@ describe('stendar_plan_propose approval card app', () => {
           above_cap: `This trade is above your card approval cap. To approve it, run \`stendar proposals decide ${ACTION_ID}\` or use your messaging channel.`,
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
+          emergency_stop:
+            'An emergency stop covered this action, so it cannot start, even after a resume. Only a new proposal can.',
           not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
         },
       });
@@ -4558,7 +4577,7 @@ describe('operation tool output schemas', () => {
       'stendar_emergency_stop',
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
-      ['stopped', 'stopped', 'stopped'],
+      ['stopped', 'stopped'],
       ['forbidden', 'rejected', 'unknown'],
     ],
     [
@@ -5297,7 +5316,6 @@ describe('stendar_emergency_stop resume guidance', () => {
 
   it.each([
     ['a new stop without a list', { cancelledActionIds: null, coversUnlistedActions: null }],
-    ['a short list marked incomplete', { coversUnlistedActions: true }],
     ['a replay with a list', { replayed: true }],
   ])('does not pass on %s as a stop that succeeded', async (_case, overrides) => {
     const ready = invokedOperation('authority.emergency.stop', () =>

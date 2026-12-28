@@ -1989,6 +1989,7 @@ export const productionDaemon = (
       }),
       'reconciliation-loop': coordination.runReconciliationLoop({
         executionGeneration,
+        endHeldWork: coordination.endHeldWork,
         expireOnce: coordination.expireOnce,
       }),
       'messaging-delivery': runMessagingDelivery({

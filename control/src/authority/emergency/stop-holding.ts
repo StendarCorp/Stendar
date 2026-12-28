@@ -87,19 +87,40 @@ export type StopHold =
   | { readonly kind: 'held'; readonly stop: HoldingStop }
   | { readonly kind: 'free'; readonly notStopped: NotStopped };
 
-export const holdingStopId = (alias: {
+interface ActionAlias {
   readonly action: string;
   readonly plan: string;
-}): string => {
-  const { action, plan } = alias;
+}
+
+const connectorOf = ({ plan }: ActionAlias): string => {
   const facts = `${plan}.effect_facts_json`;
-  const connector = `CASE WHEN json_valid(${facts}) THEN CASE json_type(${facts}, '$.bindingId') WHEN 'text' THEN json_extract(${facts}, '$.bindingId') END END`;
-  const covers = `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connector}) OR (${connector} IS NULL AND stop.scope_key GLOB 'connector:*'))`;
+  return `CASE WHEN json_valid(${facts}) THEN CASE json_type(${facts}, '$.bindingId') WHEN 'text' THEN json_extract(${facts}, '$.bindingId') END END`;
+};
+
+const stopMightCover = (alias: ActionAlias): string =>
+  `(${connectorOf(alias)} IS NULL AND stop.scope_key GLOB 'connector:*')`;
+
+const stopCovers = (alias: ActionAlias): string => {
+  const { action } = alias;
+  return `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connectorOf(alias)}) OR ${stopMightCover(alias)})`;
+};
+
+export const holdingStopId = (alias: ActionAlias): string => {
+  const { action } = alias;
   const acceptedAfter = `(SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ${action}.id)`;
   const provenOlder = `(typeof(stop.sequence) = 'integer' AND typeof(${acceptedAfter}) = 'integer' AND stop.sequence <= ${acceptedAfter})`;
   const inForce = `stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key)`;
-  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${covers} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY stop.sequence LIMIT 1)`;
+  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${stopCovers(alias)} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY ${stopMightCover(alias)}, stop.sequence LIMIT 1)`;
 };
+
+export const stopHoldingActionNamed = (actionId: string): string =>
+  `(SELECT ${holdingStopId({ action: 'action', plan: 'plan' })} FROM ${actionsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.id = ${actionId})`;
+
+export const heldBlocker = (stop: HoldingStop) => ({
+  code: 'EMERGENCY_STOP',
+  message: `an emergency stop at ${stop.scopeKey} holds this action, so it will not start`,
+  details: { restrictionId: stop.id, scopeKey: stop.scopeKey },
+});
 
 const notStoppedProofs = new WeakMap<object, TransactionContext>();
 
@@ -147,3 +168,47 @@ export const stopHolding = (
         stop: { id: emergencyRestrictionId(stop.data.id), scopeKey: stop.data.scope_key },
       };
     });
+
+const rowIdSchema = z.object({ id: z.string() });
+
+const waitingIn = (states: readonly string[]): string =>
+  `action.state IN (${states.map(() => '?').join(', ')})`;
+
+export const waitingActionsCoveredBy = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly stopId: EmergencyRestrictionId;
+    readonly states: readonly string[];
+    readonly limit: number;
+  },
+): readonly string[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT action.id FROM ${actionsTable} AS action JOIN ${restrictionsTable} AS stop ON stop.id = ? LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE ${waitingIn(input.states)} AND ${stopCovers({ action: 'action', plan: 'plan' })} ORDER BY action.id LIMIT ?`,
+      [input.stopId, ...input.states, input.limit],
+    )
+    .map((row) => row.decode('waiting action', (columns) => rowIdSchema.parse(columns).id));
+
+export const waitingActionsAfter = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly after: string;
+    readonly states: readonly string[];
+    readonly limit: number;
+  },
+): readonly { readonly id: string; readonly isHeld: boolean }[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT action.id, ${holdingStopId({ action: 'action', plan: 'plan' })} IS NOT NULL AS held FROM (SELECT * FROM ${actionsTable} AS action WHERE ${waitingIn(input.states)} AND action.id > ? ORDER BY action.id LIMIT ?) AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id ORDER BY action.id`,
+      [...input.states, input.after, input.limit],
+    )
+    .map((row) =>
+      row.decode('waiting action', (columns) => ({
+        id: rowIdSchema.parse(columns).id,
+        isHeld: columns.held !== 0,
+      })),
+    );

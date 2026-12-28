@@ -359,7 +359,6 @@ const abandonOnContext = (
       dependencies,
       appendAudit: input.appendAudit,
       action: current.action,
-      plan: current.plan,
       recordedAt,
     },
     { state: 'plan_stale', terminalCause: 'plan_out_of_envelope' },

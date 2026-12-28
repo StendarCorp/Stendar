@@ -63,6 +63,7 @@ import {
   type InFlightPortCalls,
   type OutcomeRecording,
 } from './outcome-recording.js';
+import type { StoppedWork } from './stopped-work.js';
 
 export const RECONCILIATION_INTERVAL_MILLISECONDS = 1_000;
 
@@ -86,6 +87,7 @@ export interface ReconcileResult {
 }
 
 export interface ReconciliationLoopInput extends ReconcileInput {
+  readonly endHeldWork: StoppedWork['endHeldWork'];
   readonly expireOnce: Expiry['expireOnce'];
 }
 
@@ -542,10 +544,14 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
 
   return {
     reconcileOnce,
-    runReconciliationLoop: ({ executionGeneration, expireOnce }) =>
+    runReconciliationLoop: ({ executionGeneration, endHeldWork, expireOnce }) =>
       Effect.forever(
-        reconcileOnce({ executionGeneration }).pipe(
-          Effect.catchTag('StorageTransactionError', () => Effect.void),
+        endHeldWork.pipe(
+          Effect.andThen(
+            reconcileOnce({ executionGeneration }).pipe(
+              Effect.catchTag('StorageTransactionError', () => Effect.void),
+            ),
+          ),
           Effect.andThen(
             expireOnce().pipe(Effect.catchTag('StorageTransactionError', () => Effect.void)),
           ),

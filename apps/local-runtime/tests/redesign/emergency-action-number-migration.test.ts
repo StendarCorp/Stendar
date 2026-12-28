@@ -2,8 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { holdingStopId } from '@stendar/control/authority/emergency/assembly';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
+import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
+import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
 import { PRODUCTION_PERSISTENCE_DEFINITIONS } from '../../src/composition/daemon.js';
 import { activateBuild } from '../fixtures/redesign/m2-lineage.js';
 
@@ -271,4 +275,61 @@ describe('the number of an accepted action', () => {
       expect(numbersAndStops(database)).toEqual([{ number: 0, stop: generatedId('emr', 1) }]);
     });
   });
+});
+
+const clock: TrustedClockResource = {
+  monotonicEpoch: () => Effect.succeed(monotonicEpoch('after-upgrade')),
+  monotonicNow: () => Effect.succeed(Date.parse(instant)),
+  wallClockNow: () => Effect.succeed(Date.parse(instant)),
+  withCheckpoint: (observe) => observe(() => Effect.succeed(null)),
+  readCheckpoint: () => Effect.succeed(null),
+};
+
+describe('the first round after an upgrade', () => {
+  it.each([
+    { history: 'a stop still in force', events: ['stop'] },
+    { history: 'a stop that a resume lifted since', events: ['stop', 'resume'] },
+  ] as const)(
+    'ends the work that $history had left waiting, and no other work',
+    async ({ events }) => {
+      const databasePath = await upgraded((database) => {
+        insertAction(database, 1, 'agent-1');
+        insertAction(database, 2, 'agent-2');
+        events.forEach((event, index) => insertEvent(database, index + 1, event));
+      });
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resource = yield* openSqliteTestDatabase(databasePath);
+            yield* makeStoppedWork({
+              resource,
+              access: {
+                queryRows: (context, sql, parameters) =>
+                  resource.readTransaction(context).queryRows(sql, parameters),
+                execute: (context, sql, parameters) =>
+                  resource.writeTransaction(context).execute(sql, parameters),
+              },
+              clock,
+            }).endHeldWork;
+          }),
+        ),
+      );
+
+      withDatabase(databasePath, (database) => {
+        expect(
+          database
+            .prepare('SELECT id, state, terminal_cause FROM stendar_actions_records ORDER BY id')
+            .all(),
+        ).toEqual([
+          {
+            id: generatedId('act', 1),
+            state: 'cancelled',
+            terminal_cause: 'emergency_stop',
+          },
+          { id: generatedId('act', 2), state: 'scheduled', terminal_cause: null },
+        ]);
+      });
+    },
+  );
 });

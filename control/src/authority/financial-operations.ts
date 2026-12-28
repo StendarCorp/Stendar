@@ -65,7 +65,6 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
-  MAXIMUM_LISTED_CANCELLED_ACTIONS,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -605,7 +604,7 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
-    2,
+    3,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
@@ -1428,12 +1427,14 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
         readonly cancelledActionIds: readonly string[];
+        readonly coversUnlistedActions: boolean;
         readonly replayed: false;
       }
     | {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
         readonly cancelledActionIds: null;
+        readonly coversUnlistedActions: null;
         readonly replayed: true;
       }
     | { readonly kind: 'forbidden' }
@@ -1761,14 +1762,14 @@ export const createFinancialAuthorityOperations = (
       const { kind, restriction } = result;
       const stopped = { kind, restrictionId: restriction.id, scopeKey: restriction.scopeKey };
       if (result.replayed) {
-        const { cancelledActionIds, replayed } = result;
-        return { ...stopped, cancelledActionIds, coversUnlistedActions: null, replayed };
+        const { cancelledActionIds, coversUnlistedActions, replayed } = result;
+        return { ...stopped, cancelledActionIds, coversUnlistedActions, replayed };
       }
-      const { cancelledActionIds, replayed } = result;
+      const { cancelledActionIds, coversUnlistedActions, replayed } = result;
       return {
         ...stopped,
-        cancelledActionIds: cancelledActionIds.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS),
-        coversUnlistedActions: cancelledActionIds.length > MAXIMUM_LISTED_CANCELLED_ACTIONS,
+        cancelledActionIds: [...cancelledActionIds],
+        coversUnlistedActions,
         replayed,
       };
     },
