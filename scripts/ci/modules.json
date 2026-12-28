@@ -929,6 +929,7 @@
         "control/tests/coordination-proposal-decision.test.ts",
         "control/tests/coordination-routing-retry.test.ts",
         "control/tests/coordinator-type-contract.test.ts",
+        "control/tests/emergency-stop-recording.test.ts",
         "control/tests/financial-support.test.ts",
         "control/tests/fixtures/coordinator-compile-fail",
         "control/tests/kernel-coordinator.test.ts",
