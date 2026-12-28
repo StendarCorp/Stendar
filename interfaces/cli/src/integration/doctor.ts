@@ -37,7 +37,11 @@ import {
   type WslConfigReport,
 } from './host-platform.js';
 import { changeState, commandResultLine, descriptor, record, text } from './curated-support.js';
-import { answersLiveness, blockedMigrationStep } from './daemon-launch.js';
+import {
+  answersLiveness,
+  blockedMigrationStep,
+  refusedDatabaseFilesStep,
+} from './daemon-launch.js';
 import { locateInstallationEndpoint } from './endpoints.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { agentComputerShortStatements } from './agent-computer.js';
@@ -192,7 +196,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'profile_agent_computer',
     needsAction: false,
     step: plainStep(
-      'If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
+      'If no agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
     ),
   }),
   hostRow({ partKind: 'service', cause: 'service_active', needsAction: false, step: null }),
@@ -400,6 +404,12 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'lineage_mismatch',
     needsAction: true,
     step: supportStep,
+  }),
+  hostRow({
+    partKind: 'start_failure',
+    cause: 'database_files_refused',
+    needsAction: true,
+    step: plainStep(refusedDatabaseFilesStep),
   }),
   hostRow({
     partKind: 'start_failure',

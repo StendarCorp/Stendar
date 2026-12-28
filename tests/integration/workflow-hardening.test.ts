@@ -21,6 +21,7 @@ import { enumerateWorkspacePackages } from '../../scripts/open-source/check-read
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
+import { planWaitMinutes } from '../../scripts/ci/review-policy.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
@@ -86,21 +87,49 @@ const workflowStep = Schema.Struct({
   if: Schema.optionalKey(Schema.Unknown),
   'continue-on-error': Schema.optionalKey(Schema.Unknown),
   run: Schema.optionalKey(Schema.String),
+  shell: Schema.optionalKey(Schema.String),
   uses: Schema.optionalKey(Schema.String),
   env: Schema.optionalKey(mapping),
   with: Schema.optionalKey(mapping),
   'timeout-minutes': Schema.optionalKey(minutes),
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
-const workflowJobs = Schema.Record(
-  Schema.String,
-  Schema.Struct({ 'timeout-minutes': Schema.optionalKey(minutes), steps: optionalWorkflowSteps }),
-);
+const jobMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 35 }));
+const jobsWithOneLimit = new Map<string, Schema.Literal<number> | Schema.Literal<string>>([
+  ['integration-test', Schema.Literal(25)],
+  ['review-plan', Schema.Literal(45)],
+  ['sea-addon-probe', Schema.Literal(45)],
+  ['mutation-baseline', Schema.Literal('${{ matrix.job-minutes }}')],
+]);
+const jobWithSteps = (name: string) =>
+  Schema.Struct({
+    'timeout-minutes': jobsWithOneLimit.get(name) ?? jobMinutes,
+    steps: Schema.Array(workflowStep),
+  });
+const calledWorkflow = Schema.Struct({
+  uses: Schema.String,
+  'timeout-minutes': Schema.optionalKey(Schema.Undefined),
+  steps: Schema.optionalKey(Schema.Undefined),
+});
 
 type WorkflowStep = typeof workflowStep.Type;
 
-const parseWorkflowJobs = (content: string) =>
-  readYaml(content, Schema.Struct({ jobs: workflowJobs })).jobs;
+const parseWorkflowJobs = (content: string) => {
+  const { jobs } = readYaml(
+    content,
+    Schema.Struct({ jobs: Schema.Record(Schema.String, mapping) }),
+  );
+  return Schema.decodeUnknownSync(
+    Schema.Struct(
+      Object.fromEntries(
+        Object.entries(jobs).map(([name, job]) => [
+          name,
+          'uses' in job ? calledWorkflow : jobWithSteps(name),
+        ]),
+      ),
+    ),
+  )(jobs);
+};
 
 const parseWorkflowTriggers = (content: string) =>
   readYaml(content, Schema.Struct({ on: mapping })).on;
@@ -252,11 +281,52 @@ describe('workflow security and required CI contracts', () => {
     },
     {
       shape: 'a scalar in the job steps',
-      content: 'jobs:\n  scan:\n    steps: [true]',
+      content: 'jobs:\n  scan:\n    timeout-minutes: 5\n    steps: [true]',
       parse: parseWorkflowJobs,
     },
   ])('rejects $shape in the workflow contract', ({ content, parse }) => {
     expect(() => parse(content)).toThrow();
+  });
+
+  it('reads a job with steps only when its own limit is a whole number of minutes up to 35, and 25 for the integration tests', () => {
+    const jobWith =
+      (limit: string, name = 'scan') =>
+      () =>
+        parseWorkflowJobs(`jobs:\n  ${name}:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
+
+    const jobsWithTheirOwnLimit = [...workflows()].flatMap(([file, content]) =>
+      Object.keys(parseWorkflowJobs(content))
+        .filter((name) => jobsWithOneLimit.has(name))
+        .map((name) => `${file} ${name}`),
+    );
+    expect(jobsWithTheirOwnLimit.toSorted()).toEqual([
+      'ci.yml integration-test',
+      'ci.yml review-plan',
+      'mutation.yml mutation-baseline',
+      'nightly.yml sea-addon-probe',
+    ]);
+    for (const minutes of [1, 35]) {
+      expect(jobWith(`timeout-minutes: ${String(minutes)}`)).not.toThrow();
+    }
+    for (const limit of [
+      'runs-on: ubuntu-latest',
+      'timeout-minutes:',
+      'timeout-minutes: 0',
+      'timeout-minutes: 0.5',
+      'timeout-minutes: 5.9',
+      'timeout-minutes: 36',
+      'timeout-minutes: -5',
+      'timeout-minutes: .inf',
+      'timeout-minutes: .nan',
+      "timeout-minutes: '5'",
+      'timeout-minutes: ${{ inputs.minutes }}',
+    ]) {
+      expect(jobWith(limit), limit).toThrow();
+    }
+    expect(jobWith('timeout-minutes: 25', 'integration-test')).not.toThrow();
+    expect(jobWith('timeout-minutes: 40', 'integration-test')).toThrow(
+      /Expected 25\s+at \["integration-test"\]\["timeout-minutes"\]/u,
+    );
   });
 
   it('turns OIDC off at the top of every workflow', () => {
@@ -373,7 +443,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it("builds native modules behind Socket Firewall with the job's own Node headers", () => {
-    const install = jobSteps('supply-chain-firewall').find((step) => step.run?.includes('sfw '));
+    const installs = jobSteps('supply-chain-firewall').filter((step) => step.run?.includes('sfw '));
+    expect(installs).toHaveLength(1);
+    const [install] = installs;
     assert(install?.run);
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-firewall-step-'));
     try {
@@ -384,7 +456,7 @@ describe('workflow security and required CI contracts', () => {
       writeFileSync(join(node, 'bin/node'), '#!/bin/sh\n', { mode: 0o755 });
       writeFileSync(
         join(firewall, 'sfw'),
-        '#!/bin/sh\nprintf "%s\\n" "$npm_config_nodedir" "$*"\nexit 7\n',
+        '#!/bin/sh\nprintf "%s\\000" "$npm_config_nodedir" "$#" "$@"\nexit 7\n',
         { mode: 0o755 },
       );
       const result = spawnSync('bash', ['-e', '-c', install.run], {
@@ -395,7 +467,14 @@ describe('workflow security and required CI contracts', () => {
         },
         encoding: 'utf8',
       });
-      expect(result.stdout).toBe(`${node}\npnpm install --frozen-lockfile\n`);
+      expect(result.stdout.split('\0')).toEqual([
+        node,
+        '3',
+        'pnpm',
+        'install',
+        '--frozen-lockfile',
+        '',
+      ]);
       expect(result.status).toBe(7);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
@@ -410,26 +489,140 @@ describe('workflow security and required CI contracts', () => {
     expect(securitySuiteWorkspaceImports).toEqual([]);
   });
 
-  it.each([
-    'pull-request-static',
+  const compilerCacheJobs = [
     'pull-request-unit-tests',
     'static-analysis',
     'build-test',
     'verify-stendar',
     'integration-test',
-    'release-installed',
-  ])('%s uses bounded native dependency setup before installing workspace dependencies', (name) => {
-    const helper = 'scripts/ci/install-verifier-native-dependencies.sh';
+  ];
+
+  it.each(['pull-request-static', ...compilerCacheJobs, 'release-installed'])(
+    '%s uses bounded native dependency setup before installing workspace dependencies',
+    (name) => {
+      const helper = 'scripts/ci/install-verifier-native-dependencies.sh';
+      const steps = jobSteps(name);
+      const headers = steps.filter(
+        (step) => step.name === 'Install Linux native dependency headers',
+      );
+      expect(headers).toHaveLength(1);
+      const cached = compilerCacheJobs.includes(name);
+      expect(headers[0]?.run).toBe(
+        `bash ${helper} /etc/apt/sources.list.d/ubuntu.sources${cached ? ' --ccache' : ''}`,
+      );
+      expect(headers[0]?.if).toBe(
+        name === 'release-installed' ? undefined : "runner.os == 'Linux'",
+      );
+      expect(steps.filter((step) => step.run?.includes(helper))).toEqual(headers);
+      expect(steps.map((step) => step.run).join('\n')).not.toContain('apt-get');
+      expect(steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''))).toBeGreaterThan(
+        steps.findIndex((step) => step === headers[0]),
+      );
+    },
+  );
+
+  it.each(compilerCacheJobs)('%s requires a compiler version before cache restore', (name) => {
     const steps = jobSteps(name);
-    const headers = steps.filter((step) => step.name === 'Install Linux native dependency headers');
-    expect(headers).toHaveLength(1);
-    expect(headers[0]?.run).toBe(`bash ${helper} /etc/apt/sources.list.d/ubuntu.sources`);
-    expect(headers[0]?.if).toBe(name === 'release-installed' ? undefined : "runner.os == 'Linux'");
-    expect(steps.filter((step) => step.run?.includes(helper))).toEqual(headers);
-    expect(steps.map((step) => step.run).join('\n')).not.toContain('apt-get');
-    expect(steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''))).toBeGreaterThan(
-      steps.findIndex((step) => step === headers[0]),
-    );
+    const producer = steps.find((step) => step.id === 'pnpm-store');
+    const restore = steps.find((step) => step.with?.path === '${{ runner.temp }}/ccache');
+    const key = restore?.with?.key;
+    assert(producer?.run && restore && typeof key === 'string');
+    expect(steps.indexOf(producer)).toBeLessThan(steps.indexOf(restore));
+    expect(producer.shell).toBe('bash');
+    expect(producer.if).toBeUndefined();
+    expect(producer['continue-on-error'] ?? false).toBe(false);
+    const directory = mkdtempSync(join(tmpdir(), 'compiler-version-'));
+    const output = join(directory, 'outputs');
+    const run = (version: string, status: number) => {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        'bash',
+        [
+          '-eo',
+          'pipefail',
+          '-c',
+          [
+            'corepack() { echo /store; }',
+            'gcc() { test "$*" = -dumpfullversion || return 2; echo "$VERSION"; return "$STATUS"; }',
+            producer.run,
+          ].join('\n'),
+        ],
+        {
+          cwd: directory,
+          env: {
+            ...isolatedChildEnvironment(),
+            GITHUB_OUTPUT: output,
+            VERSION: version,
+            STATUS: String(status),
+          },
+        },
+      );
+      return { status: result.status, outputs: readFileSync(output, 'utf8').split('\n') };
+    };
+    try {
+      const keys = ['14.2.0', '15.1.0'].map((version) => {
+        const result = run(version, 0);
+        expect(result.status).toBe(0);
+        expect(result.outputs).toContain('path=/store');
+        const published = result.outputs.filter((line) => line.startsWith('gcc='));
+        expect(published).toEqual([`gcc=${version}`]);
+        return key.replace('${{ steps.pnpm-store.outputs.gcc }}', version);
+      });
+      expect(keys[0]).not.toBe(keys[1]);
+      for (const result of [run('', 0), run('', 1), run('14.2.0', 1)]) {
+        expect(result.status).toBeGreaterThan(0);
+        expect(result.outputs.some((line) => line.startsWith('gcc='))).toBe(false);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the restored native cache only for frozen installs and saves it once on main', () => {
+    const cache = {
+      path: '${{ runner.temp }}/ccache',
+      key: "ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-store.outputs.gcc }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'patches/**') }}",
+    };
+    const writers: string[] = [];
+    for (const [name, job] of Object.entries(parsedWorkflow('ci.yml').jobs)) {
+      const steps = job.steps ?? [];
+      const restores = steps.filter(
+        (step) => step.uses?.startsWith('actions/cache/restore@') && step.with?.path === cache.path,
+      );
+      const installs = steps.filter((step) =>
+        ['CC', 'CXX', 'CCACHE_DIR', 'CCACHE_COMPILERCHECK'].some((key) => key in (step.env ?? {})),
+      );
+      const saves = steps.filter(
+        (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === cache.path,
+      );
+      for (const save of saves) {
+        expect(save.if).toBe("github.ref == 'refs/heads/main'");
+        expect(save.with).toEqual(cache);
+        writers.push(name);
+      }
+      if (!compilerCacheJobs.includes(name)) {
+        expect(restores, name).toEqual([]);
+        expect(installs, name).toEqual([]);
+        continue;
+      }
+      expect(restores, name).toHaveLength(1);
+      expect(installs, name).toHaveLength(1);
+      const [restore] = restores;
+      const [install] = installs;
+      assert(restore && install);
+      expect(restore.if).toBeUndefined();
+      expect(restore.with).toEqual(cache);
+      expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(install));
+      expect(install.run).toBe('corepack pnpm install --frozen-lockfile');
+      expect(install.env).toEqual({
+        CC: 'ccache gcc',
+        CXX: 'ccache g++',
+        CCACHE_DIR: cache.path,
+        CCACHE_COMPILERCHECK: 'content',
+      });
+      for (const save of saves) expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(install));
+    }
+    expect(writers).toEqual(['static-analysis']);
   });
 
   it('runs the secret scan and fast lane on pull requests and merge groups, and the other slow jobs on push to main, nightly, and dispatch', () => {
@@ -517,8 +710,10 @@ describe('workflow security and required CI contracts', () => {
     expect(secretScan).toContain('node scripts/security/check-gitleaks-coverage.ts');
     expect(secretScan).toContain('node scripts/security/check-scanner-fixtures.ts');
     expect(secretScan).not.toMatch(/^    (?:needs|if):/m);
-    expect(job(ci, 'scope')).toContain('fetch-depth: 0');
-    expect(job(ci, 'scope')).toContain('node scripts/ci/select-scope.ts');
+    const scope = parsedWorkflow('ci.yml').jobs.scope;
+    expect(scope?.permissions).toEqual({});
+    expect(scope?.steps?.some((step) => step.uses || step.run?.includes('install'))).toBe(false);
+    expect(scope?.outputs).toEqual({ affected: 'false', packages: '', runtime: 'true' });
     expect(job(ci, 'static-analysis')).toContain(
       'CI_AFFECTED: ${{ needs.scope.outputs.affected }}',
     );
@@ -670,15 +865,27 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('splits the fast-lane unit tests of the affected packages and their readers into three shards', () => {
-    const unitTests = job(workflow('ci.yml'), 'pull-request-unit-tests');
-    const steps = jobSteps('pull-request-unit-tests');
-    const tests = steps.find((step) => step.name === 'Run unit tests');
-
-    expect(unitTests).toMatch(/^      fail-fast: false$/m);
-    expect(unitTests).toMatch(/^        shard: \[1, 2, 3\]$/m);
+  it('runs every root and package shard on separate runners and waits for failures in both suites', () => {
+    const unitTests = parsedWorkflow('ci.yml').jobs['pull-request-unit-tests'];
+    expect(unitTests?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { suite: ['packages', 'root'], shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
+    });
+    expect(unitTests?.['continue-on-error'] ?? false).toBe(false);
+    const commands = jobSteps('pull-request-unit-tests').filter((step) =>
+      step.run?.includes('scripts/ci/select-scope.ts'),
+    );
+    expect(commands).toHaveLength(3);
+    for (const step of commands) expect(step['continue-on-error'] ?? false).toBe(false);
+    const [scope, rootTests, tests] = commands;
+    expect(scope?.id).toBe('scope');
+    expect(scope?.run).toBe('node scripts/ci/select-scope.ts');
+    expect(scope?.if).toBe("matrix.suite == 'packages'");
+    expect(rootTests?.if).toBe("matrix.suite == 'root'");
+    expect(rootTests?.run).toBe('node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}');
+    expect(tests?.if).toBe("matrix.suite == 'packages'");
     expect(tests?.run).toBe(
-      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests',
+      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }} --passWithNoTests',
     );
     expect(tests?.env).toEqual({
       CI_AFFECTED: '${{ steps.scope.outputs.affected }}',
@@ -1350,11 +1557,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
-    const performance = readYaml(
-      workflow('performance.yml'),
-      Schema.Struct({ on: mapping, jobs: workflowJobs }),
-    );
-    const steps = performance.jobs['performance-budgets']?.steps;
+    const steps = parseWorkflowJobs(workflow('performance.yml'))['performance-budgets']?.steps;
     assert(steps, 'performance.yml must define steps for performance-budgets');
     const measured = steps.findIndex(
       (step) =>
@@ -1362,7 +1565,10 @@ describe('workflow security and required CI contracts', () => {
     );
     const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
-    expect(Object.keys(performance.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(Object.keys(parseWorkflowTriggers(workflow('performance.yml'))).sort()).toEqual([
+      'schedule',
+      'workflow_dispatch',
+    ]);
     expect(measured).toBeGreaterThan(-1);
     expect(steps[measured + 1]?.run).toBe(
       'cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"',
@@ -1444,6 +1650,41 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
+  it('shards full unit tests while keeping exactly two coverage maps and one build cache writer', () => {
+    const build = parsedWorkflow('ci.yml').jobs['build-test'];
+    const steps = jobSteps('build-test');
+    const unit = steps.find((step) => step.name === 'Run unit tests');
+    const coverage = steps.find((step) => step.id === 'coverage');
+    const reports = jobSteps('coverage-baseline').filter((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+
+    expect(build?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        os: ['ubuntu-latest'],
+        packages: ['@stendar/cli', '!@stendar/cli'],
+        shard:
+          "${{ fromJSON((github.event_name == 'schedule' || inputs.coverage) && '[1]' || '[1,2]') }}",
+      },
+    });
+    expect(unit?.if).toBe("github.event_name != 'schedule' && !inputs.coverage");
+    expect(unit?.run).toBe(
+      'corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }} -- --shard=${{ matrix.shard }}/2',
+    );
+    expect(coverage?.if).toBe("github.event_name == 'schedule' || inputs.coverage");
+    expect(coverage?.run).toContain('--collect --concurrency=2 --filter=${{ matrix.packages }}');
+    expect(coverage?.run).not.toContain('--shard');
+    expect(reports.map((step) => step.with?.name)).toEqual(['coverage-maps-0', 'coverage-maps-1']);
+    const writers = steps.filter(
+      (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === '.turbo/cache',
+    );
+    expect(writers).toHaveLength(1);
+    expect(writers[0]?.if).toBe(
+      "github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1",
+    );
+  });
+
   it('runs property tests with a random seed only on the nightly schedule', () => {
     const ci = workflow('ci.yml');
     const turbo = readJson(
@@ -1486,7 +1727,7 @@ describe('workflow security and required CI contracts', () => {
     const integration = steps.findIndex(
       (step) =>
         step.run ===
-        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
+        'corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);
@@ -1793,7 +2034,7 @@ describe('nightly and stable release contracts', () => {
     expect(publish?.run).toMatch(/--latest=false/);
   });
 
-  it('observes admission and the planned merge group without queue permissions or a new delivery gate', () => {
+  it('observes admission without queue permissions and leaves merge groups to the judge', () => {
     const readOnly = {
       contents: 'read',
       actions: 'read',
@@ -1804,20 +2045,18 @@ describe('nightly and stable release contracts', () => {
     const observer = parsedWorkflow(reviewCoverageWorkflow).jobs.observe;
     expect(observer?.permissions).toEqual(readOnly);
     expect(observer?.environment).toBeUndefined();
-    expect(observer?.['continue-on-error']).toBe(
-      "${{ inputs.phase == 'admission' || inputs.phase == 'candidate' }}",
-    );
-    for (const [file, phase, needs, condition] of [
-      [mergeQueueWorkflow, 'admission', 'admit', "github.ref == 'refs/heads/main'"],
-      ['ci.yml', 'candidate', 'review-plan', "github.event_name == 'merge_group'"],
-    ] as const) {
-      const call = parsedWorkflow(file).jobs['observe-review'];
-      expect(call?.permissions).toEqual(readOnly);
-      expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
-      expect(call?.if).toBe(condition);
-      expect(call?.needs).toBe(needs);
-      expect(call?.with?.phase).toBe(phase);
-    }
+    expect(observer?.['continue-on-error']).toBe("${{ inputs.phase == 'admission' }}");
+    const call = parsedWorkflow(mergeQueueWorkflow).jobs['observe-review'];
+    expect(call?.permissions).toEqual(readOnly);
+    expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
+    expect(call?.if).toBe("github.ref == 'refs/heads/main'");
+    expect(call?.needs).toBe('admit');
+    expect(call?.with?.phase).toBe('admission');
+    const planning = parsedWorkflow('ci.yml').jobs['review-plan']?.steps ?? [];
+    const saved = planning.findIndex((step) => step.with?.name === 'stendar-review-plan');
+    const models = planning.findIndex((step) => step.run?.includes('run-planned-models.ts'));
+    expect(saved).toBeGreaterThan(-1);
+    expect(models).toBeGreaterThan(saved);
   });
 
   it('passes every operator input of the review coverage observer to the recorder', () => {
@@ -2034,6 +2273,11 @@ describe('nightly and stable release contracts', () => {
     const policy = parsedWorkflow(reviewPolicyWorkflow);
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
+    const setupMinutes = 1;
+    expect(planWaitMinutes + setupMinutes).toBeLessThanOrEqual(
+      Number(parseWorkflowJobs(workflow(reviewPolicyWorkflow)).judge?.['timeout-minutes']) *
+        budgetShare,
+    );
     expect(policy.jobs.judge?.permissions).toEqual(readOnly);
     expect(policy.jobs.judge?.['continue-on-error']).toBe(
       "${{ github.event_name == 'workflow_dispatch' }}",
@@ -2060,12 +2304,10 @@ describe('nightly and stable release contracts', () => {
       ),
     ).toContain('not confirmed');
     const unplanned = fixture.queue();
-    fixture.api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
-      ],
-    });
-    expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
+    fixture.plan(5, fixture.base, unplanned.candidate, { reviewerCount: 2 });
+    expect(refused(fixture.candidate(unplanned))).toContain(
+      'Merge queue CI plan differs from the protected replay',
+    );
   });
 
   it(
@@ -2366,14 +2608,6 @@ describe('nightly and stable release contracts', () => {
           },
         ],
         [
-          'a review plan whose planning job is not listed',
-          () => {
-            const f = reviewed();
-            f.api('actions/runs/2/jobs?per_page=100', { jobs: [] });
-            return f;
-          },
-        ],
-        [
           'an exception whose review plan has no artifact',
           () => {
             const f = excepted40();
@@ -2427,10 +2661,6 @@ describe('nightly and stable release contracts', () => {
       expect(ready(observed.handoff())).toContain('exception run 40');
 
       const ciRun = 'actions/runs/2';
-      const planningJobs = 'actions/runs/2/jobs?per_page=100';
-      const planningJob = (job: Record<string, unknown>) => ({
-        jobs: [{ name: 'Plan change verification and review', ...job }],
-      });
       const exceptionListed = (change: Record<string, unknown>) => () => {
         const f = excepted40();
         f.api(f.emergencyHistory, relist(f, f.emergencyHistory, change));
@@ -2439,11 +2669,6 @@ describe('nightly and stable release contracts', () => {
       const ciListed = (change: Record<string, unknown>) => () => {
         const f = reviewed();
         f.api(ciRun, { ...(listed(f, ciRun) as Record<string, unknown>), ...change });
-        return f;
-      };
-      const planned = (job: Record<string, unknown>) => () => {
-        const f = reviewed();
-        f.api(planningJobs, planningJob(job));
         return f;
       };
       const incomplete: readonly (readonly [string, () => Fixture])[] = [
@@ -2466,10 +2691,6 @@ describe('nightly and stable release contracts', () => {
           'a review CI run that has not finished',
           ciListed({ status: 'in_progress', conclusion: null }),
         ],
-        [
-          'a planning job that has not finished',
-          planned({ status: 'in_progress', conclusion: null }),
-        ],
       ];
       for (const [label, make] of incomplete) unconfirmed(label, make());
       for (const [label, make] of [
@@ -2487,7 +2708,6 @@ describe('nightly and stable release contracts', () => {
         ],
         ['a review CI run that was rerun', ciListed({ run_attempt: 2 })],
         ['a review CI run that failed', ciListed({ conclusion: 'failure' })],
-        ['a planning job that failed', planned({ status: 'completed', conclusion: 'failure' })],
       ] as const) {
         const summary = notReady(make().handoff());
         expect(summary, label).toContain('record its actual decision');

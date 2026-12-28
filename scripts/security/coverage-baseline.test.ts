@@ -263,7 +263,7 @@ describe('coverage baseline', () => {
     const empty = mkdtempSync(join(tmpdir(), 'stendar-coverage-empty-'));
     try {
       expect(() =>
-        run({ argv: ['--maps', empty], env: {}, repoRoot: resolve(import.meta.dirname, '../..') }),
+        run({ args: ['--maps', empty], env: {}, repoRoot: resolve(import.meta.dirname, '../..') }),
       ).toThrow('Pass the directory that a --save-maps run wrote');
     } finally {
       rmSync(empty, { recursive: true, force: true });
@@ -300,7 +300,7 @@ describe('coverage baseline', () => {
       );
       for (const leg of [firstLeg, secondLeg]) {
         const saved = run({
-          argv: ['--maps', leg, '--save-maps', merged],
+          args: ['--maps', leg, '--save-maps', merged],
           env: {},
           repoRoot: workspace,
         });
@@ -308,7 +308,7 @@ describe('coverage baseline', () => {
       }
       const out = join(scratch, 'report');
 
-      const report = run({ argv: ['--maps', merged, '--out', out], env: {}, repoRoot: workspace });
+      const report = run({ args: ['--maps', merged, '--out', out], env: {}, repoRoot: workspace });
 
       expect(report.exitCode).toBe(0);
       expect(existsSync(join(merged, 'interfaces/cli', 'coverage', 'coverage-final.json'))).toBe(
@@ -373,7 +373,7 @@ describe('coverage baseline', () => {
       );
       const out = join(scratch, 'report');
 
-      const report = run({ argv: ['--maps', maps, '--out', out], env: {}, repoRoot: workspace });
+      const report = run({ args: ['--maps', maps, '--out', out], env: {}, repoRoot: workspace });
 
       expect(report.exitCode).toBe(0);
       const baseline: unknown = JSON.parse(

@@ -60,8 +60,10 @@ export function checkRefresh(
   const { pullRequest, base, head } = decision;
   const record = earlierRecord(repo, pullRequest, running);
   const { decision: previous } = readDecision(repo, pullRequest, record);
+  const recordedAgain = previous.base === base && previous.head === head && previous.refreshOf;
   const reviewed =
-    previous.reviewedRun === undefined ? previous.head : reviewedHead(repo, previous.reviewedRun);
+    recordedAgain ||
+    (previous.reviewedRun === undefined ? previous.head : reviewedHead(repo, previous.reviewedRun));
   checkLatest(previous, reviewed, decision, refreshOf);
   checkMerges(cwd, base, head, refreshOf);
 }

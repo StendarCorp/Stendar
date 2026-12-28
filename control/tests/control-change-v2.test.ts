@@ -80,6 +80,7 @@ import {
   recordFixtureOwner,
   ownerGrant,
 } from './support/owner-decision.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -294,7 +295,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         const query: Harness['query'] = (sql, parameters) =>
           Effect.runPromise(
             resource.read((context) =>
-              Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+              Effect.sync(() =>
+                columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+              ),
             ),
           );
         return yield* Effect.promise(() =>
@@ -587,10 +590,8 @@ describe('control-change owner', () => {
         const access: AuthorityPersistenceAccess = {
           ...harness.access,
           queryRows: (context, sql, parameters) => {
-            const steps = harness.access.queryRows(
-              context,
-              `EXPLAIN QUERY PLAN ${sql}`,
-              parameters,
+            const steps = columnsOf(
+              harness.access.queryRows(context, `EXPLAIN QUERY PLAN ${sql}`, parameters),
             );
             plan.push(...steps.map((step) => String(step.detail)));
             return harness.access.queryRows(context, sql, parameters);
@@ -870,10 +871,12 @@ describe('control-change decisions', () => {
           change_policy: (context, input) => {
             applied.push({
               requestId: input.request.id,
-              state: input.access.queryRows(
-                context,
-                `SELECT state FROM ${CONTROL_CHANGE_V2_TABLES.requests} WHERE id = ?`,
-                [input.request.id],
+              state: columnsOf(
+                input.access.queryRows(
+                  context,
+                  `SELECT state FROM ${CONTROL_CHANGE_V2_TABLES.requests} WHERE id = ?`,
+                  [input.request.id],
+                ),
               ),
               proposal: input.request.proposal,
               humanId: input.humanId,

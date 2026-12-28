@@ -289,7 +289,7 @@ export const terminalTooSmallText =
   'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.';
 
 export const stillArrivingText =
-  'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';
+  'Typed input kept arriving at the prompt, so none of it was taken as the answer. A key may be held down. Run the command again and type the answer after the prompt appears.';
 
 export const forbiddenSecretText =
   'Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.';
@@ -298,7 +298,7 @@ export const loginRefusalTexts = {
   terminalRequired:
     'terminal-required: Run this command yourself in a terminal you opened. Never give the login passphrase, the unlock passphrase, or a key to an agent.',
   confirmationUnavailable:
-    'confirmation-required: An AI agent may have started this command, and no terminal can confirm it. Run this command yourself in a terminal you opened.',
+    'confirmation-required: An agent may have started this command, and no terminal can confirm it. Run this command yourself in a terminal you opened.',
   confirmationMismatch:
     'confirmation-mismatch: The confirmation did not match. Run this command yourself in a terminal you opened.',
   terminalTimeout: 'terminal-timeout: The terminal prompt received no input within 120 seconds.',

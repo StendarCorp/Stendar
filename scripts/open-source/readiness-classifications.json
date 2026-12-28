@@ -298,5 +298,10 @@
     "path": "turbo.json",
     "classification": "public",
     "reason": "Task runner configuration."
+  },
+  {
+    "path": "vitest.config.ts",
+    "classification": "public",
+    "reason": "Lets Vitest find the root test configuration by itself."
   }
 ]

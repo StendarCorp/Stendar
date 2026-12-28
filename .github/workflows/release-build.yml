@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 75
+    timeout-minutes: 30
     env:
       RELEASE_COMMIT: ${{ inputs.commit }}
       RELEASE_BETA: ${{ inputs.beta }}

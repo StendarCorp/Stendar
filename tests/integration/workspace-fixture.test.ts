@@ -157,7 +157,10 @@ describe('integration: a lint fixture runs in a workspace copy outside the worki
         '',
       ].join('\n');
       const result = withWorkspaceFixture(
-        { parent: 'tests', files: { 'copy.test.ts': child } },
+        {
+          parent: 'tests',
+          files: { 'copy.test.ts': child, 'vitest.config.ts': 'export default {};\n' },
+        },
         (directory) =>
           spawnSync(
             'corepack',

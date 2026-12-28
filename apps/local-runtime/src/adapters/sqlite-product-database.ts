@@ -1,12 +1,15 @@
-import { lstatSync, unlinkSync } from 'node:fs';
+import { unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { Effect, Semaphore } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
 import {
+  inspectSqliteFiles,
+  isEnoent,
   ownerFileMode,
+  pathEntryExists,
   restrictOwnerDirectory,
-  restrictSqliteArtifacts,
+  restrictSqliteFiles,
   sqliteArtifactPaths,
 } from './owner-restricted-sqlite.js';
 import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
@@ -16,6 +19,8 @@ import {
   StorageSettingError,
   StorageTransactionError,
   storageTransactionError as transactionError,
+  StoredRow,
+  StoredRows,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
   type DamagedProductDatabaseResource,
@@ -31,9 +36,6 @@ const minimumBusyTimeoutMs = 1;
 const maximumBusyTimeoutMs = 60_000;
 const productDatabaseApplicationId = 1_398_036_036;
 
-const isEnoent = (cause: unknown): boolean =>
-  cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
-
 const removePathIfPresent = (artifactPath: string): void => {
   try {
     unlinkSync(artifactPath);
@@ -41,18 +43,6 @@ const removePathIfPresent = (artifactPath: string): void => {
     if (!isEnoent(cause)) {
       throw cause;
     }
-  }
-};
-
-const pathEntryExists = (artifactPath: string): boolean => {
-  try {
-    lstatSync(artifactPath);
-    return true;
-  } catch (cause) {
-    if (isEnoent(cause)) {
-      return false;
-    }
-    throw cause;
   }
 };
 
@@ -130,11 +120,8 @@ const missingDatabaseError = (databasePath: string): StorageOpenError =>
 interface SqliteProductDatabaseOpenOptions extends ProductDatabaseOpenOptions {}
 
 export interface SqliteReadAccess {
-  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
-  readonly queryRows: (
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => StoredRow;
+  readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
 export interface SqliteWriteAccess extends SqliteReadAccess {
@@ -295,17 +282,17 @@ const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess =>
   queryValue: (sql, parameters = []) =>
     runSqlite(() => {
       const row: unknown = database.prepare(sql).get(...storableParameters(parameters));
-      if (row === undefined) {
-        return undefined;
-      }
-      return Object.values(sqliteRow(row))[0];
+      return new StoredRow(row === undefined ? {} : { ...sqliteRow(row) });
     }),
   queryRows: (sql, parameters = []) =>
-    runSqlite(() =>
-      database
-        .prepare(sql)
-        .all(...storableParameters(parameters))
-        .map(sqliteRow),
+    runSqlite(
+      () =>
+        new StoredRows(
+          database
+            .prepare(sql)
+            .all(...storableParameters(parameters))
+            .map(sqliteRow),
+        ),
     ),
 });
 
@@ -355,14 +342,6 @@ const makeResource = (
     const queryOnly = mode === 'read';
     const acquire = storageFailure(() => {
       database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
-      try {
-        if (queryOnly) {
-          database.pragma('query_only = ON');
-        }
-      } catch (cause) {
-        database.exec('ROLLBACK');
-        throw cause;
-      }
       const context = makeContext();
       const access = makeTransactionAccess(database);
       readAccess.set(context, {
@@ -383,66 +362,78 @@ const makeResource = (
         }
       });
 
-    return Effect.flatMap(acquire, (context) =>
-      Effect.matchCauseEffect(
-        Effect.catchDefect(operation(context), (defect) => {
-          const failure = transactionFailureFromDefect(defect);
-          return failure === undefined ? Effect.die(defect) : Effect.fail(failure);
-        }),
-        {
-          onFailure: (operationFailure) =>
-            Effect.matchEffect(
-              storageFailure(() => database.exec('ROLLBACK'), transactionError),
-              {
-                onFailure: (finalizationFailure) =>
-                  Effect.matchEffect(invalidateConnection(), {
-                    onFailure: (invalidationFailure) =>
-                      Effect.fail(
-                        new StorageTransactionError({
-                          kind: finalizationFailure.kind,
-                          cause: {
-                            operationFailure,
-                            finalizationFailure: finalizationFailure.cause,
-                            invalidationFailure: invalidationFailure.cause,
-                          },
-                        }),
-                      ),
-                    onSuccess: () =>
-                      Effect.fail(
-                        new StorageTransactionError({
-                          kind: finalizationFailure.kind,
-                          cause: {
-                            operationFailure,
-                            finalizationFailure: finalizationFailure.cause,
-                          },
-                        }),
-                      ),
-                  }),
-                onSuccess: () => Effect.failCause(operationFailure),
+    return Effect.uninterruptibleMask((restore) =>
+      Effect.flatMap(acquire, (context) =>
+        Effect.matchCauseEffect(
+          restore(
+            Effect.catchDefect(
+              Effect.suspend(() => {
+                if (queryOnly) {
+                  runSqlite(() => database.pragma('query_only = ON'));
+                }
+                return operation(context);
+              }),
+              (defect) => {
+                const failure = transactionFailureFromDefect(defect);
+                return failure === undefined ? Effect.die(defect) : Effect.fail(failure);
               },
-            ).pipe(Effect.ensuring(cleanup(context))),
-          onSuccess: (value) =>
-            Effect.matchEffect(
-              storageFailure(() => database.exec('COMMIT'), transactionError),
-              {
-                onFailure: (finalizationFailure) =>
-                  Effect.matchEffect(invalidateConnection(), {
-                    onFailure: (invalidationFailure) =>
-                      Effect.fail(
-                        new StorageTransactionError({
-                          kind: finalizationFailure.kind,
-                          cause: {
-                            finalizationFailure: finalizationFailure.cause,
-                            invalidationFailure: invalidationFailure.cause,
-                          },
-                        }),
-                      ),
-                    onSuccess: () => Effect.fail(finalizationFailure),
-                  }),
-                onSuccess: () => Effect.succeed(value),
-              },
-            ).pipe(Effect.ensuring(cleanup(context))),
-        },
+            ),
+          ),
+          {
+            onFailure: (operationFailure) =>
+              Effect.matchEffect(
+                storageFailure(() => database.exec('ROLLBACK'), transactionError),
+                {
+                  onFailure: (finalizationFailure) =>
+                    Effect.matchEffect(invalidateConnection(), {
+                      onFailure: (invalidationFailure) =>
+                        Effect.fail(
+                          new StorageTransactionError({
+                            kind: finalizationFailure.kind,
+                            cause: {
+                              operationFailure,
+                              finalizationFailure: finalizationFailure.cause,
+                              invalidationFailure: invalidationFailure.cause,
+                            },
+                          }),
+                        ),
+                      onSuccess: () =>
+                        Effect.fail(
+                          new StorageTransactionError({
+                            kind: finalizationFailure.kind,
+                            cause: {
+                              operationFailure,
+                              finalizationFailure: finalizationFailure.cause,
+                            },
+                          }),
+                        ),
+                    }),
+                  onSuccess: () => Effect.failCause(operationFailure),
+                },
+              ).pipe(Effect.ensuring(cleanup(context))),
+            onSuccess: (value) =>
+              Effect.matchEffect(
+                storageFailure(() => database.exec('COMMIT'), transactionError),
+                {
+                  onFailure: (finalizationFailure) =>
+                    Effect.matchEffect(invalidateConnection(), {
+                      onFailure: (invalidationFailure) =>
+                        Effect.fail(
+                          new StorageTransactionError({
+                            kind: finalizationFailure.kind,
+                            cause: {
+                              finalizationFailure: finalizationFailure.cause,
+                              invalidationFailure: invalidationFailure.cause,
+                            },
+                          }),
+                        ),
+                      onSuccess: () => Effect.fail(finalizationFailure),
+                    }),
+                  onSuccess: () => Effect.succeed(value),
+                },
+              ).pipe(Effect.ensuring(cleanup(context))),
+          },
+        ),
       ),
     );
   };
@@ -545,20 +536,9 @@ export const openSqliteProductDatabase = (
       () => {
         validateOptions(options);
         restrictStateDirectory(options.databasePath);
-        restrictSqliteArtifacts(options.databasePath);
-        let stats;
-        try {
-          stats = lstatSync(options.databasePath);
-        } catch (cause) {
-          if (isEnoent(cause)) {
-            throw missingDatabaseError(options.databasePath);
-          }
-          throw cause;
-        }
-        if (!stats.isFile()) {
-          throw missingDatabaseError(options.databasePath);
-        }
-        if (stats.size === 0) {
+        const files = restrictSqliteFiles(options.databasePath);
+        if (files.kind === 'absent') throw missingDatabaseError(options.databasePath);
+        if (files.kind === 'empty') {
           return {
             database: null,
             resource: {
@@ -608,7 +588,7 @@ export const openSqliteProductDatabase = (
           const database = openSqliteConnection(options.databasePath, { fileMustExist: true });
           try {
             const settings = configureConnection(database, options);
-            restrictSqliteArtifacts(options.databasePath);
+            restrictSqliteFiles(options.databasePath);
             return { database, resource: makeResource(database, settings) };
           } catch (cause) {
             database.close();
@@ -674,20 +654,14 @@ export const initializeFreshSqliteProductDatabase = (
           cause,
         });
       }
-      const artifactPaths = sqliteArtifactPaths(options.databasePath);
-      const preexistingArtifactPaths = artifactPaths.filter(pathEntryExists);
-      const existingDatabasePath = preexistingArtifactPaths.find(
-        (artifactPath) => artifactPath !== `${options.databasePath}-shm`,
-      );
-      if (existingDatabasePath !== undefined) {
-        throw new StorageInitializationError({
-          path: existingDatabasePath,
-          reason: 'already-exists',
-        });
+      const files = inspectSqliteFiles(options.databasePath);
+      const existingPath = files.kind === 'absent' ? files.blockedBy : options.databasePath;
+      if (existingPath !== undefined) {
+        throw new StorageInitializationError({ path: existingPath, reason: 'already-exists' });
       }
-      const createdSidecarPaths = artifactPaths.filter(
-        (artifactPath) =>
-          artifactPath !== options.databasePath && !preexistingArtifactPaths.includes(artifactPath),
+      if (files.kind === 'absent' && files.refusal !== undefined) throw files.refusal;
+      const createdSidecarPaths = sqliteArtifactPaths(options.databasePath).filter(
+        (artifactPath) => artifactPath !== options.databasePath && !pathEntryExists(artifactPath),
       );
       restrictStateDirectory(options.databasePath);
       const created = createStateFileSync({
@@ -713,7 +687,7 @@ export const initializeFreshSqliteProductDatabase = (
         try {
           configureConnection(database, options);
           database.pragma(`application_id = ${productDatabaseApplicationId}`);
-          restrictSqliteArtifacts(options.databasePath);
+          restrictSqliteFiles(options.databasePath);
         } finally {
           database.close();
         }

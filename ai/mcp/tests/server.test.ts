@@ -4572,7 +4572,7 @@ describe('operation tool output schemas', () => {
       'stendar_emergency_stop',
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
-      ['stopped'],
+      ['stopped', 'stopped', 'stopped'],
       ['forbidden', 'rejected', 'unknown'],
     ],
     [
@@ -4964,9 +4964,18 @@ const recordedStop = (overrides: Record<string, unknown> = {}) => ({
   restrictionId: RESTRICTION_ID,
   scopeKey: SELF_SCOPE_KEY,
   cancelledActionIds: [ACTION_ID],
+  coversUnlistedActions: false,
   replayed: false,
   ...overrides,
 });
+
+const replayedStop = (overrides: Record<string, unknown> = {}) =>
+  recordedStop({
+    cancelledActionIds: null,
+    coversUnlistedActions: null,
+    replayed: true,
+    ...overrides,
+  });
 
 const resumeSteps = (scopeKey: string) => ({
   kind: 'human-steps',
@@ -5253,7 +5262,7 @@ describe('stendar_emergency_stop resume guidance', () => {
 
   it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ scopeKey: 'workspace:default', cancelledActionIds: null })),
+      normalized(recordedStop({ scopeKey: 'workspace:default' })),
     );
     const { client } = await connect(ready.config);
 
@@ -5266,18 +5275,61 @@ describe('stendar_emergency_stop resume guidance', () => {
   });
 
   it('names the commands for a replayed stop that the runtime returns for the same idempotencyKey', async () => {
-    const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ replayed: true })),
-    );
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(replayedStop()));
     const { client } = await connect(ready.config);
 
     const result = await callStop(client);
 
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      result: { kind: 'stopped', replayed: true },
+      result: replayedStop(),
       next: resumeSteps(SELF_SCOPE_KEY),
     });
+  });
+
+  const hundredActionIds = Array.from(
+    { length: 100 },
+    (_, index) => `act_${String(index).padStart(32, '0')}`,
+  );
+
+  it('passes on a stop that names 100 of the actions it cancelled and says that there are more', async () => {
+    const stopped = recordedStop({
+      cancelledActionIds: hundredActionIds,
+      coversUnlistedActions: true,
+    });
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(stopped));
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      result: stopped,
+    });
+    expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
+  });
+
+  it.each([
+    ['a new stop without a list', { cancelledActionIds: null, coversUnlistedActions: null }],
+    ['a short list marked incomplete', { coversUnlistedActions: true }],
+    ['a replay with a list', { replayed: true }],
+  ])('does not pass on %s as a stop that succeeded', async (_case, overrides) => {
+    const ready = invokedOperation('authority.emergency.stop', () =>
+      normalized(recordedStop(overrides)),
+    );
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual(
+      keyedLost(
+        'stendar_emergency_stop',
+        'authority.emergency.stop',
+        STOP_KEY,
+        sentRequestId(ready.daemon.requests),
+      ),
+    );
   });
 
   it('returns both commands for a recorded scope key at the contract maximum length', async () => {

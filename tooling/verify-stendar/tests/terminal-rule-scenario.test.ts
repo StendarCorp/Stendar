@@ -11,9 +11,11 @@ import {
 } from '../src/scenarios/terminal-rule.js';
 
 const confirmationPrompt =
-  'An AI agent may have started this command. If you are running it yourself, type "confirm" to continue: ';
+  'An agent may have started this command. If you are running it yourself, type "confirm" to continue: ';
 const notice =
-  'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
+  'An agent may have started this command. Type your passphrase only if you started it yourself.';
+
+const recoveryPrompts = 'Recovery code: \r\nLogin passphrase: \r\nConfirm login passphrase: \r\n';
 
 const refusal = (code: string) => ({
   status: 2,
@@ -38,6 +40,9 @@ const passing: TerminalRuleObservation = {
     status: 0,
     transcript: `${confirmationPrompt}\r\n`,
   },
+  recovered: { status: 0, transcript: recoveryPrompts },
+  recoveredLogin: { status: 0, stdout: '{"kind":"capabilities"}', stderr: '' },
+  restored: { status: 0, transcript: recoveryPrompts },
 };
 
 const failedIds = (observation: TerminalRuleObservation): string[] =>
@@ -188,5 +193,41 @@ describe('verify-stendar terminal rule scenario', () => {
         },
       }),
     ).toEqual(['terminal-rule-flagged-confirmed-at-controlling-terminal']);
+  });
+
+  it('fails the recovery invariant when stendar recover refuses without asking for the code', () => {
+    expect(
+      failedIds({
+        ...passing,
+        recovered: { status: 2, transcript: 'Recovery requires a valid code descriptor' },
+      }),
+    ).toEqual(['terminal-rule-recovery-asks-for-code-then-passphrase']);
+  });
+
+  it('fails the recovery invariant when the passphrase prompt comes before the code prompt', () => {
+    expect(
+      failedIds({
+        ...passing,
+        restored: {
+          status: 0,
+          transcript: 'Login passphrase: \r\nConfirm login passphrase: \r\nRecovery code: \r\n',
+        },
+      }),
+    ).toEqual(['terminal-rule-recovery-asks-for-code-then-passphrase']);
+  });
+
+  it('fails the recovery echo invariant when the typed code appears in the terminal transcript', () => {
+    expect(
+      failedIds({
+        ...passing,
+        recovered: { status: 0, transcript: `${recoveryPrompts}[redacted]` },
+      }),
+    ).toEqual(['terminal-rule-recovery-input-not-echoed']);
+  });
+
+  it('fails the recovered login invariant when the new passphrase is refused', () => {
+    expect(
+      failedIds({ ...passing, recoveredLogin: { ...passing.recoveredLogin, status: 3 } }),
+    ).toEqual(['terminal-rule-recovered-passphrase-logs-in']);
   });
 });

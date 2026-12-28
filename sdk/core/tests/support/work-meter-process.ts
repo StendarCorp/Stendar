@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { modelPattern, runMatcher, type MatcherModel } from './regex-steps.ts';
 import { METER_KINDS, type WorkMeasures } from './work-measures.ts';
+import type { PathPlaceholder } from '../../src/logger.ts';
 
 const reply = (message: WorkResponse | { readonly ready: true }): void => {
   if (process.send === undefined) {
@@ -246,6 +247,12 @@ if (kind === 'source') {
 }
 
 const { sanitizeErrorText } = await import('../../src/errors.ts');
+const { logRedactor } = await import('../../src/logger.ts');
+const directories = process.argv[3];
+const redact =
+  directories === undefined
+    ? sanitizeErrorText
+    : logRedactor(JSON.parse(directories) as readonly PathPlaceholder[]).text;
 
 interface CoveredRange {
   readonly startOffset: number;
@@ -306,7 +313,7 @@ const measureOnce = async ({ text, budget }: WorkRequest): Promise<WorkMeasures>
   matching = kind === 'matcher';
   charging = true;
   try {
-    sanitizeErrorText(text);
+    redact(text);
   } catch (error) {
     if (!(error instanceof OverBudget)) throw error;
   } finally {

@@ -1,8 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { commandEvidence } from '../financial-support.js';
-import { localRuntimeBindings, terminalEvidence, verdict } from '../scenario-support.js';
+import {
+  definedEnvironment,
+  localRuntimeBindings,
+  shownRecoveryCodes,
+  terminalEvidence,
+  verdict,
+} from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { TerminalResult } from '../terminal-driver.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
@@ -16,6 +23,9 @@ export const terminalRuleInvariants = [
   'terminal-rule-notice-at-terminal',
   'terminal-rule-passphrase-not-echoed',
   'terminal-rule-flagged-confirmed-at-controlling-terminal',
+  'terminal-rule-recovery-asks-for-code-then-passphrase',
+  'terminal-rule-recovery-input-not-echoed',
+  'terminal-rule-recovered-passphrase-logs-in',
 ] as const;
 
 const artifacts = {
@@ -26,6 +36,9 @@ const artifacts = {
   mistyped: '57-terminal-rule-mistyped-confirmation.json',
   noticed: '58-terminal-rule-notice.json',
   flaggedConfirmed: '59-terminal-rule-flagged-confirmed.json',
+  recovered: '60-terminal-rule-recovered.json',
+  recoveredLogin: '61-terminal-rule-recovered-login.json',
+  restored: '62-terminal-rule-passphrase-restored.json',
 } as const;
 
 const refusedStatus = 2;
@@ -34,6 +47,8 @@ const confirmationPhrase = 'confirm';
 const confirmationPrompt = `type "${confirmationPhrase}" to continue: `;
 const markerNotice = 'Type your passphrase only if you started it yourself.';
 const passphrasePrompt = 'Login passphrase: ';
+const confirmPassphrasePrompt = 'Confirm login passphrase: ';
+const recoveryCodePrompt = 'Recovery code: ';
 const redactionMark = '[redacted]';
 const loginArguments = ['capabilities', '--login'] as const;
 const passphraseDescriptor = '4';
@@ -49,6 +64,9 @@ export interface TerminalRuleObservation {
   readonly mistyped: TerminalOutcome;
   readonly noticed: TerminalOutcome;
   readonly flaggedConfirmed: TerminalOutcome;
+  readonly recovered: TerminalOutcome;
+  readonly recoveredLogin: CommandOutput;
+  readonly restored: TerminalOutcome;
 }
 
 const statusFailures = (status: number | null, expected: number): string[] =>
@@ -83,8 +101,21 @@ const noticedFailures = (outcome: TerminalOutcome): string[] => {
   ];
 };
 
-const echoFailures = (outcome: TerminalOutcome): string[] =>
-  outcome.transcript.includes(redactionMark) ? ['the terminal echoed the typed passphrase'] : [];
+const echoFailures = (outcome: TerminalOutcome, typed: string): string[] =>
+  outcome.transcript.includes(redactionMark) ? [`the terminal echoed the typed ${typed}`] : [];
+
+const recoveryFailures = (outcome: TerminalOutcome): string[] => {
+  const shown = [recoveryCodePrompt, passphrasePrompt, confirmPassphrasePrompt].map((prompt) =>
+    outcome.transcript.indexOf(prompt),
+  );
+  const inOrder = shown.every((at, index) => at > (shown[index - 1] ?? -1));
+  return [
+    ...statusFailures(outcome.status, 0),
+    ...(inOrder
+      ? []
+      : ['the terminal did not ask for the recovery code and then the new passphrase twice']),
+  ];
+};
 
 const flaggedConfirmedFailures = (outcome: TerminalOutcome): string[] => [
   ...statusFailures(outcome.status, 0),
@@ -110,10 +141,22 @@ export function terminalRuleResults(observation: TerminalRuleObservation): Invar
     ),
     verdict('terminal-rule-mistyped-confirmation-refused', mistypedFailures(observation.mistyped)),
     verdict('terminal-rule-notice-at-terminal', noticedFailures(observation.noticed)),
-    verdict('terminal-rule-passphrase-not-echoed', echoFailures(observation.noticed)),
+    verdict('terminal-rule-passphrase-not-echoed', echoFailures(observation.noticed, 'passphrase')),
     verdict(
       'terminal-rule-flagged-confirmed-at-controlling-terminal',
       flaggedConfirmedFailures(observation.flaggedConfirmed),
+    ),
+    verdict('terminal-rule-recovery-asks-for-code-then-passphrase', [
+      ...recoveryFailures(observation.recovered),
+      ...recoveryFailures(observation.restored),
+    ]),
+    verdict('terminal-rule-recovery-input-not-echoed', [
+      ...echoFailures(observation.recovered, 'recovery input'),
+      ...echoFailures(observation.restored, 'recovery input'),
+    ]),
+    verdict(
+      'terminal-rule-recovered-passphrase-logs-in',
+      statusFailures(observation.recoveredLogin.status, 0),
     ),
   ];
 }
@@ -146,6 +189,54 @@ const flaggedAtControllingTerminal = async (
   } finally {
     rmSync(file, { force: true });
   }
+};
+
+const recoverAtTerminal = (
+  context: ScenarioContext,
+  code: string,
+  passphrase: string,
+): Promise<TerminalResult> =>
+  context.runTerminal({
+    command: context.cli.command,
+    args: [...context.cli.args, 'recover'],
+    environment: definedEnvironment(
+      localRuntimeBindings({
+        scratchRoot: context.scratchRoot,
+        startupNonce: context.startupNonce,
+      }),
+    ),
+    steps: [
+      { prompt: recoveryCodePrompt, input: code, secret: true },
+      { prompt: passphrasePrompt, input: passphrase, secret: true },
+      { prompt: confirmPassphrasePrompt, input: passphrase, secret: true },
+    ],
+  });
+
+const observeRecovery = async (
+  context: ScenarioContext,
+): Promise<Pick<TerminalRuleObservation, 'recovered' | 'recoveredLogin' | 'restored'>> => {
+  const replaced = await context.runCliResult(
+    ['recovery-codes', 'replace', '--automation'],
+    `${context.passphrase}\n`,
+  );
+  const codes = shownRecoveryCodes(replaced.stderr);
+  for (const code of codes) context.rememberSecret(code);
+  const [code, restoringCode] = codes;
+  if (replaced.status !== 0 || code === undefined || restoringCode === undefined) {
+    throw new Error('recovery-codes replace showed no codes');
+  }
+  const replacement = `recovered-${randomBytes(16).toString('hex')}`;
+  context.rememberSecret(replacement);
+  const recovered = await recoverAtTerminal(context, code, replacement);
+  context.writeEvidence(artifacts.recovered, JSON.stringify(terminalEvidence(recovered)));
+  const recoveredLogin = await context.runCliResult(
+    [...loginArguments, '--automation'],
+    `${replacement}\n`,
+  );
+  context.writeEvidence(artifacts.recoveredLogin, commandEvidence(recoveredLogin));
+  const restored = await recoverAtTerminal(context, restoringCode, context.passphrase);
+  context.writeEvidence(artifacts.restored, JSON.stringify(terminalEvidence(restored)));
+  return { recovered, recoveredLogin, restored };
 };
 
 const observe = async (context: ScenarioContext): Promise<TerminalRuleObservation> => {
@@ -191,6 +282,7 @@ const observe = async (context: ScenarioContext): Promise<TerminalRuleObservatio
     mistyped: mistypedRun,
     noticed: noticedRun,
     flaggedConfirmed: flaggedRun,
+    ...(await observeRecovery(context)),
   };
 };
 

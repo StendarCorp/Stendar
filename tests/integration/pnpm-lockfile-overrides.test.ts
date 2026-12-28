@@ -268,6 +268,7 @@ const securityFloors = new Map([
   ['css-what', '>=8.1.0'],
   ['devalue', '>=5.9.3'],
   ['dompurify', '>=3.4.11'],
+  ['domutils', '>=4.1.0'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
   ['i18next', '>=26.3.4'],
@@ -604,6 +605,7 @@ describe('integration: pnpm lockfile overrides', () => {
     ['@vitest/mocker', '5.0.2', '5.0.3'],
     ['cross-spawn', '7.0.6', '7.1.0'],
     ['css-what', '8.0.0', '8.1.0'],
+    ['domutils', '4.0.2', '4.1.0'],
     ['happy-dom', '21.0.3', '21.0.4'],
     ['i18next', '26.3.3', '26.3.4'],
     ['js-yaml', '3.15.1', '3.15.2'],
@@ -636,6 +638,7 @@ describe('integration: pnpm lockfile overrides', () => {
   it.each([
     ['cross-spawn', `7.0.${Number.MAX_SAFE_INTEGER}`],
     ['css-what', `8.0.${Number.MAX_SAFE_INTEGER}`],
+    ['domutils', `4.0.${Number.MAX_SAFE_INTEGER}`],
     ['ws', `8.22.${Number.MAX_SAFE_INTEGER}`],
   ])('excludes %s %s at the last stable version below the cutoff', (packageName, version) => {
     const floor = securityFloors.get(packageName);

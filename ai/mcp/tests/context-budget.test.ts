@@ -5,7 +5,8 @@ import { Client, InMemoryTransport, type ClientOptions } from '@modelcontextprot
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { createMCPServer, SUPPORTED_PROTOCOL_VERSIONS } from '../src/server.js';
+import { createMCPServer } from '../src/server.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '../src/server-options.js';
 import { connectStdio } from '../src/transports/stdio.js';
 
 const BUDGET_FILE = join(import.meta.dirname, '..', 'context-budget.json');

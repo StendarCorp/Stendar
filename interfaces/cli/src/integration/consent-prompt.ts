@@ -14,25 +14,23 @@ import {
   unshownAnswerMessage,
   type DrainedTerminal,
   type EchoedAnswer,
-  type EchoLayout,
   type NothingRead,
   type ProtectedTerminalMode,
   type SecretInputStream,
   type SettledAfterTheRead,
   type SettledRefusal,
+  type TerminalLine,
   type TerminalRefusals,
   type TerminalWait,
 } from './secret-input.js';
 import {
   isTerminalOutput,
   literal,
-  readableAfterResize,
   screenOf,
-  viewOf,
   type TermsText,
   type TerminalScreen,
-  type TerminalView,
 } from './terminal-terms.js';
+import { freshOutput, shownAgainNotice, WatchedScreen, type ScreenText } from './watched-screen.js';
 
 export interface ConsentTerminal {
   readonly stdin: SecretInputStream;
@@ -89,79 +87,6 @@ export const oneScreen = (steps: readonly ConsentStep[]): readonly ConsentScreen
   { above: literal(''), steps },
 ];
 
-const nextTurn = Effect.callback<void>((resume) => {
-  const turn = setImmediate(() => resume(Effect.void));
-  return Effect.sync(() => clearImmediate(turn));
-});
-
-const windowChangeSignal = 'SIGWINCH';
-
-const freshOutput = <W extends Writable>(output: W): W => {
-  if ('_refreshSize' in output && typeof output._refreshSize === 'function') {
-    Reflect.apply(output._refreshSize, output, []);
-  }
-  return output;
-};
-
-const echoFor = (output: Writable, view: TerminalView, answer: string): EchoLayout => ({
-  limit: answer.length,
-  laidOutWidth: view.width,
-  currentWidth: () => viewOf(freshOutput(output)).width,
-});
-
-interface ShownText {
-  readonly visible: string;
-  readonly view: TerminalView;
-}
-
-interface Watched<A> {
-  readonly value: A;
-  readonly readable: boolean;
-}
-
-const whileReadable = <A>(
-  stderr: Writable,
-  shown: ShownText,
-  use: Effect.Effect<A>,
-): Effect.Effect<Watched<A>> =>
-  Effect.gen(function* () {
-    let resizedUnreadable = false;
-    let resizedSinceSignal = false;
-    const recheck = (): void => {
-      resizedSinceSignal = true;
-      const now = viewOf(stderr);
-      if (!readableAfterResize({ text: shown.visible, written: shown.view, now })) {
-        resizedUnreadable = true;
-      }
-    };
-    const signalled = (): void => {
-      if (!resizedSinceSignal) resizedUnreadable = true;
-      resizedSinceSignal = false;
-    };
-    const value = yield* Effect.acquireUseRelease(
-      Effect.sync(() => {
-        stderr.on('resize', recheck);
-        process.on(windowChangeSignal, signalled);
-      }),
-      () => Effect.tap(use, () => nextTurn),
-      () =>
-        Effect.sync(() => {
-          stderr.off('resize', recheck);
-          process.off(windowChangeSignal, signalled);
-        }),
-    );
-    freshOutput(stderr);
-    recheck();
-    return { value, readable: !resizedUnreadable };
-  });
-
-const fitsNow = (stderr: Writable, shown: ShownText): boolean =>
-  readableAfterResize({
-    text: shown.visible,
-    written: shown.view,
-    now: viewOf(freshOutput(stderr)),
-  });
-
 const typedAnswerByteLimit = 64;
 
 interface StepPosition {
@@ -176,7 +101,7 @@ interface NextStep {
 
 interface ConsentProgress extends NextStep {
   readonly screens: readonly ConsentScreen[];
-  readonly shown: ShownText | 'new-screen';
+  readonly shown: { readonly visible: string } | 'new-screen';
 }
 
 type QuietTerminal = Omit<Extract<DrainedTerminal, { readonly kind: 'settled' }>, 'kind'>;
@@ -188,7 +113,7 @@ export type ConsentState =
   | { readonly kind: 'fitting'; readonly progress: ConsentProgress; readonly quiet: QuietTerminal }
   | {
       readonly kind: 'reading';
-      readonly progress: ConsentProgress & { readonly shown: ShownText };
+      readonly progress: ConsentProgress;
       readonly prompt: string;
       readonly counted: string;
       readonly quiet: QuietTerminal;
@@ -201,8 +126,8 @@ export type ConsentEvent =
   | { readonly kind: 'terminal-unavailable'; readonly nothingUnread: NothingRead }
   | { readonly kind: 'drained'; readonly drained: DrainedTerminal }
   | { readonly kind: 'laid-out'; readonly screens: ConsentScreens }
-  | { readonly kind: 'measured'; readonly view: TerminalView; readonly now: TerminalView }
-  | { readonly kind: 'read'; readonly typed: EchoedAnswer; readonly readable: boolean }
+  | { readonly kind: 'measured'; readonly showing: 'new' | 'more' | 'again' | 'does-not-fit' }
+  | { readonly kind: 'read'; readonly typed: EchoedAnswer }
   | { readonly kind: 'refusal-settled'; readonly settled: SettledAfterTheRead };
 
 type WaitingForTheTerminal = Extract<
@@ -262,7 +187,7 @@ const refusedWith = (kind: ConsentRefused['kind'], nothingUnread: NothingRead): 
 const afterAccepted = (
   reading: Extract<ConsentState, { readonly kind: 'reading' }>,
 ): ConsentState => {
-  const { screens, at, shown } = reading.progress;
+  const { screens, at } = reading.progress;
   const next = nextStepFrom(screens, { screen: at.screen, step: at.step + 1 });
   if (next === undefined) return { kind: 'confirmed' };
   return {
@@ -270,11 +195,17 @@ const afterAccepted = (
     progress: {
       ...next,
       screens,
-      shown:
-        next.at.screen === at.screen
-          ? { visible: `${reading.counted}\n`, view: shown.view }
-          : 'new-screen',
+      shown: next.at.screen === at.screen ? { visible: `${reading.counted}\n` } : 'new-screen',
     },
+  };
+};
+
+const textOf = (progress: ConsentProgress): ScreenText => {
+  const { shown, step } = progress;
+  const visible = shown === 'new-screen' ? '' : shown.visible;
+  return {
+    counted: `${visible}${step.shown}${step.echo}`,
+    whole: `${progress.screens[progress.at.screen]!.above}${visible}${step.shown}`,
   };
 };
 
@@ -315,28 +246,35 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
     case 'fitting': {
       if (event.kind !== 'measured') break;
       const { progress, quiet } = state;
-      const newScreen = progress.shown === 'new-screen';
-      const visible = newScreen ? '' : progress.shown.visible;
-      const counted = `${visible}${progress.step.shown}${progress.step.echo}`;
-      if (!readableAfterResize({ text: counted, written: event.view, now: event.now })) {
-        return refusedWith('terminal-too-small', quiet.nothingUnread);
-      }
-      const above = newScreen ? progress.screens[progress.at.screen]!.above : '';
-      return {
+      const { counted, whole } = textOf(progress);
+      const reading = (prompt: string): ConsentState => ({
         kind: 'reading',
-        progress: { ...progress, shown: { visible, view: event.view } },
-        prompt: `${above}${progress.step.shown}`,
+        progress,
+        prompt,
         counted,
         quiet,
-      };
+      });
+      switch (event.showing) {
+        case 'does-not-fit':
+          return refusedWith('terminal-too-small', quiet.nothingUnread);
+        case 'new':
+          return reading(whole);
+        case 'again':
+          return reading(`${shownAgainNotice}${whole}`);
+        case 'more':
+          return reading(progress.step.shown);
+      }
+      break;
     }
     case 'reading': {
       if (event.kind !== 'read') break;
       const { typed } = event;
+      if (typed.kind === 'terminal-too-small') {
+        return { kind: 'refusing-answer', refusal: typed.kind };
+      }
       if (typed.kind !== 'answered') {
         return refusedWith(typed.kind, typed.nothingUnread);
       }
-      if (!event.readable) return { kind: 'refusing-answer', refusal: 'terminal-too-small' };
       if (!state.progress.step.accepts(typed.answer)) {
         return { kind: 'refusing-answer', refusal: 'declined' };
       }
@@ -361,6 +299,7 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
 };
 
 const heldTerminalEvent = (
+  screen: WatchedScreen,
   stderr: Writable,
   stdin: SecretInputStream,
   screensFor: (screen: TerminalScreen) => ConsentScreens,
@@ -382,33 +321,30 @@ const heldTerminalEvent = (
         }),
       );
     case 'fitting': {
-      const { shown } = state.progress;
-      return Effect.sync(
-        (): ConsentEvent => ({
-          kind: 'measured',
-          view: shown === 'new-screen' ? viewOf(freshOutput(stderr)) : shown.view,
-          now: viewOf(freshOutput(stderr)),
-        }),
-      );
-    }
-    case 'reading': {
       const { progress } = state;
-      return Effect.map(
-        whileReadable(
-          stderr,
-          { visible: state.counted, view: progress.shown.view },
-          echoedAnswerAfterPrompt({
-            stream: stdin,
-            output: stderr,
-            prompt: state.prompt,
-            typedAheadShown: state.quiet.typedAheadShown,
-            echo: echoFor(stderr, viewOf(stderr), progress.step.echo),
-            byteLimit: typedAnswerByteLimit,
-          }),
-        ),
-        ({ value, readable }): ConsentEvent => ({ kind: 'read', typed: value, readable }),
-      );
+      return Effect.sync((): ConsentEvent => {
+        const text = textOf(progress);
+        if (progress.shown !== 'new-screen') {
+          return { kind: 'measured', showing: screen.showMore(text) };
+        }
+        return { kind: 'measured', showing: screen.showNew(text) ? 'new' : 'does-not-fit' };
+      });
     }
+    case 'reading':
+      return Effect.map(
+        echoedAnswerAfterPrompt({
+          stream: stdin,
+          output: stderr,
+          prompt: state.prompt,
+          typedAheadShown: state.quiet.typedAheadShown,
+          echo: {
+            limit: state.progress.step.echo.length,
+            screen,
+          },
+          byteLimit: typedAnswerByteLimit,
+        }),
+        (typed): ConsentEvent => ({ kind: 'read', typed }),
+      );
     case 'refusing-answer':
       return Effect.map(
         held.refusedAfterTheRead({
@@ -421,6 +357,7 @@ const heldTerminalEvent = (
 };
 
 const consentSteps = (
+  screen: WatchedScreen,
   stderr: Writable,
   stdin: SecretInputStream,
   screensFor: (screen: TerminalScreen) => ConsentScreens,
@@ -445,7 +382,14 @@ const consentSteps = (
           Effect.gen(function* () {
             let current: WaitingForTheTerminal | HoldingTheTerminal = waiting;
             for (;;) {
-              const event = yield* heldTerminalEvent(stderr, stdin, screensFor, held, current);
+              const event = yield* heldTerminalEvent(
+                screen,
+                stderr,
+                stdin,
+                screensFor,
+                held,
+                current,
+              );
               const next = consentTransition(current, event);
               if (!holdsTheTerminal(next)) return next;
               current = next;
@@ -470,7 +414,9 @@ export const askConsent = (
       nothingUnread.reason === 'output-not-terminal' ? 'output-not-terminal' : 'no-terminal';
     return Effect.succeed(unreadAtNoPrompt(kind, nothingUnread));
   }
-  return consentSteps(runtime.stderr, input.stdin, screensFor);
+  return WatchedScreen.whileAsking(runtime.stderr, (screen) =>
+    consentSteps(screen, runtime.stderr, input.stdin, screensFor),
+  );
 };
 
 export type ProtectedLineRefusal = SettledRefusal;
@@ -496,32 +442,25 @@ export const askProtectedLine = (input: {
         text: { refused: input.refusals.outputNotTerminal, cancelled: cancelledAnswerMessage },
       });
     }
-    const shown = {
-      visible: `${input.prompt}${input.echo}`,
-      view: viewOf(freshOutput(input.output)),
-    };
-    if (!fitsNow(input.output, shown)) {
-      return yield* refusalAfterProtectedRead({
-        stream: input.stream,
-        text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
-      });
-    }
-    const { value: typed, readable } = yield* whileReadable(
+    const typed = yield* WatchedScreen.whileAsking(
       input.output,
-      shown,
-      readRawTerminalLine({
-        ...input,
-        shownAs: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
-      }),
+      (screen): Effect.Effect<TerminalLine> => {
+        const { tooSmall } = input.refusals;
+        if (!screen.showNew({ counted: `${input.prompt}${input.echo}`, whole: input.prompt })) {
+          return refusalAfterProtectedRead({
+            stream: input.stream,
+            text: { refused: tooSmall, cancelled: cancelledAnswerMessage },
+          });
+        }
+        return readRawTerminalLine({
+          ...input,
+          shownAs: { kind: 'echoed', limit: input.echo.length, tooSmall, screen },
+        });
+      },
     );
     switch (typed.kind) {
       case 'line':
-        if (readable) return typed.bytes;
-        typed.bytes.fill(0);
-        return yield* refusalAfterProtectedRead({
-          stream: input.stream,
-          text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
-        });
+        return typed.bytes;
       case 'limit':
         return refusedWithNothingUnread({
           nothingUnread: typed.nothingUnread,

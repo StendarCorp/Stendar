@@ -45,7 +45,7 @@ export function releaseLauncherDispatch(argv: readonly string[]): ReleaseLaunche
 const releasePrograms: Readonly<Record<ReleaseProgramName, () => Promise<unknown>>> = {
   stendar: async () => (await import('../programs/stendar.js')).runStendarCli(),
   'stendar-mcp-http': async () => (await import('@stendar/mcp')).runMcpHttpServer(),
-  'stendar-mcp-stdio': async () => (await import('@stendar/mcp')).runMcpStdioServer(),
+  'stendar-mcp-stdio': async () => (await import('@stendar/mcp/stdio')).runMcpStdioServer(),
   daemon: async () => (await import('local-runtime')).runDaemonProcess(),
   'credential-writer': async () =>
     (await import('../integration/credential-writer.js')).runCredentialWriter(),

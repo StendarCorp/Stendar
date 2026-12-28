@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+
 import {
   checkIsolatedHome,
   checkTestDiscovery,
@@ -213,6 +215,29 @@ describe('every executed test project runs in the shared temporary home', () => 
     ]);
   });
 
+  it('names the config file whose inline projects leave out the shared home setup, and accepts one that only re-exports a config with it', async () => {
+    const projects = (setup: string): string =>
+      `export default { test: { projects: [{ test: { include: ['scripts/**/*.test.ts']${setup} } }] } };`;
+    const discover = (setup: string) =>
+      checkTestDiscovery(
+        fixture({
+          'tests/isolated-home.ts': '',
+          'tests/shared.config.mjs': projects(setup),
+          'root.config.mjs': "export { default } from './tests/shared.config.mjs';",
+          'scripts/security/check.test.ts': '',
+        }),
+      );
+    const rootConfig = [{ path: 'root.config.mjs', text: '' }];
+
+    const complete = await discover(", globalSetup: ['tests/isolated-home.ts']");
+    const forgotten = await discover('');
+
+    expect(checkIsolatedHome(complete, rootConfig)).toEqual([]);
+    expect(checkIsolatedHome(forgotten, rootConfig)).toEqual([
+      matching.stringContaining('root.config.mjs: add tests/isolated-home.ts to test.globalSetup'),
+    ]);
+  });
+
   it('names a tracked Vitest config that no CI command loads when its text does not point test.globalSetup at the shared home setup', () => {
     expect(
       checkIsolatedHome({ discoveries: [] }, [
@@ -282,6 +307,29 @@ describe('tracked tests are typechecked', () => {
 });
 
 describe('loading the discovery check', () => {
+  it.each(['--discover', '--report'])(
+    'runs nothing when a program whose own arguments start with %s imports it',
+    (flag) => {
+      const output = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          "await import('./check-test-discovery.ts');\nprocess.stdout.write('imported');",
+          'importer',
+          flag,
+        ],
+        {
+          cwd: dirname(fileURLToPath(import.meta.url)),
+          encoding: 'utf8',
+          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH ?? '' },
+        },
+      );
+
+      expect(output).toBe('imported');
+    },
+  );
+
   it('leaves TypeScript unloaded for a caller that only imports the module, until something loads it', () => {
     const typescriptLoaded = `Object.keys(require.cache).some((path) => /[\\\\/]typescript[\\\\/]lib[\\\\/]typescript\\.js$/.test(path))`;
     const output = execFileSync(

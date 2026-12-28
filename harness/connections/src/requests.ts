@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import type { TransactionContext } from '@stendar/control/resources';
+import type {
+  StoredRow,
+  StoredColumns,
+  TransactionContext,
+  StoredRows,
+} from '@stendar/control/resources';
 import type { ConnectionsIdempotencyBinding } from './idempotency.js';
 import { randomHex } from './identifiers.js';
 import {
@@ -21,7 +26,7 @@ import {
 const requestColumns =
   'request_id, workspace_id, kind, connector_id, rail, label, target_connection_id, requester_kind, requester_id, state, active_claim_id, last_failure_reason, fulfilled_connection_id, created_at, expires_at, expires_at_milliseconds, updated_at, version';
 
-const requestFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
+const requestFromRow = (row: StoredColumns): unknown => ({
   requestId: row.request_id,
   workspaceId: row.workspace_id,
   kind: row.kind,
@@ -42,12 +47,16 @@ const requestFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
   version: row.version,
 });
 
-const parseStoredRequest = (row: Readonly<Record<string, unknown>>): EnrollmentRequest =>
-  parseStored(
-    'enrollment_request',
-    typeof row.request_id === 'string' ? row.request_id : 'unknown',
-    EnrollmentRequestSchema,
-    requestFromRow(row),
+const parseStoredRequest = (row: StoredRow) =>
+  row.decode(
+    'enrollment',
+    (row): EnrollmentRequest =>
+      parseStored(
+        'enrollment_request',
+        typeof row.request_id === 'string' ? row.request_id : 'unknown',
+        EnrollmentRequestSchema,
+        requestFromRow(row),
+      ),
   );
 
 export const readEnrollmentRequest = (
@@ -307,7 +316,7 @@ export const listEnrollmentRequests = (
     `SELECT ${requestColumns} FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE ${conditions.join(' AND ')} ORDER BY created_at, request_id LIMIT ?`,
     [...parameters, input.limit + 1],
   );
-  const items = rows.slice(0, input.limit).map((row) => parseStoredRequest(row));
+  const items = rows.upTo(input.limit).map((row) => parseStoredRequest(row));
   const last = items.at(-1);
   return {
     items,
@@ -322,6 +331,14 @@ const pendingState = 'pending' satisfies EnrollmentRequestState;
 
 const pendingCountSchema = z.object({ pending: z.number().int().nonnegative() });
 
+const pendingCountOf = (row: unknown): number => pendingCountSchema.parse(row).pending;
+
+const pendingCountOfRow = (row: StoredRow) =>
+  row.decode('count', (columns) => pendingCountOf(columns));
+
+const pendingCountIn = ({ first }: StoredRows): number =>
+  first === undefined ? pendingCountOf(first) : pendingCountOfRow(first);
+
 export const countPendingEnrollmentRequests = (
   context: TransactionContext,
   input: {
@@ -330,13 +347,13 @@ export const countPendingEnrollmentRequests = (
     readonly nowMilliseconds: number;
   },
 ): number =>
-  pendingCountSchema.parse(
+  pendingCountIn(
     input.access.queryRows(
       context,
       `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE requester_kind = ? AND requester_id = ? AND state = ? AND expires_at_milliseconds > ?`,
       [input.requester.kind, input.requester.id, pendingState, input.nowMilliseconds],
-    )[0],
-  ).pending;
+    ),
+  );
 
 export const countWaitingEnrollmentRequests = (
   context: TransactionContext,
@@ -346,19 +363,19 @@ export const countWaitingEnrollmentRequests = (
     readonly nowMilliseconds: number | null;
   },
 ): number =>
-  pendingCountSchema.parse(
+  pendingCountIn(
     input.nowMilliseconds === null
       ? input.access.queryRows(
           context,
           `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ?`,
           [input.workspaceId, pendingState],
-        )[0]
+        )
       : input.access.queryRows(
           context,
           `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ? AND expires_at_milliseconds > ?`,
           [input.workspaceId, pendingState, input.nowMilliseconds],
-        )[0],
-  ).pending;
+        ),
+  );
 
 export const listOverduePendingEnrollmentRequests = (
   context: TransactionContext,

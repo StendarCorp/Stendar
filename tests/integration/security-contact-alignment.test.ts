@@ -41,8 +41,10 @@ describe('integration: contact alignment', () => {
     expect(readRepoFile('.github/ISSUE_TEMPLATE/config.yml')).toContain(
       'blank_issues_enabled: false',
     );
-    expect(readDocsPage('guides/security.md')).toContain(
-      `[Open a private vulnerability report on GitHub](${PRIVATE_REPORT_URL}) or email [${SECURITY_EMAIL}](mailto:${SECURITY_EMAIL})`,
+    const reporting = readDocsPage('guides/security.md').split('## Report a vulnerability')[1];
+    expect(reporting).toContain(`[private vulnerability report on GitHub](${PRIVATE_REPORT_URL})`);
+    expect(reporting).toContain(
+      `If you cannot use the form, email [${SECURITY_EMAIL}](mailto:${SECURITY_EMAIL})`,
     );
     expect(chooserLink('Report a security vulnerability')).toEqual({
       name: 'Report a security vulnerability',

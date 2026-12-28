@@ -79,12 +79,13 @@ Under [CSP Level 3](https://www.w3.org/TR/CSP3/#match-url-to-source-expression),
 
 ## Logs
 
-The relay writes JSON lines to stderr through the shared redacting logger in `@stendar/core`. It writes these lines and no others:
+The relay writes JSON lines to stderr through the shared redacting logger in `@stendar/core`. It queues them, so it still answers while a pipe that takes its stderr is full. It writes these lines and no others:
 
 - `relay started`, with the port.
-- `relay stopped`.
+- `relay stopped`, or `relay could not stop cleanly` with the error code.
 - `relay could not start`, with the invalid variable's name or the error code, such as `EADDRINUSE`.
 - `relay admission check failed`, `relay registration failed`, `relay page read failed`, and `relay server error`.
+- `relay dropped log lines that did not fit in its log queue`, with how many.
 
 No line holds an address, a token, a token hash, a mailbox ID, an admission value, or frame content.
 

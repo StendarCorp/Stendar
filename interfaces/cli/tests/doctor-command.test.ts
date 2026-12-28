@@ -484,7 +484,9 @@ describe('stendar doctor install profile', () => {
     if (unlock.openServiceFiles === true) chmodSync(paths.stateDirectory, 0o755);
     if (unlock.readableServiceFile === true) {
       chmodSync(paths.configDirectory, 0o711);
-      writeFileSync(path.join(paths.configDirectory, 'custody.json'), '{}\n', { mode: 0o644 });
+      const file = path.join(paths.configDirectory, 'custody.json');
+      writeFileSync(file, '{}\n');
+      chmodSync(file, 0o644);
     }
     const accounts = unlock.clientAccounts ?? {};
     if (unlock.locked === true) writeFileSync(paths.lockMarkerPath, '{}\n');
@@ -571,7 +573,7 @@ describe('stendar doctor install profile', () => {
       state: 'agent_computer',
       cause: 'profile_agent_computer',
       needsAction: false,
-      step: 'If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
+      step: 'If no agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
     });
     expect(parts.find((part) => part.kind === 'layout')).toEqual({
       kind: 'layout',
@@ -1846,6 +1848,17 @@ const failingStarts: readonly {
         installed,
         "UPDATE stendar_lifecycle_lineage_posture SET posture = 'verification_fixture'",
       );
+      return { installed };
+    },
+  },
+  {
+    reason: 'database_files_refused',
+    when: 'the log of the product database is a link',
+    prepare: async () => {
+      const installed = await startedAndStopped();
+      const log = path.join(installed.state, 'product.sqlite-wal');
+      rmSync(log, { force: true });
+      symlinkSync(path.join(installed.state, 'missing'), log);
       return { installed };
     },
   },

@@ -371,6 +371,16 @@ describe('integration: runtime test syntax through root lint', () => {
       'mocked-subject',
     ],
     [
+      'spy that replaces process.nextTick',
+      `import { it, expect, vi } from 'vitest';\nit('checks contract', () => { vi.spyOn(process, 'nextTick').mockImplementation(work); expect(work()).toBe(1); });`,
+      'runtime-contract',
+    ],
+    [
+      'assignment that replaces process.nextTick',
+      `import { it, expect } from 'vitest';\nit('checks contract', () => { process.nextTick = work; expect(work()).toBe(1); });`,
+      'runtime-contract',
+    ],
+    [
       'test that only asserts an export is gone',
       `import { it, expect } from 'vitest';\nimport * as api from '../src/index.ts';\nit('drops the legacy export', () => { expect('legacy' in api).toBe(false); expect(api).not.toHaveProperty('older'); });`,
       'absence-only',
@@ -458,6 +468,10 @@ describe('integration: runtime test syntax through root lint', () => {
     [
       'a mock of a boundary the subject depends on',
       `import { it, expect, vi } from 'vitest';\nimport { work } from '../src/contract.ts';\nvi.mock('../src/clock.ts');\nit('checks contract', () => { expect(work()).toBe(1); });`,
+    ],
+    [
+      'a spy on another process member, and process.nextTick called or read',
+      `import { it, expect, vi } from 'vitest';\nit('checks contract', () => { const { nextTick } = process; vi.spyOn(process, 'exit').mockImplementation(work); process.nextTick(work); nextTick(work); expect(work()).toBe(1); });`,
     ],
     [
       'an absence check next to a behavior check',

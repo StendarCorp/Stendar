@@ -9,11 +9,18 @@ This page starts with the problems people hit most often and how to fix each one
 
 ## Common problems
 
-### The AI client does not list the Stendar tools
+### The phone page changed
+
+If `stendar doctor` reports `phone_page_changed`, use [the terminal](/guides/financial-controls/#decide-proposals) for approvals. Run `stendar relay check-page` and follow [the page check instructions](/guides/paired-phones/#check-the-page-the-relay-serves) before you pair or approve from a phone.
+
+<span id="the-ai-client-does-not-list-the-stendar-tools"></span>
+<span id="the-si-client-does-not-list-the-stendar-tools"></span>
+
+### The agent client does not list the Stendar tools
 
 `stendar-mcp-stdio` starts without a running daemon, a trust record, or a credential, so a missing tool list points at the client's configuration.
 
-1. Run `stendar mcp setup <client>`. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For Claude Desktop, or when you ran it with `--print-only`, add the entry it prints in the place that [Choose an AI client](/guides/mcp/#choose-an-ai-client) names for your client.
+1. Run `stendar mcp setup <client>`. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For Claude Desktop, or when you ran it with `--print-only`, add the entry it prints in the place that [Choose an agent client](/guides/mcp/#choose-an-agent-client) names for your client.
 2. Check that the client lists `stendar`: run `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers.
 3. On Windows, the client starts the server inside your WSL distribution through `wsl.exe`, and the server must run as the same Linux user as the daemon. Cursor 3.x's Agents Window does not run MCP servers from WSL, so use Cursor's Editor Window.
 
@@ -39,9 +46,9 @@ When the message says instead that the system clock reads earlier than the last 
 
 ### The daemon is not running after a reboot
 
-Outside the system service profile, Stendar does not start at boot. After a reboot, `stendar daemon status` reports `not_started_since_restart`. Run `stendar daemon start` and type the unlock passphrase. Until then, AI clients get `runtime_unreachable`.
+Outside the system service profile, Stendar does not start at boot. After a reboot, `stendar daemon status` reports `not_started_since_restart`. Run `stendar daemon start` and type the unlock passphrase. Until then, clients receive `runtime_unreachable`.
 
-To bring the daemon back without a terminal, such as from a command that runs after a reboot, run `stendar daemon start --locked`. It reads no unlock passphrase. The daemon then runs locked. It opens no secret, starts no socket and sends nothing. `stendar daemon status` and `stendar doctor` report `locked`, and AI clients get `runtime_locked` with the step `stendar daemon unlock`. Later, at a terminal, run `stendar daemon unlock` and type the unlock passphrase. It refuses a passphrase piped to it. Stendar does not set up a command that runs at boot for you.
+To bring the daemon back without a terminal, such as from a command that runs after a reboot, run `stendar daemon start --locked`. It reads no unlock passphrase. The daemon then runs locked. It opens no secret, starts no socket and sends nothing. `stendar daemon status` and `stendar doctor` report `locked`, and clients receive `runtime_locked` with the step `stendar daemon unlock`. Later, at a terminal, run `stendar daemon unlock` and type the unlock passphrase. It refuses a passphrase piped to it. Stendar does not set up a command that runs at boot for you.
 
 Under WSL, `wsl --shutdown`, a WSL update, and a Windows restart also stop the daemon, and WSL can stop an idle distribution. [Keep WSL running](/getting-started/installation/#keep-wsl-running) shows the setting that prevents the idle stop.
 
@@ -60,12 +67,12 @@ Check these in order:
 
 ### Install refuses because another build's data is there
 
-Each beta build starts with fresh data, because `stendar install` does not upgrade an install in place. When the state or config directory holds data that another build set up, `stendar install` refuses and names `stendar install --set-aside-old-data`. Settle or cancel any open Coinbase orders first, then follow [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build).
+Each beta build starts with fresh data, because `stendar install` does not upgrade an install in place. When the state or config directory holds data that another build set up, `stendar install` refuses and names `stendar install --set-aside-old-data`. Settle or cancel any open orders on your exchange first, then follow [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build).
 
 ### You forgot a passphrase
 
-- **Login passphrase.** Run `stendar recover` with one of the recovery codes that setup showed you. It uses up that code, asks for a new login passphrase twice, and ends every open session.
-- **Unlock passphrase.** The beta has no way to recover it, and recovery codes do not recover it. Without it the daemon cannot decrypt its secrets, so you start again with fresh data and lose the install's audit log and books. Cancel open orders and check balances on Coinbase itself, and delete the old API key at Coinbase. Then follow [Uninstall](/getting-started/installation/#uninstall), set the state and config directories it prints aside or delete them, and install again.
+- **Login passphrase.** Run `stendar recover` in a terminal. It asks for one of the recovery codes that setup showed you, then for a new login passphrase twice. It uses up that code and ends every open session.
+- **Unlock passphrase.** The beta has no way to recover it, and recovery codes do not recover it. Without it the daemon cannot decrypt its secrets, so you start again with fresh data and lose the install's audit log and books. Sign in to your exchange directly to cancel open orders, check balances, and revoke the old API key. Then follow [Uninstall](/getting-started/installation/#uninstall), set the state and config directories it prints aside or delete them, and install again.
 
 ## Run doctor
 
@@ -154,11 +161,11 @@ A trust record that does not exist yet needs no action, because the run state gi
 
 ### Install profile
 
-| Cause                    | Needs action | Next step                                                                                          | Needs a secret |
-| ------------------------ | ------------ | -------------------------------------------------------------------------------------------------- | -------------- |
-| `profile_same_user`      | No           | None                                                                                               | No             |
-| `profile_system`         | No           | None                                                                                               | No             |
-| `profile_agent_computer` | No           | If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles. | No             |
+| Cause                    | Needs action | Next step                                                                                       | Needs a secret |
+| ------------------------ | ------------ | ----------------------------------------------------------------------------------------------- | -------------- |
+| `profile_same_user`      | No           | None                                                                                            | No             |
+| `profile_system`         | No           | None                                                                                            | No             |
+| `profile_agent_computer` | No           | If no agent controls this computer, run `stendar setup --profile same-user` to switch profiles. | No             |
 
 The `profile` part says whether Stendar runs as your own user, as the `stendar` system service that `sudo stendar install --system` installs on a headless Linux server, or on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer). On the system service profile, doctor ignores the state and config directory variables, reports no `layout` part, and reports a `service` part in place of the run state. On the agent's own computer profile, `subjectLabel` names the state directory relative to your home directory, and doctor prints the profile's four statements in short form before anything else. When the install profile record sets the state directory, the `layout` part reports `layout_recorded`.
 
@@ -238,6 +245,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `legacy_state_layout`        | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
 | `migration_blocked`          | Yes          | This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support. | Yes            |
 | `lineage_mismatch`           | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
+| `database_files_refused`     | Yes          | The daemon did not open its database, because one of the product.sqlite files in the state directory is a link or a directory, has a second name, or belongs to another user. The daemon log names the file and the fault. Keep the files as they are and follow the Troubleshooting page.                                 | No             |
 | `release_files_missing`      | Yes          | Install the release again.                                                                                                                                                                                                                                                                                                 | No             |
 | `directory_refused`          | Yes          | Choose a directory in the Linux file system and set the state or config directory variable to it.                                                                                                                                                                                                                          | No             |
 | `socket_in_use`              | Yes          | Another process holds the daemon socket. Run `stendar daemon stop`.                                                                                                                                                                                                                                                        | No             |
@@ -248,7 +256,18 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 
 For `migration_blocked`, the daemon opens state that any earlier build from the beta on wrote, even though `stendar install` still refuses to install one beta build over another. So the daemon refuses state only when a newer build ran it or a build from before the beta wrote it. Start over, as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes, only when a build from before the beta wrote the state. Otherwise keep the state directory unchanged, because it holds the audit log and the books.
 
+For `database_files_refused`, the last start in the daemon log names one of `product.sqlite`, `product.sqlite-wal`, `product.sqlite-shm` and `product.sqlite-journal`, followed by the fault:
+
+- `not_a_real_file`: the name is a link or a directory. A link counts even when it points to nothing.
+- `owned_by_another_user`: another user owns the file.
+- `same_file_as_another`: the name leads to the same file as another of the four.
+- `second_name`: the file has a hard link somewhere else. This applies to `product.sqlite-shm` alone, because SQLite writes to it even when it only reads. Copying the state directory with hard links, as `cp -al` does, causes it.
+
+The daemon stops before it changes any of them. When the log names `product.sqlite-shm`, stop every daemon and close every other program that uses the state directory, remove that one name, and run `stendar daemon start`. SQLite makes the file again. In every other case keep the files as they are, because they can hold the audit log and the books, and send the report to support.
+
 `untyped` means the daemon exited without reporting a reason. Doctor names the daemon log but does not print its path or any line from it. Review any log line before you share it, because logs can hold more than the report does.
+
+One cause of `untyped` is too little memory. When a build starts on data that an older build wrote, it can index a whole table, and SQLite sorts that table in memory. In our tests that needed about 200 MB of extra memory for 1 million records, 600 MB for 3 million and 2 GB for 10 million, and about a third of that for short records. That comes on top of the memory that the daemon and the rest of the computer already use. The upgrade steps that finished are kept, and an unfinished one can be tried again when there is enough memory and the start checks allow it. Free some memory or use a computer with more, then run `stendar daemon start`.
 
 ### Login
 
@@ -383,12 +402,16 @@ The `control_changes_waiting` count covers pending requests assigned to you. Doc
 
 ### Approval route
 
+`stendar doctor` checks whether the global route sends financial proposals to the person logged in. `route_missing` can mean there is no global route or that it names someone else. A route for one category of control changes cannot deliver financial proposals.
+
+Only the [installation owner](#installation-owner) can change the route. Before following the step below, confirm that the owner should receive proposals. `--primary self` makes the person running the command the primary reviewer.
+
 | Cause           | Needs action | Next step                                       | Needs a secret |
 | --------------- | ------------ | ----------------------------------------------- | -------------- |
 | `route_set`     | No           | None                                            | No             |
 | `route_missing` | Yes          | Run `stendar routes set global --primary self`. | Yes            |
 
-Doctor checks whether the global route sends proposals to you. A route for one category of control changes cannot deliver financial proposals. You can have a global route and still need to decide proposals at the terminal.
+`stendar proposals list` shows proposals assigned to you. If an action reports `approval_destination_unavailable`, it can wait without an assigned reviewer. Once the global route is available, follow the `stendar proposals retry-routing <actionId>` instruction for that action.
 
 ### Off-host approvals
 
@@ -396,7 +419,7 @@ Doctor checks whether the global route sends proposals to you. A route for one c
 | ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
 | `no_off_host_approval_route` | Yes          | No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
 
-On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it omits the off-host warning. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
+On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it omits the off-host warning. You can decide a proposal assigned to you with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ### Agent card approvals
 
@@ -411,13 +434,15 @@ Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `age
 
 ### Emergency stop
 
+Before following a resume step, log in as the [installation owner](#installation-owner). You also need [resume authority for the stopped scope](/guides/financial-controls/#resume-trading).
+
 | Cause                | Needs action | Next step                                                                      | Needs a secret |
 | -------------------- | ------------ | ------------------------------------------------------------------------------ | -------------- |
 | `stop_by_human`      | No           | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
 | `stop_by_agent`      | Yes          | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
 | `stop_by_automation` | Yes          | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
 
-Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) gets an `emergency_stop` part with the state `stopped`. `subjectId` holds the stop's scope, such as `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:agent:<principalId>`, and doctor fills `<scope>` in the step with it. The cause says who placed the stop: a human, an agent, or an automation. Doctor never names who placed it. A stop is a deliberate state, so a stop you placed needs no action. A stop that an agent or an automation placed needs action, because only a human can resume it. The resume needs emergency resume authority for that scope.
+Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) gets an `emergency_stop` part with the state `stopped`. `subjectId` holds the stop's scope, such as `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:agent:<principalId>`, and doctor fills `<scope>` in the step with it. The cause says who placed the stop: a human, an agent, or an automation. Doctor never names who placed it. A stop is a deliberate state, so a stop you placed needs no action. A stop that an agent or an automation placed needs the owner's attention.
 
 ### Restart hold
 
@@ -509,5 +534,5 @@ Stderr names the file, says what it holds, and says that Stendar sent nothing. R
 ## Get help
 
 - **Questions.** Ask in [GitHub Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email [support@stendar.com](mailto:support@stendar.com). Discussions are public, so never post a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier.
-- **Bugs.** Open a [GitHub issue](https://github.com/StendarCorp/Stendar/issues/new/choose) from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Review a doctor report or support bundle before you attach it.
+- **Bugs.** Open a [GitHub issue](https://github.com/StendarCorp/Stendar/issues/new/choose) from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Keep full reports and support bundles private. Share only a reviewed excerpt with secrets and account identifiers removed. You can [send a reviewed report to support](#share-the-report-with-support) by email.
 - **Security vulnerabilities.** Report them privately, as [Report a vulnerability](/guides/security/#report-a-vulnerability) describes. Do not open a public issue.

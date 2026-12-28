@@ -13,15 +13,15 @@ import {
 
 type Options = { host: boolean; patches: boolean; repoRoot: string; help?: boolean };
 
-function parseArgs(argv: readonly string[]): Options {
+function parseArgs(args: readonly string[]): Options {
   const options: Options = {
     host: false,
     patches: false,
     repoRoot: process.cwd(),
   };
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
     if (arg === '--host') {
       options.host = true;
       continue;
@@ -33,7 +33,7 @@ function parseArgs(argv: readonly string[]): Options {
     }
 
     if (arg === '--repo-root') {
-      const value = argv[index + 1];
+      const value = args[index + 1];
       if (!value) {
         throw new Error(
           '--repo-root requires a path. Pass the root of a Stendar checkout after it.',

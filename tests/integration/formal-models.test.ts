@@ -3,8 +3,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
-import { driftProblem, MODELS } from '../../formal/drift.ts';
+import { problemWith, relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import { decodeModelRegistry, driftProblem, MODELS, touchedModels } from '../../formal/drift.ts';
+import { cachedJar } from '../../formal/tools.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -23,8 +24,9 @@ describe('the formal models and the code each one describes', () => {
     const dir = mkdtempSync(resolve(tmpdir(), 'stendar-counterexample-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const name = 'repro-new-pairing';
-    for (const file of ['check.ts', 'drift.ts', 'Pairing.tla'])
-      copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
+    for (const file of readdirSync(resolve(root, 'formal')))
+      if (file.endsWith('.ts') || file === 'Pairing.tla')
+        copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
     mkdirSync(resolve(dir, 'configs'));
     copyFileSync(
       resolve(root, 'formal/configs/repro-pairing-phone-count.cfg'),
@@ -37,6 +39,7 @@ describe('the formal models and the code each one describes', () => {
         paths: [],
         configurations: [name],
         violations: { [name]: property },
+        replays: [],
       };
       writeFileSync(resolve(dir, 'models.json'), JSON.stringify([model]));
       return spawnSync(process.execPath, ['check.ts', name], {
@@ -73,15 +76,6 @@ describe('the formal models and the code each one describes', () => {
     );
   });
 
-  it('checks only the model whose code a change touches, every model for a change under formal/, and none otherwise', () => {
-    expect([
-      [...relevantSpecifications([pathOf('Pairing.tla')])],
-      [...relevantSpecifications([pathOf('MoneyActions.tla')])],
-      [...relevantSpecifications(['formal/configs/pairing.cfg'])].toSorted(),
-      [...relevantSpecifications(['docs/README.md'])],
-    ]).toEqual([['Pairing.tla'], ['MoneyActions.tla'], ['MoneyActions.tla', 'Pairing.tla'], []]);
-  });
-
   it('checks the money model for a change to the worker, restart classification, reconciliation, model or replay', () => {
     expect(
       [
@@ -115,5 +109,211 @@ describe('the formal models and the code each one describes', () => {
         commitMessages: ['fix: a change\n\nModel-Unchanged: renames a local variable'],
       }),
     ]).toEqual([null, null]);
+  });
+});
+
+describe('the judge of a TLC run', () => {
+  const ended = 'Model checking completed. No error has been found.';
+  const progress =
+    'Progress(9) at 2026-12-26 02:00:00: 90 states generated (90 s/min), 40 distinct states found (40 ds/min), 7 states left on queue.';
+  const counted = (found: string, left: string) =>
+    `90 states generated, ${found} distinct states found, ${left} states left on queue.`;
+  const judge = (...lines: readonly string[]) =>
+    problemWith({ kind: 'pass' }, { status: 0, output: lines.join('\n') });
+
+  it('accepts one summary that leaves nothing, whatever progress came before it', () => {
+    expect(judge(progress, progress, ended, counted('1,040', '0'), 'Finished in 9s')).toBeNull();
+  });
+
+  it.each([
+    ['no summary', [ended]],
+    ['only progress', [progress, ended]],
+    ['a summary with states left', [ended, counted('40', '7')]],
+    ['a summary without a state', [ended, counted('0', '0')]],
+    ['a count of zeros', [ended, counted('00', '0')]],
+    ['a count of grouped zeros', [ended, counted('0,0', '0')]],
+    ['a count without a digit', [ended, counted(',', '0')]],
+    ['a count with digits missing', [ended, counted('1,04', '0')]],
+    ['no state generated', [ended, counted('40', '0').replace('90', '0')]],
+    ['a malformed count of what it generated', [ended, counted('40', '0').replace('90', '9,0')]],
+    ['a second summary that nobody can read', [ended, counted('40', '0'), counted('4x', '0')]],
+    ['an earlier summary that nobody can read', [ended, counted('4 0', '0'), counted('40', '0')]],
+    ['a second summary that contradicts it', [ended, counted('40', '0'), counted('40', '7')]],
+    ['an earlier summary that contradicts it', [ended, counted('40', '7'), counted('40', '0')]],
+    ['a summary from before the end', [counted('40', '0'), ended]],
+  ])('refuses a run with %s', (_name, lines) => {
+    expect(judge(...lines)).toBe('TLC saw no state, or stopped before the last one');
+  });
+});
+
+describe('the judge of how a TLC run ended', () => {
+  const passed = [
+    'Model checking completed. No error has been found.',
+    '90 states generated, 40 distinct states found, 0 states left on queue.',
+  ];
+  const violated = ['Error: Invariant NeverOpen is violated.'];
+
+  it.each([
+    [{ kind: 'pass' }, 0, passed, null],
+    [{ kind: 'pass' }, 1, passed, 'TLC found an error'],
+    [{ kind: 'pass' }, null, passed, 'TLC found an error'],
+    [{ kind: 'violation', property: 'NeverOpen' }, 12, violated, null],
+    [
+      { kind: 'violation', property: 'NeverOpen' },
+      1,
+      violated,
+      'expected NeverOpen to be violated, got: Error: Invariant NeverOpen is violated.',
+    ],
+    [
+      { kind: 'violation', property: 'NeverOpen' },
+      null,
+      violated,
+      'expected NeverOpen to be violated, got: Error: Invariant NeverOpen is violated.',
+    ],
+    [{ kind: 'simulation' }, 0, ['Finished in 9s'], null],
+    [{ kind: 'simulation' }, 1, ['Finished in 9s'], 'the simulation failed'],
+    [{ kind: 'simulation' }, null, ['Finished in 9s'], 'the simulation failed'],
+    [{ kind: 'simulation' }, 0, violated, 'the simulation failed'],
+  ] as const)('gives a %o that ended with %s and %j the verdict %j', (...row) => {
+    const [expected, status, lines, verdict] = row;
+    expect(problemWith(expected, { status, output: lines.join('\n') })).toBe(verdict);
+  });
+});
+
+describe('the registry of formal models', () => {
+  const table = {
+    configuration: 'gate',
+    cases: 'formal/conformance/gate.jsonl',
+    keep: 'every',
+    test: 'signals/gate.test.ts',
+    counterexamples: ['repro-gate-open'],
+  };
+  const walk = {
+    configuration: 'steps',
+    cases: 'formal/conformance/steps.json',
+    keep: 'covering-walks',
+    test: 'signals/gate.test.ts',
+  };
+  const gate = {
+    model: 'formal/Gate.tla',
+    paths: [],
+    configurations: ['gate', 'repro-gate-open'],
+    violations: { 'repro-gate-open': 'NeverOpen' },
+    replays: [table],
+  };
+  const decode = (...entries: readonly object[]) => decodeModelRegistry(JSON.stringify(entries));
+
+  it('accepts a model with a table, a model with a walk and a model that says it has no replay', () => {
+    const decoded = decode(
+      gate,
+      { ...gate, model: 'formal/Steps.tla', configurations: [], violations: {}, replays: [walk] },
+      { ...gate, model: 'formal/Link.tla', configurations: [], violations: {}, replays: [] },
+    );
+    expect(decoded.map(({ replays }) => replays)).toEqual([[table], [walk], []]);
+  });
+
+  it('gives a change the models whose code it touches, and every model for a change under formal/', () => {
+    const models = decode(
+      { ...gate, paths: ['signals/gate.ts', 'signals/lamp.ts'] },
+      {
+        ...gate,
+        model: 'formal/Link.tla',
+        paths: ['signals/link.ts'],
+        configurations: [],
+        violations: {},
+        replays: [],
+      },
+    );
+    const touched = (path: string) => touchedModels([path], models).map(({ model }) => model);
+    expect(
+      ['signals/lamp.ts', 'signals/link.ts', 'formal/configs/gate.cfg', 'docs/README.md'].map(
+        touched,
+      ),
+    ).toEqual([
+      ['formal/Gate.tla'],
+      ['formal/Link.tla'],
+      ['formal/Gate.tla', 'formal/Link.tla'],
+      [],
+    ]);
+  });
+
+  it.each([
+    [{ replays: undefined }, 'List the replays of formal/Gate.tla, or []'],
+    [{ replays: [{ ...table, keep: 'some' }] }, 'Invalid cases to keep for the replay gate'],
+    [{ replays: [{ ...table, cases: walk.cases }] }, 'Invalid cases to keep for the replay gate'],
+    [{ replays: [{ ...table, cases: '../gate.jsonl' }] }, 'Invalid cases to keep'],
+    [
+      { replays: [table, { ...walk, counterexamples: ['repro-gate-open'] }] },
+      'Invalid cases to keep for the replay steps',
+    ],
+    [{ replays: [{ ...table, test: '../gate.test.ts' }] }, 'Invalid replay registration'],
+    [{ replays: [{ ...table, test: 'signals/gate.ts' }] }, 'Invalid replay registration'],
+    [{ replays: [{ ...table, configuration: 'other' }] }, 'names no passing configuration'],
+    [
+      { replays: [{ ...table, configuration: 'repro-gate-open' }] },
+      'names no passing configuration',
+    ],
+    [{ replays: [{ ...table, counterexamples: ['gate'] }] }, 'names no counterexample gate'],
+    [
+      { replays: [table, { ...table, cases: 'formal/conformance/other.jsonl' }] },
+      'formal/Gate.tla lists two replays of one configuration',
+    ],
+    [
+      {
+        replays: [
+          table,
+          { ...walk, cases: 'formal/conformance/steps.json' },
+          { ...walk, configuration: 'stairs' },
+        ],
+      },
+      'Two replays keep their cases in formal/conformance/steps.json',
+    ],
+    [
+      { retired: [{ configuration: 'gate', reason: 'slow' }] },
+      'The retired configuration gate is registered again',
+    ],
+    [
+      {
+        replays: [table, walk],
+        retired: [{ configuration: 'steps', reason: 'slow', replacedBy: 'gate' }],
+      },
+      'The retired configuration steps is registered again',
+    ],
+    [
+      { replays: [table, { ...walk, configuration: 'gate' }] },
+      'formal/Gate.tla lists two replays of one configuration',
+    ],
+    [{ retired: [{ configuration: 'old', reason: ' ' }] }, 'Invalid retired configuration'],
+    [{ retired: null }, 'Expected a list of retired configurations'],
+    [{ replays: [{ ...table, counterexamples: null }] }, 'Invalid replay registration'],
+    [{ retierd: [] }, '"retierd" means nothing in the registration of formal/Gate.tla'],
+    [
+      { replays: [{ ...table, counterexample: [] }] },
+      '"counterexample" means nothing in the registration of a replay of formal/Gate.tla',
+    ],
+    [
+      { retired: [{ configuration: 'old', reason: 'slow', replacedby: 'gate' }] },
+      '"replacedby" means nothing in the registration of a retired configuration of formal/Gate.tla',
+    ],
+  ])('refuses a model registered with %o', (change, refusal) => {
+    expect(() => decode({ ...gate, ...change })).toThrow(refusal);
+  });
+
+  it('refuses a model that is registered twice', () => {
+    expect(() =>
+      decode(gate, { ...gate, configurations: [], violations: {}, replays: [] }),
+    ).toThrow('Duplicate formal model registration: formal/Gate.tla');
+  });
+
+  it('refuses a walk that has the name of a setting of another model', () => {
+    expect(() =>
+      decode(gate, {
+        ...gate,
+        model: 'formal/Steps.tla',
+        configurations: [],
+        violations: {},
+        replays: [{ ...walk, configuration: 'gate' }],
+      }),
+    ).toThrow('Duplicate model configuration: gate');
   });
 });

@@ -2,12 +2,21 @@ import path from 'node:path';
 import { Effect } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { OccupancyHeld, OccupancyUnavailable } from '@stendar/control/lifecycle';
-import { isSqliteLocked, openExclusiveSqliteOccupancy } from './owner-restricted-sqlite.js';
+import {
+  inspectSqliteFiles,
+  isSqliteLocked,
+  openExclusiveSqliteOccupancy,
+  type SqliteFileSet,
+} from './owner-restricted-sqlite.js';
 
 const occupancyDatabaseFileName = 'occupancy.sqlite';
 
+const heldLock = Symbol('held state directory lock');
+
 export interface StateDirectoryOccupancy {
+  readonly stateDirectory: string;
   readonly databasePath: string;
+  readonly [heldLock]: true;
 }
 
 export const acquireSqliteStateDirectoryOccupancy = (input: {
@@ -36,4 +45,19 @@ export const acquireSqliteStateDirectoryOccupancy = (input: {
       Effect.sync(() => {
         if (database.open) database.close();
       }),
-  ).pipe(Effect.map(({ databasePath }) => ({ databasePath })));
+  ).pipe(
+    Effect.map(({ databasePath }) => ({
+      stateDirectory: input.stateDirectory,
+      databasePath,
+      [heldLock]: true as const,
+    })),
+  );
+
+export const inspectHeldProductFiles = (
+  { stateDirectory }: StateDirectoryOccupancy,
+  productDatabasePath: string,
+): Effect.Effect<SqliteFileSet, OccupancyUnavailable> =>
+  Effect.try({
+    try: () => inspectSqliteFiles(productDatabasePath),
+    catch: (cause) => new OccupancyUnavailable({ stateDirectory, cause }),
+  });
