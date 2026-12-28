@@ -32,7 +32,11 @@ import {
   type CapabilityControlsDocument,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
-import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
+import {
+  requireNotStopped,
+  stopHolding,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
   invalidateProposalAssignments,
@@ -499,27 +503,32 @@ export const approvalEnding = (
   }
 };
 
+export type DeadlineOrStop =
+  | { readonly kind: 'ended'; readonly ending: ExecutionEnding }
+  | { readonly kind: 'clear'; readonly notStopped: NotStopped };
+
+const ended = (ending: ExecutionEnding): DeadlineOrStop => ({ kind: 'ended', ending });
+
 export const deadlineOrStopEnding = (
   context: TransactionContext,
   start: StartContext<FinancialCoordinationDependencies>,
-): ExecutionEnding | null => {
+): DeadlineOrStop => {
   const { action, plan, nowMilliseconds } = start;
   if (Date.parse(plan.validUntil) <= nowMilliseconds) {
-    return { state: 'plan_stale', terminalCause: 'plan_expired' };
+    return ended({ state: 'plan_stale', terminalCause: 'plan_expired' });
   }
   const approval = approvalEnding(
     { coverageKind: action.record.coverage.kind, approvalValidity: action.approvalValidity },
     nowMilliseconds,
   );
-  if (approval !== null) return approval;
-  const stops = activeRestrictionsForAction(context, {
+  if (approval !== null) return ended(approval);
+  const hold = stopHolding(context, {
     access: start.dependencies.access,
-    workspaceId: action.workspaceId,
-    bindingId: plan.effectFacts.bindingId,
-    principalKind: action.principalKind,
-    principalId: action.principalId,
+    actionId: action.record.id,
   });
-  return stops.length === 0 ? null : { state: 'cancelled', terminalCause: 'emergency_stop' };
+  return hold.kind === 'held'
+    ? ended({ state: 'cancelled', terminalCause: 'emergency_stop' })
+    : { kind: 'clear', notStopped: hold.notStopped };
 };
 
 export const policyDeniedEnding = (evaluation: PolicyEvaluation): ExecutionEnding => ({
@@ -556,6 +565,7 @@ const selectCoverage = (
     readonly evaluation: PolicyEvaluation;
     readonly document: PolicyDocument;
     readonly live: Extract<LiveControlCheck, { readonly kind: 'passed' }>;
+    readonly notStopped: NotStopped;
   },
 ): CoverageOutcome => {
   const { dependencies, action, plan, nowMilliseconds, recordedAt } = start;
@@ -572,6 +582,7 @@ const selectCoverage = (
     if (!sameCoverage(coverage, action.record.coverage)) {
       releaseReservations(context, { access, actionId, recordedAt });
     }
+    requireNotStopped(context, input.notStopped, actionId);
     const reserved = reserveCapacity(context, {
       access,
       actionId,
@@ -742,7 +753,7 @@ const startOnContext = (
     recordedAt,
   };
   const early = deadlineOrStopEnding(context, start);
-  if (early !== null) return endAction(context, start, early);
+  if (early.kind === 'ended') return endAction(context, start, early.ending);
   const eligibility = readClaimEligibility(context, {
     access,
     actionId: stored.record.id,
@@ -793,7 +804,12 @@ const startOnContext = (
   if (evaluation.decision === 'deny') {
     return endAction(context, start, policyDeniedEnding(evaluation));
   }
-  const outcome = selectCoverage(context, start, { evaluation, document, live });
+  const outcome = selectCoverage(context, start, {
+    evaluation,
+    document,
+    live,
+    notStopped: early.notStopped,
+  });
   if (outcome.kind === 'reroute') return reroute(context, start, claimed.claim);
   if (outcome.kind === 'blocked') return blockExecution(context, start, outcome.blocker);
   const covered = sameCoverage(outcome.coverage, stored.record.coverage)

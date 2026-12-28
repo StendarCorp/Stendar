@@ -244,9 +244,8 @@ export const decideMessagingTap = (
     appendAudit: input.appendAudit,
     proposal,
     plan: precondition.plan,
-    outcome,
+    verdict: precondition.verdict,
     approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
     humanId: reference.humanId,
     proof: {
       kind: 'messaging',

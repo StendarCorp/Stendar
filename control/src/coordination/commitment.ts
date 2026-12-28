@@ -226,8 +226,8 @@ const checkSubmissionAuthority = (
   const { access } = dependencies;
   const actionId = action.record.id;
   const facts = plan.effectFacts;
-  const ending = deadlineOrStopEnding(context, step);
-  if (ending !== null) return { kind: 'ended', ending };
+  const early = deadlineOrStopEnding(context, step);
+  if (early.kind === 'ended') return early;
   const coverage = checkCoverage(context, step);
   if (coverage.kind === 'restart') return restartAuthority;
   const { evaluation, document } = evaluateCurrentPolicy(context, {
@@ -271,7 +271,10 @@ const checkSubmissionAuthority = (
       return { kind: 'blocked', blocker: exhaustedLimitBlocker(control) };
     }
   }
-  return { kind: 'authorized', authorization: mintSubmissionAuthorization(context, actionId) };
+  return {
+    kind: 'authorized',
+    authorization: mintSubmissionAuthorization(context, early.notStopped),
+  };
 };
 
 const commitOnContext = (

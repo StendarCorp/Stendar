@@ -34,6 +34,7 @@ import { runtimeInstanceId, type TransactionContext } from '@stendar/control/res
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
+import { assumeNotStopped } from './support/not-stopped.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -231,7 +232,7 @@ const submit = (database: Database, action: ActionRow, presented: ActionClaim) =
       access: database.access,
       actionId: action.record.id,
       claim: presented,
-      authorization: mintSubmissionAuthorization(context, action.record.id),
+      authorization: mintSubmissionAuthorization(context, assumeNotStopped(action.record.id)),
       recordedAt: at(3),
     }),
   );

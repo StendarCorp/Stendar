@@ -619,9 +619,8 @@ export const makePairedPhoneDecisionPrograms = (
               appendAudit,
               proposal,
               plan: precondition.plan,
-              outcome: decided,
+              verdict: precondition.verdict,
               approvalValidity: null,
-              pinnedPolicyRevision: precondition.pinnedPolicyRevision,
               humanId: serving.phone.humanId,
               proof: {
                 kind: 'paired_device',

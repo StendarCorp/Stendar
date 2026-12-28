@@ -379,9 +379,8 @@ const decideAtTheTerminal = (
       appendAudit: financialAuditAppender({ resource, access }),
       proposal,
       plan: precondition.plan,
-      outcome,
+      verdict: precondition.verdict,
       approvalValidity: null,
-      pinnedPolicyRevision: precondition.pinnedPolicyRevision,
       humanId: enrolledHuman,
       proof: {
         kind: 'session',

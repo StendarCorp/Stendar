@@ -31,6 +31,23 @@ import {
   type EmergencyScope,
   type EmergencySelfScope,
 } from './index.js';
+import {
+  EmergencyStoredFactError,
+  restrictionsTable,
+  type EmergencyPersistenceAccess,
+} from './stop-holding.js';
+
+export {
+  EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
+  EmergencyStoredFactError,
+  holdingStopId,
+  requireNotStopped,
+  stopHolding,
+  type EmergencyPersistenceAccess,
+  type HoldingStop,
+  type NotStopped,
+  type StopHold,
+} from './stop-holding.js';
 
 export const EMERGENCY_FACT_IDS = {
   restrictions: 'authority.emergency-restrictions',
@@ -54,20 +71,6 @@ export interface EmergencyPersistenceDefinition {
   readonly createStatement: string;
 }
 
-export interface EmergencyPersistenceAccess {
-  readonly queryRows: (
-    context: TransactionContext,
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => StoredRows;
-  readonly execute: (
-    context: TransactionContext,
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => void;
-}
-
-const restrictionsTable = 'stendar_authority_emergency_restrictions';
 const grantsTable = 'stendar_authority_emergency_grants';
 const selfStopSettingsTable = 'stendar_authority_self_stop_settings';
 
@@ -292,11 +295,6 @@ export type SelfStopSetting =
       readonly setByHumanId: HumanId;
       readonly recordedAt: string;
     };
-
-export class EmergencyStoredFactError extends Data.TaggedError('EmergencyStoredFactError')<{
-  readonly fact: 'restriction' | 'grant' | 'self_stop_setting';
-  readonly id: string;
-}> {}
 
 export class EmergencyStopAuthorityError extends Data.TaggedError('EmergencyStopAuthorityError')<{
   readonly scopeKey: string;

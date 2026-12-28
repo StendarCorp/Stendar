@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
+import { EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION } from '@stendar/control/authority/emergency/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
@@ -56,16 +57,20 @@ const resultOf = (stdout: string): unknown => {
 const evidence = (outcome: CommandOutcome): string =>
   JSON.stringify({ status: outcome.status, stdout: outcome.stdout });
 
-const migrationUnitChecksum = (
-  unitId: string,
-  definition: { readonly createStatement: string; readonly factId: string },
-): string =>
+type MigrationDefinition =
+  | { readonly factId: string; readonly createStatement: string }
+  | { readonly factId: string; readonly statements: readonly string[] };
+
+const migrationUnitChecksum = (unitId: string, definition: MigrationDefinition): string =>
   canonicalJsonSha256({
     id: unitId,
     kind: 'transactional',
     compatibilityClass: 'backward_compatible',
     semantics: 'production-composition-v1',
-    definition: { createStatement: definition.createStatement, factId: definition.factId },
+    definition:
+      'createStatement' in definition
+        ? { createStatement: definition.createStatement, factId: definition.factId }
+        : { factId: definition.factId, statements: definition.statements },
   });
 
 const historyRowSchema = z.object({
@@ -74,14 +79,20 @@ const historyRowSchema = z.object({
   definition_checksum: z.string(),
 });
 
-const ownerAndLaterUnits = [
+const ownerAndLaterUnits: readonly MigrationDefinition[] = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
-] as const;
+  EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
+];
 
 const ownerSchemaObjects = [
+  ['TRIGGER', 'stendar_authority_emergency_restrictions_kept_insert'],
+  ['TRIGGER', 'stendar_authority_emergency_restrictions_kept_update'],
+  ['TRIGGER', 'stendar_authority_emergency_restrictions_kept_delete'],
+  ['TRIGGER', 'stendar_authority_emergency_action_numbers_assigned'],
+  ['TABLE', EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION.tableName],
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS.map(
     ({ tableName }) => ['TRIGGER', tableName] as const,
   ),

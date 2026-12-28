@@ -1,3 +1,4 @@
+import type { NotStopped } from '../authority/emergency/assembly.js';
 import type { TransactionContext } from '../resources/index.js';
 import type {
   ActionAttempt,
@@ -32,7 +33,7 @@ const isProvenAbsence = (value: object): value is ProvenAbsence => absences.has(
 
 export const mintSubmissionAuthorization = (
   context: TransactionContext,
-  actionId: ActionId,
+  { actionId }: NotStopped,
 ): SubmissionAuthorization => {
   const authorization = Object.freeze({ actionId });
   authorizations.set(authorization, context);

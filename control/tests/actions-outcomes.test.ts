@@ -41,6 +41,7 @@ import { runtimeInstanceId, type TransactionContext } from '@stendar/control/res
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
+import { assumeNotStopped } from './support/not-stopped.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -261,7 +262,7 @@ const executingAction = async (
       access: database.access,
       actionId: proposed.record.id,
       claim: claim.claim,
-      authorization: mintSubmissionAuthorization(context, proposed.record.id),
+      authorization: mintSubmissionAuthorization(context, assumeNotStopped(proposed.record.id)),
       recordedAt: at(3),
     });
     if (attempt.kind !== 'recorded') {
