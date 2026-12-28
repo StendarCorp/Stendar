@@ -98,14 +98,6 @@ const makeDatabase = (
         Effect.acquireUseRelease(
           storageStep(() => {
             database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
-            if (mode === 'read') {
-              try {
-                database.pragma('query_only = ON');
-              } catch (cause) {
-                database.exec('ROLLBACK');
-                throw cause;
-              }
-            }
             const context = issueContext();
             const access = accessTo(database);
             readAccess.set(context, access);
@@ -113,11 +105,20 @@ const makeDatabase = (
             return context;
           }),
           (context) =>
-            Effect.flatMap(storageFailures(operation(context)), (value) =>
-              storageStep(() => {
-                database.exec('COMMIT');
-                return value;
-              }),
+            Effect.flatMap(
+              storageFailures(
+                Effect.suspend(() => {
+                  if (mode === 'read') {
+                    storage(() => database.pragma('query_only = ON'));
+                  }
+                  return operation(context);
+                }),
+              ),
+              (value) =>
+                storageStep(() => {
+                  database.exec('COMMIT');
+                  return value;
+                }),
             ),
           (context) =>
             Effect.sync(() => {
