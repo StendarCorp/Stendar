@@ -1179,7 +1179,7 @@ describe('connections enrollment request fulfillment operation', () => {
           expect(await Effect.runPromise(harness.secretEffects.recoverAtStartup())).toEqual({
             applied: 0,
             removed: 1,
-            failed: 0,
+            unrecovered: [],
           });
         }
         expect(await listedHandles(harness)).toEqual([]);
