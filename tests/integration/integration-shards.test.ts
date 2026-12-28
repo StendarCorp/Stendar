@@ -38,3 +38,28 @@ it('distributes slow integration files and covers the same suite once regardless
   }
   expect(assigned.toSorted()).toEqual([...discovered].sort());
 });
+
+it('starts the longest script file first even without a full local timing history', async () => {
+  const runner = await createVitest('test', {
+    config: 'tests/integration/vitest.config.ts',
+    watch: false,
+    cache: false,
+  });
+  try {
+    const project = runner.projects[0];
+    assert(project);
+    const files = [
+      'scripts/ci/review-coverage.test.ts',
+      'scripts/security/verify-change.test.ts',
+      'scripts/ci/run-planned-models.test.ts',
+    ].map((path) => project.createSpecification(resolve(path)));
+    const sequencer = new runner.config.sequence.sequencer(runner);
+    const ordered = await sequencer.sort([...files]);
+    expect(ordered[0]?.moduleId).toBe(resolve('scripts/ci/run-planned-models.test.ts'));
+    expect(ordered.map((file) => file.moduleId).sort()).toEqual(
+      files.map((file) => file.moduleId).sort(),
+    );
+  } finally {
+    await runner.close();
+  }
+});

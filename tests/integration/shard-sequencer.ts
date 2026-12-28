@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { basename, relative, sep } from 'node:path';
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
 
 const workersPerRunner = 2;
@@ -68,12 +68,23 @@ export class IntegrationSequencer extends BaseSequencer {
     return Promise.resolve(selected);
   }
 
-  override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-    if (!this.ctx.config.shard) return super.sort(files);
-    return Promise.resolve(
-      files.toSorted(
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    if (this.ctx.config.shard)
+      return files.toSorted(
         (a, b) => a.project.config.sequence.groupOrder - b.project.config.sequence.groupOrder,
-      ),
+      );
+    const ordered = await super.sort(files);
+    const scriptsOnly = ordered.every(
+      (file) =>
+        file.project === ordered[0]?.project &&
+        relative(this.ctx.config.root, file.moduleId).startsWith('scripts' + sep),
     );
+    if (scriptsOnly) {
+      const model = ordered.findIndex(
+        (file) => basename(file.moduleId) === 'run-planned-models.test.ts',
+      );
+      if (model > 0) ordered.unshift(...ordered.splice(model, 1));
+    }
+    return ordered;
   }
 }
