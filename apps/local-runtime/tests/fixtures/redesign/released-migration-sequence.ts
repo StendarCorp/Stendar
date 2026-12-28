@@ -800,6 +800,6 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   {
     unitId: 'production-composition-135',
     factId: 'identity.credentials',
-    definitionChecksum: '2ac4a3cc24a6fd179104069f1892ad38dc6b74b7fb09af5bb220d12b5e1fddfd',
+    definitionChecksum: '17d32bbfb0852a3d5c9de3f0221dd8268bb02febc2be655bab40b691a2650596',
   },
 ];
