@@ -570,9 +570,9 @@ jobs:
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 35
 
-  pull-request-mutation-dry-run:
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    name: Pull request mutation dry run of changed CLI tests (${{ matrix.shard }})
+  cli-mutation-dry-run:
+    if: github.event_name == 'merge_group'
+    name: Mutation dry run of CLI tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -625,10 +625,10 @@ jobs:
         env: *native-compilers
         run: corepack pnpm install --frozen-lockfile
 
-      - name: Run the CLI tests this change affects in the mutation setup
+      - name: Run the CLI tests in the mutation setup
         env:
           STENDAR_MUTATION_SLICE: cli-request-terms
-        run: node scripts/ci/mutation/dry-run-changed-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}
+        run: node scripts/ci/mutation/dry-run-cli-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 35
@@ -640,7 +640,7 @@ jobs:
       [
         pull-request-static,
         pull-request-unit-tests,
-        pull-request-mutation-dry-run,
+        cli-mutation-dry-run,
         pull-request-model,
         review-plan,
         integration-test,
@@ -655,7 +655,7 @@ jobs:
         env:
           STATIC_RESULT: ${{ needs.pull-request-static.result }}
           UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
-          MUTATION_DRY_RUN_RESULT: ${{ needs.pull-request-mutation-dry-run.result }}
+          MUTATION_DRY_RUN_RESULT: ${{ needs.cli-mutation-dry-run.result }}
           MODEL_RESULT: ${{ needs.pull-request-model.result }}
           BOOTSTRAP: ${{ needs.review-plan.outputs.bootstrap }}
           PLAN_RESULT: ${{ needs.review-plan.result }}
@@ -679,7 +679,7 @@ jobs:
           | Protected plan and models | ${PLAN_RESULT:-missing} |
           | Static checks | ${STATIC_RESULT:-missing} |
           | Unit tests | ${UNIT_RESULT:-missing} |
-          | Mutation dry run of changed CLI tests | ${MUTATION_DRY_RUN_RESULT:-missing} |
+          | Mutation dry run of CLI tests | ${MUTATION_DRY_RUN_RESULT:-missing} |
           | Bootstrap model check | ${MODEL_RESULT:-missing} |
           | Integration | ${INTEGRATION_RESULT:-missing} |
           | Source end states | ${SOURCE_VERIFIER_RESULT:-missing} |
@@ -688,7 +688,6 @@ jobs:
 
           require_success pull-request-static "$STATIC_RESULT"
           require_success pull-request-unit-tests "$UNIT_RESULT"
-          require_success pull-request-mutation-dry-run "$MUTATION_DRY_RUN_RESULT"
           require_success review-plan "$PLAN_RESULT"
           case "$BOOTSTRAP:$MODEL_RESULT" in
             true:success|false:skipped) ;;
@@ -705,6 +704,7 @@ jobs:
           esac
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             require_success integration-test "$INTEGRATION_RESULT"
+            require_success cli-mutation-dry-run "$MUTATION_DRY_RUN_RESULT"
             require_success source-end-states "$SOURCE_VERIFIER_RESULT"
           fi
 
