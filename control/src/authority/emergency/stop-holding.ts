@@ -87,6 +87,12 @@ export type StopHold =
   | { readonly kind: 'held'; readonly stop: HoldingStop }
   | { readonly kind: 'free'; readonly notStopped: NotStopped };
 
+const scopePart = (name: string): string => `json_extract(stop.scope_json, '$.${name}')`;
+
+const statedScopeKey = `CASE WHEN json_valid(stop.scope_json) THEN CASE WHEN ${scopePart('kind')} IS stop.scope_kind THEN CASE stop.scope_kind WHEN 'global' THEN 'global' WHEN 'workspace' THEN 'workspace:' || ${scopePart('workspaceId')} WHEN 'connector' THEN 'connector:' || ${scopePart('bindingId')} WHEN 'self' THEN 'self:' || ${scopePart('principalKind')} || ':' || ${scopePart('principalId')} END END END`;
+
+const unclearStops = `(SELECT rowid FROM ${restrictionsTable} AS stop WHERE stop.scope_key IS NOT (${statedScopeKey}))`;
+
 export const holdingStopId = (alias: {
   readonly action: string;
   readonly plan: string;
@@ -94,11 +100,11 @@ export const holdingStopId = (alias: {
   const { action, plan } = alias;
   const facts = `${plan}.effect_facts_json`;
   const connector = `CASE WHEN json_valid(${facts}) THEN CASE json_type(${facts}, '$.bindingId') WHEN 'text' THEN json_extract(${facts}, '$.bindingId') END END`;
-  const covers = `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connector}) OR (${connector} IS NULL AND stop.scope_key GLOB 'connector:*'))`;
+  const covers = `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connector}) OR (${connector} IS NULL AND stop.scope_key GLOB 'connector:*') OR stop.rowid IN ${unclearStops})`;
   const acceptedAfter = `(SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ${action}.id)`;
   const provenOlder = `(typeof(stop.sequence) = 'integer' AND typeof(${acceptedAfter}) = 'integer' AND stop.sequence <= ${acceptedAfter})`;
   const inForce = `stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key)`;
-  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${covers} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY stop.sequence LIMIT 1)`;
+  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${covers} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY ${inForce} DESC, stop.sequence LIMIT 1)`;
 };
 
 const notStoppedProofs = new WeakMap<object, TransactionContext>();
@@ -140,7 +146,10 @@ export const stopHolding = (
       }
       const stop = holdingStopSchema.safeParse(row);
       if (!stop.success) {
-        throw new EmergencyStoredFactError({ fact: 'restriction', id: input.actionId });
+        throw new EmergencyStoredFactError({
+          fact: 'restriction',
+          id: typeof row.id === 'string' ? row.id : '',
+        });
       }
       return {
         kind: 'held',

@@ -938,7 +938,7 @@
         "control/tests/support/coordination-financial-harness.ts",
         "control/tests/support/emergency-stop-fixtures.ts",
         "control/tests/support/coordinator-participant.ts",
-        "control/tests/support/not-stopped.ts"
+        "control/tests/support/stop-check.ts"
       ],
       "moneyPath": true
     },

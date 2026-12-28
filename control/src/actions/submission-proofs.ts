@@ -1,4 +1,4 @@
-import type { NotStopped } from '../authority/emergency/assembly.js';
+import { requireNotStopped, type NotStopped } from '../authority/emergency/assembly.js';
 import type { TransactionContext } from '../resources/index.js';
 import type {
   ActionAttempt,
@@ -33,8 +33,10 @@ const isProvenAbsence = (value: object): value is ProvenAbsence => absences.has(
 
 export const mintSubmissionAuthorization = (
   context: TransactionContext,
-  { actionId }: NotStopped,
+  notStopped: NotStopped,
+  actionId: ActionId,
 ): SubmissionAuthorization => {
+  requireNotStopped(context, notStopped, actionId);
   const authorization = Object.freeze({ actionId });
   authorizations.set(authorization, context);
   if (!isSubmissionAuthorization(authorization)) {

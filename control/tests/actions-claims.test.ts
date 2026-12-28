@@ -34,7 +34,7 @@ import { runtimeInstanceId, type TransactionContext } from '@stendar/control/res
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
-import { assumeNotStopped } from './support/not-stopped.js';
+import { checkNotStopped, createStopTables } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -120,6 +120,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         return yield* Effect.promise(() => operation({ resource, access, lifecycle }));
@@ -198,6 +199,10 @@ const claim = (
     claimAction(context, {
       access: database.access,
       actionId: action.record.id,
+      notStopped: checkNotStopped(context, {
+        access: database.access,
+        actionId: action.record.id,
+      }),
       admissionEpoch: fence.admissionEpoch,
       executionGeneration: fence.executionGeneration,
       instanceId,
@@ -232,7 +237,11 @@ const submit = (database: Database, action: ActionRow, presented: ActionClaim) =
       access: database.access,
       actionId: action.record.id,
       claim: presented,
-      authorization: mintSubmissionAuthorization(context, assumeNotStopped(action.record.id)),
+      authorization: mintSubmissionAuthorization(
+        context,
+        checkNotStopped(context, { access: database.access, actionId: action.record.id }),
+        action.record.id,
+      ),
       recordedAt: at(3),
     }),
   );

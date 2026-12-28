@@ -34,6 +34,7 @@ import {
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
+import { requireNotStopped, type NotStopped } from '../authority/emergency/assembly.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
 import { spendSubmissionAuthorization, type SubmissionAuthorization } from './submission-proofs.js';
 
@@ -1523,6 +1524,7 @@ export type ClaimActionResult =
 export interface ClaimActionInput {
   readonly access: ActionsPersistenceAccess;
   readonly actionId: ActionId;
+  readonly notStopped: NotStopped;
   readonly admissionEpoch: number;
   readonly executionGeneration: number;
   readonly instanceId: string;
@@ -1547,6 +1549,7 @@ export const claimAction = (
   input: ClaimActionInput,
 ): ClaimActionResult => {
   const recordedAt = requireRecordedAt(input.recordedAt);
+  requireNotStopped(context, input.notStopped, input.actionId);
   const eligibility = readClaimEligibility(context, input);
   if (eligibility !== 'claimable') return { kind: eligibility };
   const claim: ActionClaim = {
