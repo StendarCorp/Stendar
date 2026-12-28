@@ -892,7 +892,10 @@ const scenarioTelegram = (input: {
   };
 };
 
-type DaemonStart = 'create' | 'restart';
+interface DaemonStart {
+  readonly kind: 'create' | 'restart';
+  readonly signal: AbortSignal;
+}
 
 const releasedDaemonReapMs = 10_000;
 
@@ -1010,8 +1013,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         };
       };
       let admission: DescriptorAdmission | undefined;
-      const acquisitionSignal = (start: DaemonStart) =>
-        start === 'restart' ? AbortSignal.timeout(daemonShutdownMilliseconds) : signal;
+      const startupTimeoutMs = input.startupTimeoutMs ?? 20_000;
       let pendingPid: number | undefined;
       const launchVerificationEntry = async (
         startupNonce: string,
@@ -1033,11 +1035,17 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             env: {
               ...daemonEnvironment(startupNonce),
               STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
-              ...(start === 'create'
+              ...(start.kind === 'create'
                 ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
                 : {}),
             },
-            stdio: ['ignore', stdoutFd, stderrFd, 'pipe', start === 'create' ? 'pipe' : 'ignore'],
+            stdio: [
+              'ignore',
+              stdoutFd,
+              stderrFd,
+              'pipe',
+              start.kind === 'create' ? 'pipe' : 'ignore',
+            ],
             detached: true,
           });
           if (child.pid === undefined || child.pid === 0)
@@ -1052,14 +1060,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             });
             unlock.end(verifierUnlockPassphrase);
           }
-          if (start === 'create') {
+          if (start.kind === 'create') {
             admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
           }
-          const startTime = await waitForStartTime(
-            child.pid,
-            acquisitionSignal(start),
-            readStartTime,
-          );
+          const startTime = await waitForStartTime(child.pid, start.signal, readStartTime);
           if (!present(startTime)) throw new Error('daemon start time was not proved');
           return handle(child.pid, startTime, startupNonce);
         } finally {
@@ -1081,7 +1085,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         const admissionSocketPath = join(namespace.directory, 'admit.sock');
         rmSync(pidFile, { force: true });
         rmSync(admissionSocketPath, { force: true });
-        const admissionServer = start === 'create' ? createServer() : undefined;
+        const admissionServer = start.kind === 'create' ? createServer() : undefined;
         const connected =
           admissionServer === undefined
             ? undefined
@@ -1110,7 +1114,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                 unlockPassphraseFile,
                 unlockDescriptor: verifierUnlockDescriptor,
                 admission:
-                  start === 'create'
+                  start.kind === 'create'
                     ? {
                         socketPath: admissionSocketPath,
                         descriptor: verifierAdmissionDescriptor,
@@ -1124,7 +1128,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                 environment: definedEnvironment({
                   ...daemonEnvironment(startupNonce),
                   STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
-                  ...(start === 'create'
+                  ...(start.kind === 'create'
                     ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
                     : {}),
                 }),
@@ -1145,7 +1149,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             args: [...launcher.args],
             cwd: input.root,
             env: inheritedProcessEnvironment(),
-            signal: acquisitionSignal(start),
+            signal: start.signal,
           });
           appendFileSync(
             join(run.evidenceRoot, `${group.logName}.launcher.log`),
@@ -1162,7 +1166,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             throw new Error('the namespace launcher recorded no daemon pid');
           }
           pendingPid = pid;
-          const startTime = await waitForStartTime(pid, acquisitionSignal(start), readStartTime);
+          const startTime = await waitForStartTime(pid, start.signal, readStartTime);
           if (!present(startTime)) {
             throw new Error('daemon start time was not proved');
           }
@@ -1183,7 +1187,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         startupNonce: string,
         start: DaemonStart,
       ): Promise<DaemonHandle> => {
-        const launcher = start === 'create' ? setupArguments : daemonStartArguments;
+        const launcher = start.kind === 'create' ? setupArguments : daemonStartArguments;
         state.unresolved = true;
         const directory = join(group.scratchRoot, 'state');
         const previous = readCliRecord(directory);
@@ -1197,9 +1201,9 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             args: [...run.entrypoints.cli.args, ...launcher],
             cwd: input.root,
             env: launcherEnvironment(startupNonce),
-            ...(start === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
+            ...(start.kind === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
             descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
-            signal: acquisitionSignal(start),
+            signal: start.signal,
           });
         } finally {
           launched = newCliProcess(previous, readCliRecord(directory));
@@ -1213,9 +1217,11 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           mode: 0o600,
         });
         if (result.status !== 0) {
+          if (start.kind === 'restart' && start.signal.aborted)
+            throw new Error('stendar daemon start timed out');
           if (pendingPid !== undefined && !processRunning(pendingPid)) pendingPid = undefined;
           throw new Error(
-            `stendar ${start === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
+            `stendar ${start.kind === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
           );
         }
         if (launched?.end.kind !== 'started')
@@ -1292,12 +1298,27 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           throw cause;
         }
       };
+      const launchReplacement = async () => {
+        const cleanup = new AbortController();
+        const stopping = addAbortListener(signal, () => {
+          void delay(daemonShutdownMilliseconds, cleanup.signal).then(() => cleanup.abort());
+        });
+        try {
+          return await launchDaemon(randomUUID(), {
+            kind: 'restart',
+            signal: AbortSignal.any([AbortSignal.timeout(startupTimeoutMs), cleanup.signal]),
+          });
+        } finally {
+          stopping[Symbol.dispose]();
+          cleanup.abort();
+        }
+      };
       let closing = false;
       let restarting: Promise<void> | undefined;
       const daemon = yield* Effect.acquireRelease(
         Effect.tryPromise({
           try: async () => {
-            const current = await launchDaemon(group.startupNonce, 'create');
+            const current = await launchDaemon(group.startupNonce, { kind: 'create', signal });
             run.runtimes.set(group, current);
             return { current };
           },
@@ -1331,12 +1352,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       );
       const ready = yield* Effect.tryPromise({
         try: () =>
-          waitForReady(
-            daemon.current,
-            input.startupTimeoutMs ?? 20_000,
-            input.startupIntervalMs ?? 250,
-            signal,
-          ),
+          waitForReady(daemon.current, startupTimeoutMs, input.startupIntervalMs ?? 250, signal),
         catch: (cause) => cause,
       });
       if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
@@ -1407,11 +1423,11 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
             signal.throwIfAborted();
             const launchedAt = performance.now();
-            daemon.current = await launchDaemon(randomUUID(), 'restart');
+            daemon.current = await launchReplacement();
             run.runtimes.set(group, daemon.current);
             const replacementReady = await waitForReady(
               daemon.current,
-              input.startupTimeoutMs ?? 20_000,
+              startupTimeoutMs,
               input.startupIntervalMs ?? 250,
               signal,
             );
