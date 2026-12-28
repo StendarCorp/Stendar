@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MailboxIdSchema,
   RELAY_REFUSAL_CLOSE_CODES,
   RelayTokenHashSchema,
   RelayTokenSchema,
@@ -8,9 +9,12 @@ import {
   createRelayToken,
   deriveMailboxId,
   hashRelayToken,
+  mailboxRoutingKey,
   parseRelayClientMessage,
   parseRelayNotice,
+  readRelayRoutingKey,
   registrationMailboxId,
+  relayConnectionUrl,
   relayNoticeText,
 } from '../src/index.js';
 
@@ -76,6 +80,65 @@ describe('relay mailbox derivation', () => {
     expect(RelayTokenSchema.safeParse(`${runtimeToken}=`).success).toBe(false);
     expect(RelayTokenSchema.safeParse(runtimeToken.slice(1)).success).toBe(false);
     expect(RelayTokenSchema.safeParse(runtimeToken.replace('A', '+')).success).toBe(false);
+  });
+});
+
+describe('relay routing key', () => {
+  it('is the first four bits of the mailbox ID, as one lowercase hex digit', () => {
+    const rest = 'A'.repeat(42);
+    const digitOfFirstCharacter = [
+      ['A', '0'],
+      ['D', '0'],
+      ['E', '1'],
+      ['Y', '6'],
+      ['n', '9'],
+      ['o', 'a'],
+      ['v', 'b'],
+      ['8', 'f'],
+      ['_', 'f'],
+    ] as const;
+    expect(
+      digitOfFirstCharacter.map(([first]) =>
+        mailboxRoutingKey(MailboxIdSchema.parse(`${first}${rest}`)),
+      ),
+    ).toEqual(digitOfFirstCharacter.map(([, digit]) => digit));
+  });
+
+  it('puts the key of the registration mailbox in the address, the same for the runtime and the device', async () => {
+    const runtime = await createRelayRegistration({
+      role: 'runtime',
+      token: runtimeToken,
+      peerTokenHash: RelayTokenHashSchema.parse(deviceHashVector),
+    });
+    const device = await createRelayRegistration({
+      role: 'device',
+      token: deviceToken,
+      peerTokenHash: RelayTokenHashSchema.parse(runtimeHashVector),
+    });
+    expect(relayConnectionUrl('wss://relay.example.test/relay', runtime)).toBe(
+      'wss://relay.example.test/relay?r=b',
+    );
+    expect(relayConnectionUrl('ws://127.0.0.1:43123/own/relay', device)).toBe(
+      'ws://127.0.0.1:43123/own/relay?r=b',
+    );
+  });
+
+  it('reads only the one spelling that the address builder writes', () => {
+    expect(readRelayRoutingKey('?r=b')).toEqual({ kind: 'key', key: 'b' });
+    expect(readRelayRoutingKey('')).toEqual({ kind: 'missing' });
+    for (const query of [
+      '?r=',
+      '?r=B',
+      '?r=g',
+      '?r=0b',
+      '?r=b&r=7',
+      '?r=b&x=1',
+      '?x=1',
+      '?r=%62',
+      '?R=b',
+    ]) {
+      expect([query, readRelayRoutingKey(query)]).toEqual([query, { kind: 'invalid' }]);
+    }
   });
 });
 
