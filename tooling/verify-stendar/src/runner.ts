@@ -266,6 +266,14 @@ function readCliRecord(directory: string): ReadDaemonRunRecord {
   }
 }
 
+function cliProcessState(pid: number): 'running' | 'exited' | 'unreadable' {
+  try {
+    return processRunning(pid) ? 'running' : 'exited';
+  } catch {
+    return 'unreadable';
+  }
+}
+
 function newCliProcess(
   previous: ReadDaemonRunRecord,
   current: ReadDaemonRunRecord,
@@ -1209,6 +1217,13 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           launched = newCliProcess(previous, readCliRecord(directory));
           pendingPid = launched?.pid;
           state.unresolved = launched?.end.kind !== 'started';
+          if (
+            launched?.end.kind === 'failed_to_start' &&
+            cliProcessState(launched.pid) === 'exited'
+          ) {
+            pendingPid = undefined;
+            state.unresolved = false;
+          }
         }
         appendFileSync(join(run.evidenceRoot, `${group.logName}.stdout.log`), result.stdout, {
           mode: 0o600,
@@ -1219,7 +1234,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         if (result.status !== 0) {
           if (start.kind === 'restart' && start.signal.aborted)
             throw new Error('stendar daemon start timed out');
-          if (pendingPid !== undefined && !processRunning(pendingPid)) pendingPid = undefined;
+          if (launched?.end.kind === 'started' && cliProcessState(launched.pid) === 'exited')
+            pendingPid = undefined;
           throw new Error(
             `stendar ${start.kind === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
           );
