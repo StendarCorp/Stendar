@@ -133,6 +133,53 @@ const totalTest = (expectation: string): string =>
   ].join('\n');
 
 describe('a fix proof runs the changed tests on the base and on the merged tree', () => {
+  it('overlaps two owning workspaces and reports a failed candidate and both passing peers in order', () => {
+    const repo = repository();
+    for (const name of ['one', 'two'])
+      repo.write(
+        `packages/${name}/package.json`,
+        JSON.stringify({ name, private: true, scripts: { test: 'vitest run' } }),
+      );
+    const events = join(repo.evidenceDirectory, 'events');
+    repo.write('src/total.ts', fixedTotal);
+    const files = [
+      'packages/one/total.test.ts',
+      'packages/two/total.test.ts',
+      'tests/integration/total.test.ts',
+    ];
+    for (const [index, file] of files.entries())
+      repo.write(
+        file,
+        [
+          "import { expect, it } from 'vitest';",
+          "import { appendFileSync, readFileSync } from 'node:fs';",
+          "import { setTimeout as wait } from 'node:timers/promises';",
+          "import { total } from '../../src/total.ts';",
+          `const events = ${JSON.stringify(events)};`,
+          "it('adds two amounts', async () => {",
+          `  appendFileSync(events, '${index}');`,
+          "  for (let i = 0; i < 100 && readFileSync(events, 'utf8').length < 2; i++) await wait(20);",
+          "  appendFileSync(events, '.');",
+          `  expect(total(1, 2)).toBe(${index === 0 ? 4 : 3});`,
+          '});',
+        ].join('\n'),
+      );
+    const head = repo.commit('fix(total): add the amounts');
+    const proof = prove(repo, head);
+
+    expect(proof.verdict).toBe('head-fails');
+    expect(proof.tests).toEqual(
+      files.map((file, index) =>
+        matching.objectContaining({
+          file,
+          head: index === 0 ? 'assertion-failed' : 'passed',
+          base: [],
+        }),
+      ),
+    );
+    expect(readFileSync(events, 'utf8').slice(0, 2)).toMatch(/^(01|10)$/u);
+  }, 30_000);
+
   it('proves a fix whose test fails by assertion on the base twice and passes on the merged tree', () => {
     const repo = repository();
     repo.write('src/total.ts', fixedTotal);
