@@ -570,6 +570,67 @@ jobs:
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 35
 
+  pull-request-mutation-dry-run:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    name: Pull request mutation dry run of changed CLI tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/3', '2/3', '3/3']
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: *compiler-inputs
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
+      - name: Install dependencies
+        env: *native-compilers
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Run the CLI tests this change affects in the mutation setup
+        env:
+          STENDAR_MUTATION_SLICE: cli-request-terms
+        run: node scripts/ci/mutation/dry-run-changed-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 35
+
   pull-request-checks:
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: Pull request checks
@@ -577,6 +638,7 @@ jobs:
       [
         pull-request-static,
         pull-request-unit-tests,
+        pull-request-mutation-dry-run,
         pull-request-model,
         review-plan,
         integration-test,
@@ -591,6 +653,7 @@ jobs:
         env:
           STATIC_RESULT: ${{ needs.pull-request-static.result }}
           UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
+          MUTATION_DRY_RUN_RESULT: ${{ needs.pull-request-mutation-dry-run.result }}
           MODEL_RESULT: ${{ needs.pull-request-model.result }}
           BOOTSTRAP: ${{ needs.review-plan.outputs.bootstrap }}
           PLAN_RESULT: ${{ needs.review-plan.result }}
@@ -614,6 +677,7 @@ jobs:
           | Protected plan and models | ${PLAN_RESULT:-missing} |
           | Static checks | ${STATIC_RESULT:-missing} |
           | Unit tests | ${UNIT_RESULT:-missing} |
+          | Mutation dry run of changed CLI tests | ${MUTATION_DRY_RUN_RESULT:-missing} |
           | Bootstrap model check | ${MODEL_RESULT:-missing} |
           | Integration | ${INTEGRATION_RESULT:-missing} |
           | Source end states | ${SOURCE_VERIFIER_RESULT:-missing} |
@@ -622,6 +686,7 @@ jobs:
 
           require_success pull-request-static "$STATIC_RESULT"
           require_success pull-request-unit-tests "$UNIT_RESULT"
+          require_success pull-request-mutation-dry-run "$MUTATION_DRY_RUN_RESULT"
           require_success review-plan "$PLAN_RESULT"
           case "$BOOTSTRAP:$MODEL_RESULT" in
             true:success|false:skipped) ;;

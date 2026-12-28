@@ -491,6 +491,7 @@ describe('workflow security and required CI contracts', () => {
 
   const compilerCacheJobs = [
     'pull-request-unit-tests',
+    'pull-request-mutation-dry-run',
     'static-analysis',
     'build-test',
     'verify-stendar',
@@ -681,7 +682,12 @@ describe('workflow security and required CI contracts', () => {
     );
     const fastLaneEvent =
       "github.event_name == 'pull_request' || github.event_name == 'merge_group'";
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'review-plan']) {
+    for (const name of [
+      'pull-request-static',
+      'pull-request-unit-tests',
+      'pull-request-mutation-dry-run',
+      'review-plan',
+    ]) {
       expect(job(ci, name), name).toContain(`    if: ${fastLaneEvent}\n`);
       expect(job(ci, name), name).not.toMatch(/^    needs:/m);
     }
@@ -1356,6 +1362,7 @@ describe('workflow security and required CI contracts', () => {
       new Set([
         'pull-request-static',
         'pull-request-unit-tests',
+        'pull-request-mutation-dry-run',
         'pull-request-model',
         'review-plan',
         'integration-test',
@@ -1372,6 +1379,7 @@ describe('workflow security and required CI contracts', () => {
     const fast = {
       STATIC_RESULT: 'success',
       UNIT_RESULT: 'success',
+      MUTATION_DRY_RUN_RESULT: 'success',
       PLAN_RESULT: 'success',
     };
 
@@ -1381,6 +1389,7 @@ describe('workflow security and required CI contracts', () => {
     expect(step.env).toEqual({
       STATIC_RESULT: '${{ needs.pull-request-static.result }}',
       UNIT_RESULT: '${{ needs.pull-request-unit-tests.result }}',
+      MUTATION_DRY_RUN_RESULT: '${{ needs.pull-request-mutation-dry-run.result }}',
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
       BOOTSTRAP: '${{ needs.review-plan.outputs.bootstrap }}',
       INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
@@ -1465,7 +1474,12 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('keeps the integration workload, the verifier, and the installed release out of fast jobs', () => {
-    for (const name of ['pull-request-static', 'pull-request-unit-tests', 'pull-request-checks']) {
+    for (const name of [
+      'pull-request-static',
+      'pull-request-unit-tests',
+      'pull-request-mutation-dry-run',
+      'pull-request-checks',
+    ]) {
       for (const step of jobSteps(name)) {
         expect([step.run, step.uses].join('\n'), name).not.toMatch(
           /test:integration|verify-stendar|release-tarball/,
@@ -1522,6 +1536,26 @@ describe('workflow security and required CI contracts', () => {
     expect(run?.env?.[sliceSetting]).toBe('${{ matrix.slice }}');
     expect(run?.['timeout-minutes']).toBe('${{ matrix.run-minutes }}');
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
+  });
+
+  it('runs every changed CLI test in the mutation setup before a merge, in shards that cover the whole set and can neither be skipped nor ignored', () => {
+    const definition = parsedWorkflow('ci.yml').jobs['pull-request-mutation-dry-run'];
+    const steps = jobSteps('pull-request-mutation-dry-run');
+    const command =
+      'node scripts/ci/mutation/dry-run-changed-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}';
+    const run = steps.find((step) => step.run === command);
+    const { shard } = Schema.decodeUnknownSync(
+      Schema.Struct({ matrix: Schema.Struct({ shard: Schema.Array(Schema.String) }) }),
+    )(definition?.strategy).matrix;
+
+    expect(shard).toEqual(shard.map((_, index) => `${String(index + 1)}/${String(shard.length)}`));
+    expect(shard.length).toBeGreaterThan(0);
+    expect(run?.if).toBeUndefined();
+    expect(run?.['continue-on-error'] ?? false).toBe(false);
+    expect(definition?.['continue-on-error'] ?? false).toBe(false);
+    expect(mutationSlices.get(String(run?.env?.[sliceSetting]))?.tests).toEqual([
+      'interfaces/cli/tests/*.test.ts',
+    ]);
   });
 
   it('splits a mutated file across slices into line ranges that cover it once, from its first line to its last, and never also mutates it whole', () => {
