@@ -948,6 +948,7 @@
         "control/tests/stored-rows.test.ts",
         "control/tests/stored-row-reads.test.ts",
         "control/tests/support/stored-columns.ts",
+        "control/tests/support/transaction-promises-contract.ts",
         "control/tests/support/watched-rows.ts",
         "control/tests/fixtures/log-annotations-compile-fail",
         "control/tests/secret-effects.test.ts",
