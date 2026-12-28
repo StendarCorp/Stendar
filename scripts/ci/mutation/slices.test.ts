@@ -12,6 +12,7 @@ import {
   nodesAcrossBoundary,
   reloadsModules,
   sliceSetting,
+  testsRunningTypeScriptCompiler,
 } from './slices.ts';
 
 const fileListSchema = Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String })));
@@ -31,7 +32,18 @@ describe('the test files a mutation slice leaves out because they reload modules
   });
 });
 
-describe('the test files Vitest finds for a CLI mutation slice', () => {
+describe('the test files Vitest finds for a mutation slice', () => {
+  it('keeps a kernel test that also compiles a TypeScript fixture', () => {
+    const kernel = mutationSlices.get('kernel');
+    if (kernel === undefined) throw new Error('missing kernel mutation slice');
+    expect(
+      testsRunningTypeScriptCompiler({
+        ...kernel,
+        tests: ['control/tests/dispatcher-interface.test.ts'],
+      }),
+    ).toEqual([]);
+  });
+
   const root = fileURLToPath(new URL('../../../', import.meta.url));
 
   const foundFiles = (slice: string): readonly string[] => {
@@ -57,12 +69,71 @@ describe('the test files Vitest finds for a CLI mutation slice', () => {
     );
   };
 
-  it('keep the tests that exercise the mutated prompts and the ones that only read source, and leave out the ones that cannot pass in the copy Stryker makes', () => {
-    const found = foundFiles('cli-request-terms');
-    const leftOut = globSync('interfaces/cli/tests/*.test.ts', { cwd: root }).filter(
-      (file) => !found.includes(file),
-    );
+  const excludedCliTests = [
+    'interfaces/cli/tests/acceptance-proof.test.ts',
+    'interfaces/cli/tests/consent-prompt-guard.test.ts',
+    'interfaces/cli/tests/curated-signal.test.ts',
+    'interfaces/cli/tests/exchange-plan-type-contract.test.ts',
+    'interfaces/cli/tests/held-process-lock.test.ts',
+    'interfaces/cli/tests/mcp-client-host.test.ts',
+    'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
+    'interfaces/cli/tests/proposal-approval-proof.test.ts',
+    'interfaces/cli/tests/real-terminal-proofs.test.ts',
+    'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
+    'interfaces/cli/tests/stopped-change-advice.test.ts',
+    'interfaces/cli/tests/terms-text-types.test.ts',
+  ];
 
+  const expectedExclusions = (name: string): readonly string[] => {
+    if (name.startsWith('cli-')) return excludedCliTests;
+    if (name === 'exchange-evidence')
+      return ['features/exchange/tests/contract-entrypoints.test.ts'];
+    return [];
+  };
+
+  const candidatesFor = (name: string): string[] => {
+    if (name.startsWith('cli-')) return globSync('interfaces/cli/tests/*.test.ts', { cwd: root });
+    if (name === 'exchange-evidence')
+      return globSync('features/exchange/tests/*.test.ts', { cwd: root });
+    if (name === 'listener')
+      return globSync('apps/local-runtime/tests/redesign/client-protocol-listener*.test.ts', {
+        cwd: root,
+      });
+    if (name !== 'kernel') throw new Error(`No independent test inventory for ${name}`);
+    return [
+      'control/tests/authority-policy-evaluator.test.ts',
+      'control/tests/authority-capability-controls.test.ts',
+      'control/tests/authority-policy-properties.test.ts',
+      'control/tests/authority-reservation-properties.test.ts',
+      'control/tests/authority-reservations.test.ts',
+      'control/tests/authority-capability-control-operations.test.ts',
+      'control/tests/authority-financial-operation-programs.test.ts',
+      'apps/local-runtime/tests/redesign/authority-standing-authorizations.test.ts',
+      'apps/local-runtime/tests/redesign/control-change-capability-controls.test.ts',
+      ...globSync(
+        [
+          'control/tests/coordination-*.test.ts',
+          'apps/local-runtime/tests/redesign/coordination-*.test.ts',
+        ],
+        { cwd: root },
+      ),
+    ];
+  };
+
+  it.each([...mutationSlices.keys()])(
+    'leaves out exactly the incompatible tests for %s',
+    (name) => {
+      const found = new Set(foundFiles(name));
+      const candidates = new Set(candidatesFor(name));
+      expect([...found].filter((file) => !candidates.has(file))).toEqual([]);
+      const excluded = [...candidates].filter((file) => !found.has(file));
+      expect(excluded.sort()).toEqual(expectedExclusions(name));
+    },
+    60_000,
+  );
+
+  it('keeps the CLI tests that exercise the prompts, read source or print the version', () => {
+    const found = foundFiles('cli-request-terms');
     expect(found).toEqual(
       matching.arrayContaining([
         'interfaces/cli/tests/consent-prompt-terminal.test.ts',
@@ -70,16 +141,8 @@ describe('the test files Vitest finds for a CLI mutation slice', () => {
         'interfaces/cli/tests/hidden-flag-text.test.ts',
         'interfaces/cli/tests/proposal-terms.test.ts',
         'interfaces/cli/tests/protected-terminal-prompt.test.ts',
-        'interfaces/cli/tests/type-ahead-terminal.test.ts',
-      ]),
-    );
-    expect(leftOut).toEqual(
-      matching.arrayContaining([
-        'interfaces/cli/tests/curated-signal.test.ts',
-        'interfaces/cli/tests/exchange-plan-type-contract.test.ts',
-        'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
         'interfaces/cli/tests/release-version.test.ts',
-        'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
+        'interfaces/cli/tests/type-ahead-terminal.test.ts',
       ]),
     );
   }, 60_000);
