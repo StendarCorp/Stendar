@@ -114,7 +114,7 @@ async function recoveryCheckout() {
   return { repo, directory, merged, sweep, installed };
 }
 
-function interceptStat(observe: (pid: number) => Buffer | undefined) {
+function interceptStat(observe: (pid: number) => Buffer<ArrayBuffer> | undefined) {
   const read = fs.readFileSync;
   const spy = vi
     .spyOn(fs, 'readFileSync')
