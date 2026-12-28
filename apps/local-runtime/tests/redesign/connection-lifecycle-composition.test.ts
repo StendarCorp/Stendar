@@ -782,6 +782,53 @@ describe('connection lifecycle assembly', () => {
     );
   }, 120_000);
 
+  it('startup secret-effect recovery names each record once with all its connections when more than 100 use its key', async () => {
+    const databasePath = await connectionsDatabase();
+    const recordedKeys = await withProductDatabase(databasePath, (resource, access) =>
+      resource.write((context) =>
+        Effect.sync(() =>
+          Array.from({ length: 2 }, () => {
+            const handle = generateCredentialHandle();
+            const secretEffectId = recordUnfinishedImport(context, access, handle);
+            markSecretEffectAbandoned(context, {
+              access,
+              secretEffectId,
+              recordedAt: unfinishedRecordedAt,
+            });
+            const connectionIds = Array.from({ length: 150 }, () =>
+              generateConnectionId(),
+            ).toSorted();
+            for (const connectionId of connectionIds) {
+              createConnection(context, {
+                access,
+                connection: connectionUsing(handle, connectionId),
+                recordedAt: unfinishedRecordedAt,
+              });
+            }
+            return { handle, secretEffectId, connectionIds };
+          }),
+        ),
+      ),
+    );
+
+    const { warnings } = await recoverAtStartupStep(databasePath, {
+      ...unreachableCustody,
+      listHandles: () => Effect.succeed(recordedKeys.map(({ handle }) => handle)),
+    });
+
+    const message = warnings[0]?.message ?? '';
+    expect(message.match(/sef_[0-9a-f]{32}/gu)?.toSorted()).toEqual(
+      recordedKeys.map(({ secretEffectId }) => secretEffectId).toSorted(),
+    );
+    for (const { secretEffectId, connectionIds } of recordedKeys) {
+      expect(message).toContain(
+        `${secretEffectId} (import, abandoned, handle_referenced) was left unchanged, no key was deleted, and the connections that use the key are unaffected: ${connectionIds.join(', ')}`,
+      );
+    }
+    expect(message).toContain('left 2 records unrecovered: ');
+    expect(message).not.toContain('stendar audit export');
+  }, 120_000);
+
   it('startup secret-effect recovery counts the connections its warning leaves out when very many use one key', async () => {
     const databasePath = await connectionsDatabase();
     const connectionCount = 1_000;

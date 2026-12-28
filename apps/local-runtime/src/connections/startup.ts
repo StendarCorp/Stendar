@@ -27,15 +27,32 @@ const unrecoveredDescription = (entry: SecretEffectUnrecovered): string => {
   }
 };
 
+const joinedByRecord = (
+  pieces: readonly SecretEffectUnrecovered[],
+): readonly SecretEffectUnrecovered[] => {
+  const records = new Map<SecretEffectUnrecovered['secretEffectId'], SecretEffectUnrecovered>();
+  for (const piece of pieces) {
+    const known = records.get(piece.secretEffectId);
+    records.set(
+      piece.secretEffectId,
+      known?.reason === 'handle_referenced' && piece.reason === 'handle_referenced'
+        ? { ...known, connectionIds: [...known.connectionIds, ...piece.connectionIds] }
+        : piece,
+    );
+  }
+  return [...records.values()];
+};
+
 const sizeOf = (entries: readonly SecretEffectUnrecovered[]) => ({
-  records: new Set(entries.map((entry) => entry.secretEffectId)).size,
+  records: entries.length,
   connectionIds: entries.flatMap((entry) =>
     entry.reason === 'handle_referenced' ? entry.connectionIds : [],
   ).length,
 });
 
 const unrecoveredWarning = (unrecovered: readonly SecretEffectUnrecovered[]): string => {
-  const [named = [], ...rest] = unrecoveredSecretEffectParts(unrecovered);
+  const [firstPart = [], ...rest] = unrecoveredSecretEffectParts(unrecovered);
+  const named = joinedByRecord(firstPart);
   const total = sizeOf(unrecovered);
   const shown = sizeOf(named);
   const leftOut =
