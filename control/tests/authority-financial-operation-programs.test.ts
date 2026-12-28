@@ -2,11 +2,13 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { createActionRecord, storePlan } from '@stendar/control/actions/assembly';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import {
   makeFinancialAuthorityOperationComposition,
   type ProposalOperationDependencies,
 } from '@stendar/control/authority/financial-operations';
+import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import {
   describeScopedOperation,
   makeOperationDispatcher,
@@ -84,6 +86,38 @@ const selfScope = (principalId: string) => ({
   principalKind: 'agent' as const,
   principalId,
 });
+
+const proposer = NonHumanCredentialPrincipalContextSchema.parse({
+  ...agent,
+  credentialId: `ncr_${'a'.repeat(32)}`,
+});
+
+const waitingEnvelope = { side: 'buy', quantity: '10', accountId: 'venue-account-1' };
+
+const waitingPlan = {
+  principal: { kind: 'agent', id: 'agent-1' },
+  workspaceId: 'default',
+  effectType: 'exchange',
+  envelope: waitingEnvelope,
+  digest: canonicalJsonSha256(waitingEnvelope),
+  effectFacts: {
+    effectType: 'exchange',
+    workspaceId: 'default',
+    accountId: 'venue-account-1',
+    instrumentIds: ['VTK-USD'],
+    side: 'buy',
+    executionPosture: 'verification_fixture',
+    bindingId: 'venue-a',
+    bindingRevision: 1,
+    capabilityDigest: 'b'.repeat(64),
+    recoveryStrength: 'conclusive_lookup',
+    worstCaseNotional: '6',
+    count: 1,
+  },
+  preview: { summary: 'Buy VTK' },
+  executionPosture: 'verification_fixture',
+  validUntil: iso(financialStart + 900_000),
+};
 
 const unusedProposalPrograms = new Proxy({} as object, {
   get: () => () => {
@@ -200,6 +234,30 @@ const stopRequest = (scope: unknown, idempotencyKey: string) => ({
   callerRequestId: `caller-${idempotencyKey}`,
   scope,
 });
+
+const waitingAction = (financial: FinancialHarness) =>
+  financial.write((context) =>
+    createActionRecord(context, {
+      access: financial.access,
+      plan: storePlan(context, {
+        access: financial.access,
+        plan: waitingPlan,
+        recordedAt: iso(financialStart),
+      }),
+      principal: proposer,
+      callerRequestId: 'caller-waiting',
+      coverageCutoff: 1,
+      acceptedPolicyRevision: 1,
+      explanation: null,
+      initial: {
+        state: 'awaiting_approval',
+        coverage: { kind: 'human_approval' },
+        terminalCause: null,
+        pendingReason: null,
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
 
 let grantNumber = 0;
 
@@ -372,15 +430,46 @@ describe('financial authority operations over the coordination programs and SQLi
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
           cancelledActionIds: [],
+          coversUnlistedActions: false,
           replayed: false,
         });
         expect(replay).toStrictEqual({
           ...(first as object),
           cancelledActionIds: null,
+          coversUnlistedActions: null,
           replayed: true,
         });
       });
     });
+
+    it.each([
+      { waiting: 100, coversUnlistedActions: false },
+      { waiting: 101, coversUnlistedActions: true },
+    ])(
+      'cancels all $waiting waiting actions, names at most 100 of them, and says whether it covered more',
+      async ({ waiting, coversUnlistedActions }) => {
+        await withOperations(async ({ financial, invoke }) => {
+          await seedAgentInWorkspace(financial, 'agent-1', 'default');
+          for (let index = 0; index < waiting; index += 1) await waitingAction(financial);
+
+          const answer = await invoke(
+            agent,
+            'authority.emergency.stop',
+            stopRequest(selfScope('agent-1'), 'self-stop-1'),
+          );
+
+          const cancelled = await financial.query(
+            "SELECT id FROM stendar_actions_records WHERE state = 'cancelled' ORDER BY id",
+          );
+          expect(cancelled).toHaveLength(waiting);
+          expect(answer).toMatchObject({
+            kind: 'stopped',
+            cancelledActionIds: cancelled.slice(0, 100).map((row) => row.id),
+            coversUnlistedActions,
+          });
+        });
+      },
+    );
 
     it('rejects a stop key reused for a different scope as an idempotency mismatch', async () => {
       await withOperations(async ({ financial, invoke }) => {

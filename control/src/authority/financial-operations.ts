@@ -65,6 +65,7 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
+  MAXIMUM_LISTED_CANCELLED_ACTIONS,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -604,6 +605,7 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
@@ -1425,8 +1427,14 @@ export interface FinancialAuthorityOperationDependencies {
     | {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
-        readonly cancelledActionIds: readonly string[] | null;
-        readonly replayed: boolean;
+        readonly cancelledActionIds: readonly string[];
+        readonly replayed: false;
+      }
+    | {
+        readonly kind: 'stopped';
+        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly cancelledActionIds: null;
+        readonly replayed: true;
       }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
@@ -1750,13 +1758,18 @@ export const createFinancialAuthorityOperations = (
         }),
       );
       if (result.kind !== 'stopped') return result;
+      const { kind, restriction } = result;
+      const stopped = { kind, restrictionId: restriction.id, scopeKey: restriction.scopeKey };
+      if (result.replayed) {
+        const { cancelledActionIds, replayed } = result;
+        return { ...stopped, cancelledActionIds, coversUnlistedActions: null, replayed };
+      }
+      const { cancelledActionIds, replayed } = result;
       return {
-        kind: result.kind,
-        restrictionId: result.restriction.id,
-        scopeKey: result.restriction.scopeKey,
-        cancelledActionIds:
-          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
-        replayed: result.replayed,
+        ...stopped,
+        cancelledActionIds: cancelledActionIds.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS),
+        coversUnlistedActions: cancelledActionIds.length > MAXIMUM_LISTED_CANCELLED_ACTIONS,
+        replayed,
       };
     },
   }),
