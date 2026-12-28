@@ -17,7 +17,7 @@ import {
   emergencyScopeKey,
   type EmergencyScope,
 } from '@stendar/control/authority/emergency';
-import { canonicalJsonStringify } from '@stendar/control/contracts';
+import { canonicalJsonSha256, canonicalJsonStringify } from '@stendar/control/contracts';
 import type { ProposalDecisionProof } from '@stendar/control/authority/proposals';
 import {
   EmergencyStoredFactError,
@@ -571,10 +571,16 @@ const unreadableEvents: readonly { readonly name: string; readonly stored: Store
   { name: 'a scope that is cut off', stored: { scope_json: '{' } },
   { name: 'the scope of another key', stored: { scope_json: '{"kind":"self"}' } },
   { name: 'an unknown actor', stored: { actor_kind: 'x' } },
+  { name: 'the digest of another intent', stored: { intent_digest: 'e'.repeat(64) } },
 ];
 
-const besideUnreadableEvents = unreadableEvents.flatMap(({ name, stored }) =>
-  (['stop', 'resume'] as const).map((event, pick) => ({
+const otherEvent = { stop: 'resume', resume: 'stop' } as const;
+
+const besideUnreadableEvents = (['stop', 'resume'] as const).flatMap((event, pick) =>
+  [
+    ...unreadableEvents,
+    { name: `the event of a ${otherEvent[event]}`, stored: { event: otherEvent[event] } },
+  ].map(({ name, stored }) => ({
     name,
     event,
     steps: [
@@ -768,8 +774,14 @@ describe('stops, resumes and actions in any order', () => {
         fc.asyncProperty(storedScope, async (stored) => {
           await damageStopFacts(
             harness,
-            `UPDATE ${restrictions} SET scope_kind = ?, scope_key = ?, scope_json = ? WHERE id = ?`,
-            [stored.scope_kind, stored.scope_key, stored.scope_json, id],
+            `UPDATE ${restrictions} SET scope_kind = ?, scope_key = ?, scope_json = ?, intent_digest = ? WHERE id = ?`,
+            [
+              stored.scope_kind,
+              stored.scope_key,
+              stored.scope_json,
+              canonicalJsonSha256({ scopeKey: String(stored.scope_key) }),
+              id,
+            ],
           );
           const asked = () =>
             harness.write((context) => stopHolding(context, { access, actionId: record.id }));

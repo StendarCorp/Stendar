@@ -10,6 +10,7 @@ import {
   type EmergencyPersistenceAccess,
 } from '@stendar/control/authority/emergency/assembly';
 import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
+import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { PRODUCTION_PERSISTENCE_DEFINITIONS } from '../../src/composition/daemon.js';
 import { activateBuild } from '../fixtures/redesign/m2-lineage.js';
 
@@ -109,7 +110,6 @@ const insertEvent = (
   database: Database.Database,
   sequence: number,
   event: 'stop' | 'resume',
-  scope: Row = agentScope,
 ): void => {
   const actor = event === 'stop' ? ['agent', 'agent-1'] : ['human', 'human-1'];
   const [kind = '', id = ''] = actor;
@@ -117,7 +117,7 @@ const insertEvent = (
     id: generatedId('emr', sequence),
     sequence,
     event,
-    ...scope,
+    ...agentScope,
     actor_kind: kind,
     actor_id: id,
     authority_source: event === 'stop' ? 'derived_self_stop' : 'emergency_grant',
@@ -127,7 +127,11 @@ const insertEvent = (
     workspace_id: 'default',
     operation_contract_digest: digest,
     idempotency_key: `event-${String(sequence)}`,
-    intent_digest: digest,
+    intent_digest: canonicalJsonSha256(
+      event === 'stop'
+        ? { scopeKey: agentScope.scope_key }
+        : { scopeKey: agentScope.scope_key, event },
+    ),
     caller_request_id: `caller-${String(sequence)}`,
     recorded_at: instant,
   });

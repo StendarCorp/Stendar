@@ -928,7 +928,7 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('returns idempotency-mismatch and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
+  it('fails and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
@@ -939,9 +939,12 @@ describe('emergency stop transition', () => {
       );
       const before = await durableState(harness);
 
-      const result = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      const result = await attemptStop(harness, stopInput(human, globalScope, 'stop-key-1'));
 
-      expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      expect(result).toMatchObject({
+        _tag: 'Failure',
+        failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
+      });
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });

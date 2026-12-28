@@ -457,6 +457,9 @@ const storedAuthority = (
   }
 };
 
+const eventIntentDigest = (event: EmergencyEvent['event'], scopeKey: string): string =>
+  canonicalJsonSha256(event === 'stop' ? { scopeKey } : { scopeKey, event });
+
 const eventFromRow = (row: StoredRow) =>
   row.decode('stop record', (row): EmergencyEvent => {
     const parsed = storedEventSchema.safeParse(row);
@@ -464,7 +467,10 @@ const eventFromRow = (row: StoredRow) =>
     const stored = parsed.data;
     const scope = storedScope(stored, () => storedFactError('restriction', row, 'id'));
     const authority = storedAuthority(stored);
-    if (authority === undefined) throw storedFactError('restriction', row, 'id');
+    const intended = eventIntentDigest(stored.event, stored.scope_key);
+    if (authority === undefined || stored.intent_digest !== intended) {
+      throw storedFactError('restriction', row, 'id');
+    }
     return {
       id: emergencyRestrictionId(stored.id),
       sequence: stored.sequence,
@@ -946,7 +952,7 @@ export const recordStopEvent = (
         scopeKey,
         idempotencyKey: idempotency.idempotencyKey,
       }),
-      intentDigest: canonicalJsonSha256({ scopeKey }),
+      intentDigest: eventIntentDigest('stop', scopeKey),
     },
     recordedAt: input.recordedAt,
   };
@@ -978,7 +984,7 @@ export const resumeScope = (
   const auditWorkspace = emergencyScopeWorkspace(context, { access, scope });
   if (auditWorkspace === null) return { kind: 'unknown' };
   const scopeKey = emergencyScopeKey(scope);
-  const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
+  const intentDigest = eventIntentDigest('resume', scopeKey);
   const stoppedNow = inForce(readEvents(context, access)).some(
     (stop) => stop.scopeKey === scopeKey,
   );
