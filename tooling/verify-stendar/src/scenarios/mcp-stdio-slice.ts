@@ -807,16 +807,25 @@ const readActionSchema = z.object({
     action: z.object({ id: z.string(), state: z.string(), terminalCause: z.string().nullable() }),
   }),
 });
+const stopIdentitySchema = z.object({
+  kind: z.literal('stopped'),
+  restrictionId: z.string(),
+  scopeKey: z.string(),
+});
 const stoppedSchema = z.object({
   outcome: z.literal('succeeded'),
-  result: z.object({
-    kind: z.literal('stopped'),
-    restrictionId: z.string(),
-    scopeKey: z.string(),
-    cancelledActionIds: z.array(z.string()).nullable(),
-    coversUnlistedActions: z.boolean().nullable(),
-    replayed: z.boolean(),
-  }),
+  result: z.union([
+    stopIdentitySchema.extend({
+      cancelledActionIds: z.array(z.string()),
+      coversUnlistedActions: z.literal(false),
+      replayed: z.literal(false),
+    }),
+    stopIdentitySchema.extend({
+      cancelledActionIds: z.null(),
+      coversUnlistedActions: z.null(),
+      replayed: z.literal(true),
+    }),
+  ]),
   next: z.unknown(),
 });
 const deniedActionSchema = z.object({

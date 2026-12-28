@@ -263,7 +263,11 @@ To stop all work in the installation that has no submission attempt, run this co
 stendar emergency stop --scope global
 ```
 
-The stop cancels every action in its scope that has no submission attempt. The answer names up to 100 of them in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the stop cancelled more actions than the list shows. A repeated stop returns `null` in both fields. The audit log holds one `action.execution.ended` record for each cancelled action, with the stop's `restrictionId`. Read it with `stendar audit read`.
+The stop cancels every action in its scope that has no submission attempt. The answer names up to 100 of them in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the stop cancelled more actions than the list shows.
+
+Each run of the command records a new stop, and its answer covers only the actions that this run cancelled. Both fields are `null` only when an agent repeats a stop with the same `idempotencyKey` and Stendar returns the recorded stop with `replayed: true`. See [how agents retry](/guides/mcp/#lost-answers).
+
+The audit log holds one `action.execution.ended` record for each cancelled action. `stendar audit read` lists these records without their evidence. To see which stop cancelled an action, log in and run `stendar audit export`. In the exported file, the record's evidence holds the `actionId` and the stop's `restrictionId`.
 
 Check the stop with `stendar emergency list`. Review [orders that can still settle](/guides/live-controls/#what-an-orders-record-proves) and check your exchange. Do not repeat an order while its outcome is uncertain.
 

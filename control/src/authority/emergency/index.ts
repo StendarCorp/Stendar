@@ -87,20 +87,30 @@ const EmergencySelfStopSettingSchema = z
   })
   .strict();
 
+const stoppedSchema = z
+  .object({
+    kind: z.literal('stopped'),
+    restrictionId: EmergencyRestrictionIdSchema,
+    scopeKey: EmergencyScopeKeySchema,
+  })
+  .strict();
+
 export const EmergencyStopOutputSchema = z.union([
-  z
-    .object({
-      kind: z.literal('stopped'),
-      restrictionId: EmergencyRestrictionIdSchema,
-      scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z
-        .array(cancelledActionIdSchema)
-        .max(MAXIMUM_LISTED_CANCELLED_ACTIONS)
-        .nullable(),
-      coversUnlistedActions: z.boolean().nullable(),
-      replayed: z.boolean(),
-    })
-    .strict(),
+  stoppedSchema.extend({
+    cancelledActionIds: z.array(cancelledActionIdSchema).max(MAXIMUM_LISTED_CANCELLED_ACTIONS),
+    coversUnlistedActions: z.literal(false),
+    replayed: z.literal(false),
+  }),
+  stoppedSchema.extend({
+    cancelledActionIds: z.array(cancelledActionIdSchema).length(MAXIMUM_LISTED_CANCELLED_ACTIONS),
+    coversUnlistedActions: z.literal(true),
+    replayed: z.literal(false),
+  }),
+  stoppedSchema.extend({
+    cancelledActionIds: z.null(),
+    coversUnlistedActions: z.null(),
+    replayed: z.literal(true),
+  }),
   bareResult(['forbidden', 'unknown']),
   reusedKeySchema,
 ]);

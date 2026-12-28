@@ -3007,6 +3007,13 @@ const failingMcp: readonly {
   {
     id: 'mcp-keyed-tools-repeat-same-key',
     observation: withEmergency({
+      stops: [stopCall(), repeatedStopCall({ cancelledActionIds: [mcpActionId] })],
+    }),
+    detail: 'the same-key repeat of stendar_emergency_stop did not succeed',
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({
       stops: [stopCall(), repeatedStopCall({ idempotencyKey: 'mcp-stop-other-key' })],
     }),
     detail:

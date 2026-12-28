@@ -1427,8 +1427,14 @@ export interface FinancialAuthorityOperationDependencies {
     | {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
-        readonly cancelledActionIds: readonly string[] | null;
-        readonly replayed: boolean;
+        readonly cancelledActionIds: readonly string[];
+        readonly replayed: false;
+      }
+    | {
+        readonly kind: 'stopped';
+        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly cancelledActionIds: null;
+        readonly replayed: true;
       }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
@@ -1752,15 +1758,18 @@ export const createFinancialAuthorityOperations = (
         }),
       );
       if (result.kind !== 'stopped') return result;
-      const cancelled = result.cancelledActionIds;
+      const { kind, restriction } = result;
+      const stopped = { kind, restrictionId: restriction.id, scopeKey: restriction.scopeKey };
+      if (result.replayed) {
+        const { cancelledActionIds, replayed } = result;
+        return { ...stopped, cancelledActionIds, coversUnlistedActions: null, replayed };
+      }
+      const { cancelledActionIds, replayed } = result;
       return {
-        kind: result.kind,
-        restrictionId: result.restriction.id,
-        scopeKey: result.restriction.scopeKey,
-        cancelledActionIds: cancelled?.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS) ?? null,
-        coversUnlistedActions:
-          cancelled === null ? null : cancelled.length > MAXIMUM_LISTED_CANCELLED_ACTIONS,
-        replayed: result.replayed,
+        ...stopped,
+        cancelledActionIds: cancelledActionIds.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS),
+        coversUnlistedActions: cancelledActionIds.length > MAXIMUM_LISTED_CANCELLED_ACTIONS,
+        replayed,
       };
     },
   }),
