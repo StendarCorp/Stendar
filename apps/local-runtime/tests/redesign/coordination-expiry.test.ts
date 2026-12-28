@@ -1057,6 +1057,33 @@ describe('expiry guards', () => {
     });
   });
 
+  it('reads no more from the database when proposals that are not yet due wait for a decision', async () => {
+    await withExpiry(async (harness) => {
+      const rowsOfOnePass = async () => {
+        let rows = 0;
+        const { access, ...rest } = dependencies(harness.financial);
+        const counting = {
+          ...access,
+          queryRows: (...query: Parameters<typeof access.queryRows>) => {
+            const found = access.queryRows(...query);
+            rows += found.length;
+            return found;
+          },
+        };
+        expect(
+          await Effect.runPromise(makeExpiry({ ...rest, access: counting }).expireOnce()),
+        ).toStrictEqual(nothingExpired);
+        return rows;
+      };
+      await rowsOfOnePass();
+      const withoutProposals = await rowsOfOnePass();
+      await routedProposal(harness, 'proposal-key-first');
+      await routedProposal(harness, 'proposal-key-second');
+
+      expect(await rowsOfOnePass()).toBe(withoutProposals);
+    });
+  });
+
   it('still ends an expired plan as plan_stale while the restart hold is set, because expiry ends work and never advances it', async () => {
     await withExpiry(async (harness) => {
       const { action } = await routedProposal(harness);

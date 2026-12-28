@@ -469,6 +469,13 @@ const approvalUnproven: ExecutionEnding = {
   },
 };
 
+const restsOnApproval = {
+  pending_selection: false,
+  policy_allow: false,
+  standing_authorization: false,
+  human_approval: true,
+} as const satisfies Record<ActionCoverage['kind'], boolean>;
+
 export const approvalEnding = (
   facts: {
     readonly coverageKind: ActionCoverage['kind'];
@@ -476,7 +483,7 @@ export const approvalEnding = (
   },
   nowMilliseconds: number,
 ): ExecutionEnding | null => {
-  if (facts.coverageKind !== 'human_approval') return null;
+  if (!restsOnApproval[facts.coverageKind]) return null;
   const validity = facts.approvalValidity;
   switch (validity.kind) {
     case 'no_expiry':
