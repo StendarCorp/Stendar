@@ -1,6 +1,7 @@
 import { fork } from 'node:child_process';
 import { addAbortListener, once } from 'node:events';
 import { readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { constants } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
@@ -18,11 +19,22 @@ export async function runWorkspace(
 ): Promise<number> {
   signal.throwIfAborted();
   writeFileSync(active + '.owner', ownerRecord(), { mode: 0o600, flag: 'wx' });
-  const child = fork(import.meta.filename, [active, ...command.args], {
-    cwd: command.cwd,
-    stdio: ['ignore', 2, 2, 'ipc'],
-    detached: true,
-    execArgv: [],
+  const start = () =>
+    fork(import.meta.filename, [active, ...command.args], {
+      cwd: command.cwd,
+      stdio: ['ignore', 2, 2, 'ipc'],
+      detached: true,
+      execArgv: [],
+    });
+  let child: ReturnType<typeof start>;
+  try {
+    child = start();
+  } catch (cause) {
+    rmSync(active + '.owner');
+    throw cause;
+  }
+  child.once('error', () => {
+    if (child.pid === undefined) rmSync(active + '.owner');
   });
   let status: number | undefined;
   child.once('message', (value: unknown) => {
@@ -40,19 +52,25 @@ export async function runWorkspace(
 
 async function withDescendants(run: () => Promise<number | null>) {
   if (process.platform !== 'linux') return run();
-  const { dlopen } = await import('node:ffi');
+  const { dlopen, getInt32 } = await import('node:ffi');
   using libc = dlopen(null, {
     prctl: { arguments: ['i32', 'u64', 'u64', 'u64', 'u64'], return: 'i32' },
+    __errno_location: { arguments: [], return: 'pointer' },
     waitpid: { arguments: ['i32', 'pointer', 'i32'], return: 'i32' },
   });
   const setChildSubreaper = 36;
   if (libc.functions.prctl(setChildSubreaper, 1n, 0n, 0n, 0n) !== 0)
     throw new Error('Cannot take ownership of detached workspace fixtures');
   const drain = async () => {
+    const errno = libc.functions.__errno_location();
     const noHang = 1;
     for (;;) {
       const pid = libc.functions.waitpid(-1, null, noHang);
-      if (pid < 0) break;
+      if (pid < 0) {
+        const code = getInt32(errno);
+        if (code === constants.errno.ECHILD) break;
+        throw new Error('Cannot verify workspace process cleanup, waitpid errno ' + String(code));
+      }
       if (pid > 0) continue;
       const adopted = readdirSync('/proc').flatMap((name) => {
         const child = processStat(Number(name));
@@ -79,9 +97,11 @@ if (import.meta.main) {
   const stop = () => controller.abort();
   const hold = holdTermination(stop, { longerCleanupMilliseconds: 10000 });
   process.once('disconnect', stop);
+  let started = false;
   try {
     const status = await withDescendants(() => {
       controller.signal.throwIfAborted();
+      started = true;
       return runInCheckout({
         name: process.cwd(),
         command: 'corepack',
@@ -98,6 +118,7 @@ if (import.meta.main) {
     if (status === null) throw new Error('A workspace test command did not exit normally');
     process.send?.(status);
   } finally {
+    if (!started) rmSync(active + '.owner');
     process.off('disconnect', stop);
     hold.release();
   }

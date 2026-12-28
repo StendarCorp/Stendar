@@ -114,7 +114,12 @@ function entriesOf(file: string, results: readonly FileResult[]): readonly TestE
     return [{ file, test: null, outcome: 'not-run', message: 'Vitest did not collect this file' }];
   if (others.length > 0)
     return [
-      { file, test: null, outcome: 'error', message: `Vitest reported it ${results.length} times` },
+      {
+        file,
+        test: null,
+        outcome: 'not-run',
+        message: `Vitest reported it ${results.length} times`,
+      },
     ];
   const tests = result.assertionResults.map((assertion) => entryOf(file, assertion));
   if (!tests.length && !result.message.trim())

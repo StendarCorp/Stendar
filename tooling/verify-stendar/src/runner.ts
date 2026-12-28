@@ -226,10 +226,26 @@ function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
   };
 }
 
-interface ReleaseState {
-  unresolved: boolean;
-  refusedSignals: number[];
-  leftRunning: number[];
+class ReleaseState {
+  unresolved = false;
+  readonly refusedSignals: number[] = [];
+  readonly leftRunning: number[] = [];
+  readonly parent: ReleaseState | undefined;
+
+  constructor(parent?: ReleaseState) {
+    this.parent = parent;
+  }
+
+  record(kind: 'refusedSignals' | 'leftRunning', pid: number) {
+    if (this[kind].includes(pid)) return;
+    this[kind].push(pid);
+    this.parent?.record(kind, pid);
+  }
+
+  blockLaunches() {
+    this.unresolved = true;
+    this.parent?.blockLaunches();
+  }
 }
 
 function incompleteCleanup(state: ReleaseState): string | undefined {
@@ -467,21 +483,26 @@ async function releaseDaemon(
   signal: AbortSignal,
   readStartTime: (pid: number) => string | undefined,
 ): Promise<void> {
-  if (!processRunning(daemon.pid)) return;
-  const deadline = Date.now() + 1_000;
-  let liveness = await readOwnedLiveness(daemon, signal);
-  while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
-    await delay(20, signal);
-    liveness = await readOwnedLiveness(daemon, signal);
+  try {
+    if (!processRunning(daemon.pid)) return;
+    const deadline = Date.now() + 1_000;
+    let liveness = await readOwnedLiveness(daemon, signal);
+    while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
+      await delay(20, signal);
+      liveness = await readOwnedLiveness(daemon, signal);
+    }
+    const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
+    if (!proved) {
+      state.record('refusedSignals', daemon.pid);
+      return;
+    }
+    if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
+    const exited = await waitForProcessGone(daemon, shutdownTimeoutMs);
+    if (!exited) state.record('leftRunning', daemon.pid);
+  } catch (cause) {
+    state.record('leftRunning', daemon.pid);
+    throw cause;
   }
-  const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
-  if (!proved) {
-    state.refusedSignals.push(daemon.pid);
-    return;
-  }
-  if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
-  const exited = await waitForProcessGone(daemon, shutdownTimeoutMs);
-  if (!exited) state.leftRunning.push(daemon.pid);
 }
 
 function blankSummary(
@@ -619,7 +640,7 @@ export async function runVerifier(
   chmodSync(scratchRoot, 0o700);
   const secrets = createRunSecrets();
   const secretValues = [secrets.daemonToken, secrets.passphrase, verifierUnlockPassphrase];
-  const state: ReleaseState = { unresolved: false, refusedSignals: [], leftRunning: [] };
+  const state = new ReleaseState();
   const controller = new AbortController();
   const abort = () => controller.abort();
   let stopping: Disposable | undefined;
@@ -902,16 +923,8 @@ function runGroup(run: GroupRun, group: LaunchGroup) {
     const blocked = incompleteCleanup(run.state);
     if (blocked !== undefined)
       return yield* Effect.fail(new Error('installation blocked by ' + blocked));
-    const state: ReleaseState = { unresolved: false, refusedSignals: [], leftRunning: [] };
-    const outcome = yield* runGroupDaemon({ ...run, state }, group).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          run.state.unresolved ||= state.unresolved;
-          run.state.refusedSignals.push(...state.refusedSignals);
-          run.state.leftRunning.push(...state.leftRunning);
-        }),
-      ),
-    );
+    const state = new ReleaseState(run.state);
+    const outcome = yield* runGroupDaemon({ ...run, state }, group);
     const { context } = outcome;
     if (context !== undefined) {
       yield* Effect.tryPromise({
@@ -971,6 +984,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       let admission: DescriptorAdmission | undefined;
       const acquisitionSignal = (start: DaemonStart) =>
         start === 'restart' ? AbortSignal.timeout(daemonShutdownMilliseconds) : signal;
+      let pendingPid: number | undefined;
       const launchVerificationEntry = async (
         startupNonce: string,
         start: DaemonStart,
@@ -998,6 +1012,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             stdio: ['ignore', stdoutFd, stderrFd, 'pipe', start === 'create' ? 'pipe' : 'ignore'],
             detached: true,
           });
+          if (child.pid === undefined || child.pid === 0)
+            throw new Error('daemon pid was not captured');
+          pendingPid = child.pid;
+          child.unref();
           const unlock = child.stdio[verifierUnlockDescriptor];
           if (unlock !== null && unlock !== undefined && 'end' in unlock) {
             unlock.on('error', () => undefined);
@@ -1006,21 +1024,15 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             });
             unlock.end(verifierUnlockPassphrase);
           }
-          if (child.pid === undefined || child.pid === 0)
-            throw new Error('daemon pid was not captured');
           if (start === 'create') {
             admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
           }
-          child.unref();
           const startTime = await waitForStartTime(
             child.pid,
             acquisitionSignal(start),
             readStartTime,
           );
-          if (!present(startTime)) {
-            state.refusedSignals.push(child.pid);
-            throw new Error('daemon start time was not proved');
-          }
+          if (!present(startTime)) throw new Error('daemon start time was not proved');
           return handle(child.pid, startTime, startupNonce);
         } finally {
           closeSync(stdoutFd);
@@ -1169,21 +1181,20 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         state.unresolved = launched === undefined;
         if (result.status !== 0) {
           if (launched !== undefined && processRunning(launched.pid)) {
-            state.refusedSignals.push(launched.pid);
+            state.record('refusedSignals', launched.pid);
           }
           throw new Error(
             `stendar ${start === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
           );
         }
         if (launched === undefined) throw new Error('the launcher recorded no started daemon');
+        pendingPid = launched.pid;
         const startTime = readStartTime(launched.pid);
         if (startTime === undefined || startTime !== launched.startTimeTicks) {
-          state.refusedSignals.push(launched.pid);
           throw new Error('daemon start time was not proved');
         }
         const entry = commandLineEntry(launched.pid, launchedEntry(group.launch));
         if (entry === undefined) {
-          state.refusedSignals.push(launched.pid);
           throw new Error('the recorded daemon does not run the expected entry');
         }
         return handle(launched.pid, startTime, startupNonce, entry);
@@ -1194,8 +1205,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         const pid = Number(readFileSync(file, 'utf8').trim());
         if (!Number.isSafeInteger(pid) || pid <= 0) return;
         if (processRunning(pid)) {
+          pendingPid = pid;
           const startTime = readStartTime(pid);
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
+          pendingPid = undefined;
           if (present(startTime) && entry !== undefined) {
             await releaseDaemon(
               handle(pid, startTime, startupNonce, entry),
@@ -1204,15 +1217,14 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               AbortSignal.timeout(2_000),
               readStartTime,
             );
-          } else state.refusedSignals.push(pid);
+          } else state.record('refusedSignals', pid);
         }
         state.unresolved = false;
       };
-      const launchDaemon = async (
+      const acquireDaemon = async (
         startupNonce: string,
         start: DaemonStart,
       ): Promise<DaemonHandle> => {
-        if (state.unresolved) throw new Error('a previous daemon launch is unresolved');
         switch (group.kind) {
           case 'production-entry':
           case 'production-entry-own-installation':
@@ -1229,6 +1241,19 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             }
           case 'verification-entry':
             return launchVerificationEntry(startupNonce, start);
+        }
+      };
+      const launchDaemon = async (startupNonce: string, start: DaemonStart) => {
+        if (incompleteCleanup(state) !== undefined)
+          throw new Error('a previous daemon launch is unresolved');
+        try {
+          const daemon = await acquireDaemon(startupNonce, start);
+          pendingPid = undefined;
+          return daemon;
+        } catch (cause) {
+          if (pendingPid !== undefined) state.record('refusedSignals', pendingPid);
+          if (state.unresolved) state.blockLaunches();
+          throw cause;
         }
       };
       let closing = false;
@@ -1259,7 +1284,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           }).pipe(
             Effect.catch((cause) =>
               Effect.sync(() => {
-                state.leftRunning.push(slot.current.pid);
+                state.record('leftRunning', slot.current.pid);
                 appendFileSync(
                   join(run.evidenceRoot, `${group.logName}.cleanup.log`),
                   `daemon ${slot.current.pid} may still run: its release failed with ${cause instanceof Error ? cause.message : String(cause)}\n`,
@@ -1326,8 +1351,6 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           const complete = Promise.withResolvers<void>();
           restarting = complete.promise;
           try {
-            const refusedBefore = state.refusedSignals.length;
-            const leftBefore = state.leftRunning.length;
             await releaseDaemon(
               daemon.current,
               state,
@@ -1335,14 +1358,13 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               AbortSignal.timeout(2_000),
               readStartTime,
             );
-            if (
-              state.refusedSignals.length !== refusedBefore ||
-              state.leftRunning.length !== leftBefore ||
-              processRunning(daemon.current.pid)
-            ) {
+            if (incompleteCleanup(state) !== undefined)
               throw new Error('owned daemon did not release for restart');
-            }
-            if (!(await waitForProcessGone(daemon.current, releasedDaemonReapMs))) {
+            if (
+              processRunning(daemon.current.pid) ||
+              !(await waitForProcessGone(daemon.current, releasedDaemonReapMs))
+            ) {
+              state.record('leftRunning', daemon.current.pid);
               throw new Error('the released daemon was not reaped before restart');
             }
             signal.throwIfAborted();
@@ -1575,7 +1597,7 @@ function runProgram(
       mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
       const unresolvedFront = (pids: readonly number[]) => {
         state.unresolved = true;
-        state.leftRunning.push(...pids);
+        for (const pid of pids) state.record('leftRunning', pid);
       };
       yield* Effect.acquireUseRelease(
         defectOnRejection(async () => {

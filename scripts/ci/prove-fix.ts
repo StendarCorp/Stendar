@@ -267,25 +267,35 @@ export function judgeFixProof({
       detail: `${headFailure.file}${headFailure.test ? ` > ${headFailure.test}` : ''} does not pass on the merged tree: ${headFailure.message ?? headFailure.outcome}`,
       tests,
     };
-  const missing = (expected: readonly string[], entries: readonly TestEntry[]) => {
-    const found = new Set(entries.map(({ file }) => file));
-    return (
-      entries.find(({ outcome }) => outcome === 'not-run')?.file ??
-      expected.find((file) => !found.has(file))
-    );
-  };
-  const absent = missing(files, head);
+  const candidateFiles = Map.groupBy(head, ({ file }) => file);
+  const absent = files.find((file) => !candidateFiles.has(file));
   if (absent)
     return { verdict: 'head-fails', detail: absent + ' has no merged-tree evidence', tests };
+  const incompleteFile = (expected: readonly string[], entries: readonly TestEntry[]) => {
+    const byFile = Map.groupBy(entries, ({ file }) => file);
+    for (const file of new Set([...expected, ...byFile.keys()])) {
+      const rows = byFile.get(file);
+      const original = candidateFiles.get(file);
+      if (!rows || !original || rows.some((row) => row.outcome === 'not-run')) return file;
+      const names = new Set(rows.flatMap((row) => (row.test === null ? [] : [row.test])));
+      if (!names.size && rows.every((row) => row.outcome === 'error')) continue;
+      if (
+        names.size !== original.length ||
+        original.some((row) => row.test === null || !names.has(row.test))
+      )
+        return file;
+    }
+    return undefined;
+  };
   const [first = [], second = []] = base;
   const repeats = first
     .filter(({ outcome }) => outcome === 'assertion-failed')
     .map(({ file }) => file);
-  const incomplete = missing(files, first) ?? missing(repeats, second);
+  const incomplete = incompleteFile(files, first) ?? incompleteFile(repeats, second);
   if (incomplete)
     return {
       verdict: 'base-cannot-run',
-      detail: incomplete + ' has incomplete base evidence',
+      detail: incomplete + ' has an incomplete or inconsistent base assertion inventory',
       tests,
     };
   const proof = tests.find(provesFix);
