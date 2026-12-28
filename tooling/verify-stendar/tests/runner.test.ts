@@ -2312,6 +2312,61 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
+  it.each(['failed and exited', 'failed but live'])(
+    'distinguishes a failed restart with a fresh PID that %s before scheduling the next group',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const signals = join(evidence, 'signals');
+      const exited = fault === 'failed and exited';
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            STENDAR_VERIFY_FAKE_RESTART_FAILURE: fault,
+          },
+          scenarios: [
+            scenario('restart', ['ready'], async (context) => {
+              await context.restartDaemon();
+              return [passed('ready')];
+            }),
+            verificationScenario('next', ['next-ready'], async () => [passed('next-ready')]),
+          ],
+        });
+        const production = () => readEnvironmentLog(launches).filter((row) => !row.config);
+        await expect.poll(() => production().length, { timeout: 5_000 }).toBe(2);
+        const [original, replacement] = production().map((row) => row.pid);
+        expect(readDaemonRunRecord(join(scratch, 'state'))).toMatchObject({
+          kind: 'present',
+          record: { pid: replacement, end: { kind: 'failed_to_start' } },
+        });
+        expect(production().map((row) => processRunning(row.pid))).toEqual([false, !exited]);
+        const sent = readFileSync(signals, 'utf8').trim().split('\n');
+        expect(sent).toContain('SIGTERM ' + String(original));
+        expect(sent).not.toContain('SIGTERM ' + String(replacement));
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios[0]?.invariants).toEqual([
+          { id: 'ready', status: 'failed', detail: 'stendar daemon start exited 4' },
+        ]);
+        expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+          cleanup: exited ? 'released' : 'unresolved-launch',
+          refusedSignals: exited ? [] : [replacement],
+        });
+        expect(readEnvironmentLog(launches)).toHaveLength(exited ? 3 : 2);
+        if (exited) expect(result.summary.scenarios[1]?.invariants).toEqual([passed('next-ready')]);
+        else
+          expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+            'incomplete daemon cleanup',
+          );
+      } finally {
+        for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
   it('retains the failed setup PID before observing liveness and drains only active peers', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
