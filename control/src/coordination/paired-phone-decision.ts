@@ -113,7 +113,11 @@ export type PhoneDecided =
   | { readonly kind: 'assertion_rejected'; readonly reason: WebAuthnRejection };
 
 export type PhoneStopped =
-  | { readonly kind: 'stopped'; readonly cancelledActionIds: readonly string[] }
+  | {
+      readonly kind: 'stopped';
+      readonly cancelledActionIds: readonly string[];
+      readonly coversUnlistedActions: boolean;
+    }
   | { readonly kind: 'already_stopped' }
   | { readonly kind: PhoneSurfaceRefusal };
 
@@ -675,7 +679,11 @@ export const makePairedPhoneDecisionPrograms = (
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
       return stopped.replayed
         ? { kind: 'already_stopped' as const }
-        : { kind: 'stopped' as const, cancelledActionIds: stopped.cancelledActionIds };
+        : {
+            kind: 'stopped' as const,
+            cancelledActionIds: stopped.cancelledActionIds,
+            coversUnlistedActions: stopped.coversUnlistedActions,
+          };
     });
 
   return {

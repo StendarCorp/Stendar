@@ -338,6 +338,7 @@ describe('emergency stop answers', () => {
     ['a new stop that cancelled nothing', answer(0, false, false)],
     ['a new stop that names all 100 actions it cancelled', answer(100, false, false)],
     ['a new stop that names 100 of the actions it cancelled', answer(100, true, false)],
+    ['a new stop that has more to cancel after a short list', answer(99, true, false)],
     ['a replay', answer(null, null, true)],
   ])('accept %s', (_case, output) => {
     expect(EmergencyStopOutputSchema.parse(output)).toStrictEqual(output);
@@ -347,7 +348,6 @@ describe('emergency stop answers', () => {
     ['a new stop without a list', answer(null, null, false)],
     ['a new stop that does not say whether its list is complete', answer(1, null, false)],
     ['a new stop that calls a missing list complete', answer(null, false, false)],
-    ['a new stop that calls a short list incomplete', answer(99, true, false)],
     ['a new stop that names more than 100 actions', answer(101, true, false)],
     ['a replay with a list', answer(1, false, true)],
     ['a replay with a list alone', answer(1, null, true)],

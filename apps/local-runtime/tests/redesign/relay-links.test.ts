@@ -14,6 +14,7 @@ import {
   type PairedPhoneChannel,
   type RelaySettings,
 } from '@stendar/control/authority/messaging';
+import { PhoneStopIdSchema } from '@stendar/control/contracts/paired-phone';
 import type { ActivePairedPhoneLink } from '@stendar/control/coordination/paired-phone';
 import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
@@ -1132,9 +1133,11 @@ describe('a paired phone session', () => {
   const establish = async (options: {
     readonly contacts: string[];
     readonly recentDecisions?: readonly RecentDecision[];
-    readonly proposal?: Pick<
-      PairedPhoneLinkPrograms,
-      'readDecisionMaterial' | 'beginDecision' | 'decide'
+    readonly proposal?: Partial<
+      Pick<
+        PairedPhoneLinkPrograms,
+        'readDecisionMaterial' | 'beginDecision' | 'decide' | 'stopFromPhone'
+      >
     >;
   }) => {
     const daemonKey = await StaticKey.generate();
@@ -1315,6 +1318,39 @@ describe('a paired phone session', () => {
     }
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
+
+  it.each([
+    { coversUnlistedActions: false, cancelled: 2 },
+    { coversUnlistedActions: true, cancelled: null },
+  ])(
+    'tells the phone $cancelled as the number of cancelled actions when work left over is $coversUnlistedActions',
+    async ({ coversUnlistedActions, cancelled }) => {
+      const { send, answerAt, supervised } = await establish({
+        contacts: [],
+        proposal: {
+          stopFromPhone: () =>
+            Effect.succeed({
+              kind: 'stopped',
+              cancelledActionIds: [`act_${'0'.repeat(32)}`, `act_${'1'.repeat(32)}`],
+              coversUnlistedActions,
+            }),
+        },
+      });
+
+      await send({
+        version: 1,
+        type: 'emergency-stop',
+        requestId: 'r1',
+        stopId: PhoneStopIdSchema.parse('A'.repeat(43)),
+      });
+
+      expect(await answerAt(1)).toEqual({
+        kind: 'message',
+        message: { version: 1, type: 'stopped', requestId: 'r1', cancelled },
+      });
+      await Effect.runPromise(Fiber.interrupt(supervised));
+    },
+  );
 
   it('closes the connection of a session that sends more requests in a minute than it may', async () => {
     const { connection, request, warnings, supervised } = await establish({ contacts: [] });

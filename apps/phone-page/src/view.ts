@@ -71,7 +71,7 @@ type DecisionView =
 
 type StopView =
   | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
-  | { readonly kind: 'stopped'; readonly cancelled: number }
+  | { readonly kind: 'stopped'; readonly cancelled: number | null }
   | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
 type PasskeyView =
@@ -633,9 +633,11 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          stop.cancelled === 0
-            ? 'Stendar is stopped. It had nothing to cancel.'
-            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
+          stop.cancelled === null
+            ? 'Stendar is stopped. It could not confirm yet that it cancelled every waiting action. None of them can start.'
+            : stop.cancelled === 0
+              ? 'Stendar is stopped. It had nothing to cancel.'
+              : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
         ),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];

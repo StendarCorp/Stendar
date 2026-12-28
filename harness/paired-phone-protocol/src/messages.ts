@@ -207,7 +207,7 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     version,
     type: z.literal('stopped'),
     requestId: RequestIdSchema,
-    cancelled: z.number().int().min(0),
+    cancelled: z.number().int().min(0).nullable(),
   }),
   z.strictObject({
     version,

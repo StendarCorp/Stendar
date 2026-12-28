@@ -98,12 +98,7 @@ const stoppedSchema = z
 export const EmergencyStopOutputSchema = z.union([
   stoppedSchema.extend({
     cancelledActionIds: z.array(cancelledActionIdSchema).max(MAXIMUM_LISTED_CANCELLED_ACTIONS),
-    coversUnlistedActions: z.literal(false),
-    replayed: z.literal(false),
-  }),
-  stoppedSchema.extend({
-    cancelledActionIds: z.array(cancelledActionIdSchema).length(MAXIMUM_LISTED_CANCELLED_ACTIONS),
-    coversUnlistedActions: z.literal(true),
+    coversUnlistedActions: z.boolean(),
     replayed: z.literal(false),
   }),
   stoppedSchema.extend({

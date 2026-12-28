@@ -853,7 +853,9 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
                   version: PAIRED_PHONE_PROTOCOL_VERSION,
                   type: 'stopped',
                   requestId,
-                  cancelled: stopped.cancelledActionIds.length,
+                  cancelled: stopped.coversUnlistedActions
+                    ? null
+                    : stopped.cancelledActionIds.length,
                 }
               : stopped.kind === 'already_stopped'
                 ? { version: PAIRED_PHONE_PROTOCOL_VERSION, type: 'already-stopped', requestId }

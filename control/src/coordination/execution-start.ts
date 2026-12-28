@@ -32,7 +32,7 @@ import {
   type CapabilityControlsDocument,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
-import { stopHolding, type NotStopped } from '../authority/emergency/assembly.js';
+import { stopHolding, type HoldingStop, type NotStopped } from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
   invalidateProposalAssignments,
@@ -140,7 +140,14 @@ export interface StartContext<
   readonly recordedAt: string;
 }
 
-export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'>;
+export type ExecutionEnding = Pick<ActionTransition, 'state' | 'blocker'> &
+  (
+    | {
+        readonly terminalCause: Exclude<ActionTransition['terminalCause'], 'emergency_stop'>;
+        readonly stop?: never;
+      }
+    | { readonly terminalCause: 'emergency_stop'; readonly stop: HoldingStop }
+  );
 
 export type EndingStep = Pick<
   StartContext<FinancialCoordinationDependencies>,
@@ -191,9 +198,10 @@ const releaseActiveClaim = (
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt: start.recordedAt });
 };
 
-export const endingEvidence = ({ state, terminalCause, blocker }: ExecutionEnding) => ({
+export const endingEvidence = ({ state, terminalCause, blocker, stop }: ExecutionEnding) => ({
   state,
   terminalCause,
+  ...(stop === undefined ? {} : { restrictionId: stop.id }),
   ...(terminalCause === 'approval_expired' && blocker !== undefined ? { blocker } : {}),
 });
 

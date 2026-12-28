@@ -90,6 +90,11 @@ import {
   stopInput,
 } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
+  idsIn,
+  stopEndingNothing,
+  waitingActions,
+} from '../../../../control/tests/support/held-work-fixtures.js';
+import {
   damageStopFacts,
   moveAfterStopCheck,
   restrictionsTable,
@@ -2127,6 +2132,41 @@ describe('reconciliation loop', () => {
       expect(RECONCILIATION_INTERVAL_MILLISECONDS).toBe(1_000);
       expect(observed).toEqual([[1], [1], [1, 2], [1, 2], [1, 2, 3]]);
       expect(venue.lookups).toHaveLength(3);
+    });
+  });
+
+  it('ends held work before it asks about sent orders, in every round', async () => {
+    await withWorld(async (world) => {
+      const { harness, venue } = world;
+      await uncertainAfterSubmit(world, 'caller-loop-held-work');
+      const waiting = await waitingActions(harness, 101);
+      await grantHumanStop(harness, globalScope);
+      await stopEndingNothing(harness);
+      const leftAtLookups: number[] = [];
+      const lookup = Effect.promise(async () => {
+        leftAtLookups.push((await idsIn(harness, 'awaiting_approval')).length);
+        return { kind: 'unavailable' } as const;
+      });
+      venue.queueLookup(lookup, lookup);
+      expect(await idsIn(harness, 'awaiting_approval')).toHaveLength(waiting.length);
+
+      await withTestClock(
+        Effect.gen(function* () {
+          const loop = yield* Effect.forkChild(
+            programs(world).reconciliation.runReconciliationLoop({
+              executionGeneration: world.fence.executionGeneration,
+              expireOnce: () => Effect.succeed(nothingExpired),
+            }),
+          );
+          while (leftAtLookups.length === 0) yield* settle;
+          yield* settle;
+          yield* TestClock.adjust(RECONCILIATION_INTERVAL_MILLISECONDS);
+          while (leftAtLookups.length === 1) yield* settle;
+          yield* Fiber.interrupt(loop);
+        }),
+      );
+
+      expect(leftAtLookups).toEqual([1, 0]);
     });
   });
 

@@ -263,7 +263,7 @@ To stop all work in the installation that has no submission attempt, run this co
 stendar emergency stop --scope global
 ```
 
-The stop cancels every action in its scope that has no submission attempt. The answer names up to 100 of them in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the stop cancelled more actions than the list shows.
+The stop holds every action in its scope that has no submission attempt, so none of them can start, also after a resume. Stendar then cancels them. The answer names up to 100 that it has cancelled in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the list can be incomplete, and the daemon goes on cancelling what the stop holds. Until then, `stendar actions show <id>` prints the blocker `EMERGENCY_STOP` for such an action. To trade on it again, make a new proposal once no stop covers it.
 
 Each successful run of the CLI command sends a fresh key and records a new stop. Its answer covers only the actions that run cancelled. When Stendar returns a recorded stop for the same `idempotencyKey` with `replayed: true`, both fields are `null`.
 
