@@ -65,6 +65,7 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
+  MAXIMUM_LISTED_CANCELLED_ACTIONS,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -604,6 +605,7 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
@@ -1750,12 +1752,14 @@ export const createFinancialAuthorityOperations = (
         }),
       );
       if (result.kind !== 'stopped') return result;
+      const cancelled = result.cancelledActionIds;
       return {
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
-        cancelledActionIds:
-          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
+        cancelledActionIds: cancelled?.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS) ?? null,
+        coversUnlistedActions:
+          cancelled === null ? null : cancelled.length > MAXIMUM_LISTED_CANCELLED_ACTIONS,
         replayed: result.replayed,
       };
     },

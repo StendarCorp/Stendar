@@ -51,10 +51,10 @@ The feature passes when:
 
 - The audit chain verifies at the start and at the end.
 - The stop and the resume before any grant each print result `forbidden` and exit `2`, and stderr names `stendar emergency authority --capability stop --scope global` and `stendar emergency authority --capability resume --scope self:agent:<principal-id>` in turn.
-- P1 was `awaiting_approval`, the stop returned `stopped` with scope key `self:agent:<principal-id>` and `cancelledActionIds` equal to exactly P1, and P1 then reads `cancelled` with terminal cause `emergency_stop`.
+- P1 was `awaiting_approval`, the stop returned `stopped` with scope key `self:agent:<principal-id>` `cancelledActionIds` equal to exactly P1 and `coversUnlistedActions` false, and P1 then reads `cancelled` with terminal cause `emergency_stop`.
 - P2 returned `accepted` with state `denied`, terminal cause `emergency_stop`, and blocker `EMERGENCY_STOP` with message `emergency stop at self:agent:<principal-id> is active`, and reading P2 returns the same.
 - The guessed resume returns rejection code `OPERATION_UNKNOWN`.
-- The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed`, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
+- The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed`, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped`, `action.execution.ended` and `authority.emergency.resume` once each.
 - P1 still reads `cancelled` with cause `emergency_stop`, P3 returned `awaiting_approval` and appears in the human's proposals list, and the venue record holds no `submit` request.
 - The revoke printed `revoked`, the resume after it answered with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
 - The stop authority command printed `emergency-authority-granted` with capability `stop`, the global stop printed `stopped` with scope key `global`, and the emergency list then shows `global` among the active restrictions.

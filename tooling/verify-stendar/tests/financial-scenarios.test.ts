@@ -662,7 +662,12 @@ const passingEmergency: EmergencyStopObservation = {
     afterStop: cancelledByStop,
     afterResume: cancelledByStop,
   },
-  stop: { kind: 'stopped', scopeKey: selfScopeKey, cancelledActionIds: [emergencyP1] },
+  stop: {
+    kind: 'stopped',
+    scopeKey: selfScopeKey,
+    cancelledActionIds: [emergencyP1],
+    coversUnlistedActions: false,
+  },
   p2: { proposed: { kind: 'accepted', action: deniedByStop }, read: deniedByStop },
   agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
   human: {
@@ -685,6 +690,7 @@ const passingEmergency: EmergencyStopObservation = {
     'identity.human.enrolled',
     'action.proposal.accepted',
     'authority.emergency.stopped',
+    'action.execution.ended',
     'action.proposal.accepted',
     'authority.emergency.grant',
     'authority.emergency.resume',
@@ -757,6 +763,14 @@ const failingEmergency: readonly {
       stop: { ...passingEmergency.stop, cancelledActionIds: [emergencyP1, emergencyP3] },
     },
     detail: emergencyP3,
+  },
+  {
+    id: 'emergency-self-stop-cancels-pending',
+    observation: {
+      ...passingEmergency,
+      stop: { ...passingEmergency.stop, coversUnlistedActions: true },
+    },
+    detail: 'coversUnlistedActions true',
   },
   {
     id: 'emergency-self-stop-cancels-pending',
@@ -1869,6 +1883,7 @@ const stopCall = ({
         restrictionId,
         scopeKey,
         cancelledActionIds,
+        coversUnlistedActions: cancelledActionIds === null ? null : false,
         replayed,
       },
       next,

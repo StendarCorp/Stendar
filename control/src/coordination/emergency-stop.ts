@@ -7,7 +7,7 @@ import {
   transitionAction,
   type ActionRow,
 } from '../actions/assembly.js';
-import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
+import { ActionsStoredFactError, type ActionId, type StoredPlan } from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
   lookupStopEvent,
@@ -35,7 +35,7 @@ import {
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
-import { asStorageError, type AppendAudit } from './execution-start.js';
+import { asStorageError, executionAudit, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   financialAuditAppender,
@@ -132,30 +132,43 @@ export const emergencyPrincipal = (principal: VerifiedPrincipalContext): Emergen
 const compareIds = (left: ActionId, right: ActionId): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
-const unstartedInScope = (context: TransactionContext, step: StopStep): ActionRow[] => {
+interface UnstartedAction {
+  readonly action: ActionRow;
+  readonly plan: StoredPlan;
+}
+
+const unstartedInScope = (context: TransactionContext, step: StopStep): UnstartedAction[] => {
   const { access } = step.dependencies;
   return listNonTerminalActions(context, { access })
     .filter((action) => UNSTARTED_STATES.has(action.record.state))
-    .filter((action) => {
+    .map((action) => {
       const plan = readStoredPlan(context, access, action.record.planId);
       if (plan === null) {
         throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
       }
-      return restrictionAppliesTo(step.scope, {
+      return { action, plan };
+    })
+    .filter(({ action, plan }) =>
+      restrictionAppliesTo(step.scope, {
         workspaceId: plan.workspaceId,
         bindingId: plan.effectFacts.bindingId,
         principalKind: action.principalKind,
         principalId: action.principalId,
-      });
-    })
-    .sort((left, right) => compareIds(left.record.id, right.record.id));
+      }),
+    )
+    .sort((left, right) => compareIds(left.action.record.id, right.action.record.id));
 };
 
-const cancelUnstarted = (context: TransactionContext, step: StopStep, action: ActionRow): void => {
+const cancelUnstarted = (
+  context: TransactionContext,
+  step: Pick<StopStep, 'dependencies' | 'appendAudit' | 'recordedAt'>,
+  { action, plan }: UnstartedAction,
+  restrictionId: EmergencyRestriction['id'],
+): ActionId => {
   const { access } = step.dependencies;
   const { recordedAt } = step;
   const actionId = action.record.id;
-  transitionAction(context, {
+  const { record } = transitionAction(context, {
     access,
     actionId,
     expectedVersion: action.record.version,
@@ -166,6 +179,13 @@ const cancelUnstarted = (context: TransactionContext, step: StopStep, action: Ac
   invalidateProposalAssignments(context, { access, actionId, recordedAt });
   const claim = readActiveClaim(context, { access, actionId });
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt });
+  executionAudit({ ...step, plan }, context, FINANCIAL_AUDIT_EVENTS.executionEnded, {
+    actionId,
+    state: record.state,
+    terminalCause: record.terminalCause,
+    restrictionId,
+  });
+  return actionId;
 };
 
 const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopResult | null => {
@@ -218,8 +238,7 @@ const stopOnContext = (
     },
     recordedAt: step.recordedAt,
   });
-  const unstarted = unstartedInScope(context, step);
-  for (const action of unstarted) cancelUnstarted(context, step, action);
+  access.execute(context, 'SAVEPOINT emergency_stop_records');
   step.appendAudit(
     context,
     financialAuditRecord({
@@ -233,20 +252,15 @@ const stopOnContext = (
         ...(step.phone === null
           ? {}
           : { messagingChannelId: step.phone.messagingChannelId, phoneName: step.phone.name }),
-        cancelled: unstarted.map((action) => ({
-          actionId: action.record.id,
-          executionPosture: action.executionPosture,
-        })),
       },
       recordedAt: step.recordedAt,
     }),
   );
-  return {
-    kind: 'stopped',
-    restriction,
-    cancelledActionIds: unstarted.map((action) => action.record.id),
-    replayed: false,
-  };
+  const cancelledActionIds = unstartedInScope(context, step).map((unstarted) =>
+    cancelUnstarted(context, step, unstarted, restriction.id),
+  );
+  access.execute(context, 'RELEASE emergency_stop_records');
+  return { kind: 'stopped', restriction, cancelledActionIds, replayed: false };
 };
 
 const decideOnContext = (context: TransactionContext, step: StopStep): EmergencyStopResult => {

@@ -338,8 +338,9 @@ EmergencyStop ==
      /\ rsv' = [a \in Actions |-> IF a \in hit THEN Release(a) ELSE rsv[a]]
      /\ alw' = [a \in Actions |-> IF a \in hit THEN FALSE ELSE alw[a]]
      /\ claim' = [a \in Actions |-> IF a \in hit THEN 0 ELSE claim[a]]
+     /\ Emit({<<"authority.emergency.stopped", "none">>} \cup
+              {<<"action.execution.ended", a>> : a \in hit})
   /\ step' = <<"EmergencyStop">>
-  /\ Emit({<<"authority.emergency.stopped", "none">>})
   /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, creq, used, ucount, charged, graceOver, policy,
                  grantLive, gen, venue, memory, authorizedSends>>

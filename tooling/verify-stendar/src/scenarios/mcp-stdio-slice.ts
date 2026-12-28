@@ -814,6 +814,7 @@ const stoppedSchema = z.object({
     restrictionId: z.string(),
     scopeKey: z.string(),
     cancelledActionIds: z.array(z.string()).nullable(),
+    coversUnlistedActions: z.boolean().nullable(),
     replayed: z.boolean(),
   }),
   next: z.unknown(),
