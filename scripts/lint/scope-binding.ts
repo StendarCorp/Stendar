@@ -214,3 +214,15 @@ const childNodes = (node: Node): Node[] =>
 
 export const hasDescendant = (node: Node, holds: (child: Node) => boolean): boolean =>
   holds(node) || childNodes(node).some((child) => hasDescendant(child, holds));
+
+export function decodingCall(fn: Node): NodeOf<'CallExpression'> | undefined {
+  const call = fn.parent;
+  if (call?.type !== 'CallExpression' || !call.arguments.some((argument) => argument === fn))
+    return undefined;
+  const callee = unwrapped(call.callee);
+  return callee?.type === 'MemberExpression' &&
+    callee.property.type === 'Identifier' &&
+    callee.property.name === 'decode'
+    ? call
+    : undefined;
+}

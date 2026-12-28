@@ -13,11 +13,12 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { assert, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { recordProcess } from '../../control/src/resources/process-signal.ts';
-import { isVerifyChangeEntrypoint, verifyChange } from '../ci/verify-change.ts';
+import { verifyChange } from '../ci/verify-change.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { exitedProcess } from '../../tests/processes.js';
 import {
   advisedCommandsRunner,
@@ -46,47 +47,28 @@ import {
 } from './verify-change-fixture.ts';
 
 describe('change verification entry point', () => {
-  function entrypointFixture() {
-    const root = mkdtempSync(join(tmpdir(), 'entrypoint-identity-'));
+  it('verifies when run through a symlink, as a direct run does', () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-change-entry-'));
     scratch.push(root);
-    const file = join(root, 'entry');
-    writeFileSync(file, 'entry fixture\n');
-    return { root, file, module: { main: true, url: pathToFileURL(file).href } };
-  }
+    const link = join(root, 'verify-change.ts');
+    symlinkSync(fileURLToPath(new URL('../ci/verify-change.ts', import.meta.url)), link);
 
-  it('recognizes the same entry file through a filesystem alias', () => {
-    const { root, file, module } = entrypointFixture();
-    const alias = join(root, 'alias');
-    symlinkSync(file, alias);
+    const execution = spawnSync(process.execPath, [link], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH ?? '',
+        XDG_STATE_HOME: join(root, 'state'),
+      },
+    });
 
-    expect(isVerifyChangeEntrypoint({ invokedPath: file, module })).toBe(true);
-    expect(isVerifyChangeEntrypoint({ invokedPath: alias, module })).toBe(true);
-  });
-
-  it('ignores the invoked path when loaded as an import', () => {
-    const { root, file, module } = entrypointFixture();
-    const missing = join(root, 'missing');
-    const imported = { ...module, main: false };
-
-    expect(isVerifyChangeEntrypoint({ invokedPath: file, module: imported })).toBe(false);
-    expect(isVerifyChangeEntrypoint({ invokedPath: missing, module: imported })).toBe(false);
-  });
-
-  it('rejects a different file when invoked as main', () => {
-    const { root, module } = entrypointFixture();
-    const unrelated = join(root, 'unrelated');
-    writeFileSync(unrelated, 'unrelated fixture\n');
-
-    expect(() => isVerifyChangeEntrypoint({ invokedPath: unrelated, module })).toThrow(
-      'verify:change: could not confirm the CLI entry point',
-    );
-  });
-
-  it('rejects a missing file when invoked as main', () => {
-    const { root, module } = entrypointFixture();
-    const missing = join(root, 'missing');
-
-    expect(() => isVerifyChangeEntrypoint({ invokedPath: missing, module })).toThrow('ENOENT');
+    expect(execution.status, execution.stderr).toBe(1);
+    expect(decodeSummary(JSON.parse(execution.stdout))).toMatchObject({
+      status: 'failed',
+      reason: 'invalid-comparison',
+    });
+    expect(execution.stderr).toContain('verify:change failed: invalid-comparison');
   });
 }, 30_000);
 

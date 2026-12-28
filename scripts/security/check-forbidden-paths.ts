@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
 import process from 'node:process';
-import { readSync, realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readSync } from 'node:fs';
 
 import { isForbiddenBasename } from './check-secret-path-policy.ts';
 
@@ -23,14 +22,14 @@ export function findForbiddenPaths(paths: readonly string[]): string[] {
 
 type Options = { context: string; stdin0: boolean; help?: boolean };
 
-function parseArgs(argv: readonly string[]): Options {
+function parseArgs(args: readonly string[]): Options {
   const options: Options = {
     context: 'paths',
     stdin0: false,
   };
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
 
     if (arg === '--stdin0') {
       options.stdin0 = true;
@@ -38,7 +37,7 @@ function parseArgs(argv: readonly string[]): Options {
     }
 
     if (arg === '--context') {
-      const value = argv[index + 1];
+      const value = args[index + 1];
       if (!value) {
         throw new Error(
           '--context requires a value. Name where the paths came from, such as --context tracked.',
@@ -140,19 +139,6 @@ function main(): void {
   process.exitCode = 1;
 }
 
-function isDirectInvocation(): boolean {
-  const invokedPath = process.argv[1];
-  if (!invokedPath) {
-    return false;
-  }
-
-  try {
-    return import.meta.url === pathToFileURL(realpathSync(invokedPath)).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectInvocation()) {
+if (import.meta.main) {
   main();
 }

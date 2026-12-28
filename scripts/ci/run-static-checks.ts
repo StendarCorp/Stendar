@@ -13,7 +13,6 @@ import {
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, sep } from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
 
 import { processRunning, recordProcess } from '../../control/src/resources/process-signal.ts';
@@ -394,17 +393,7 @@ function runCheck(
   if (result.status !== 0 || result.error) failed.push(check.name);
 }
 
-function isDirectInvocation(): boolean {
-  const invokedPath = process.argv[1];
-  if (!invokedPath) return false;
-  try {
-    return import.meta.url === pathToFileURL(realpathSync(invokedPath)).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectInvocation()) {
+if (import.meta.main) {
   const [base, head] = process.argv.slice(2);
   process.exitCode = runStaticChecks(process.cwd(), { base, head }).length ? 1 : 0;
 }

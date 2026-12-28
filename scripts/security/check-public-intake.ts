@@ -7,7 +7,6 @@ import process from 'node:process';
 import {
   type YamlMapping,
   type YamlParseResult,
-  isDirectInvocation,
   isMapping,
   parseYaml,
   readMatchingFiles,
@@ -168,6 +167,6 @@ export function findPublicIntakeViolations(root: string): string[] {
   return violations;
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (import.meta.main) {
   reportViolations(findPublicIntakeViolations(process.argv[2] ?? process.cwd()));
 }

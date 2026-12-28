@@ -227,6 +227,83 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
   });
 });
 
+describe('a fix proof asks the real Vitest report for its evidence', () => {
+  it('refuses a fix whose test fails on the base without any recorded error', () => {
+    const repo = repository();
+    repo.write('src/total.ts', fixedTotal);
+    repo.write(
+      'tests/integration/total.test.ts',
+      totalTest('if (total(1, 2) !== 3) return Promise.any([]); expect(total(1, 2)).toBe(3);'),
+    );
+    expect(prove(repo, repo.commit('fix(total): add the amounts'))).toMatchObject({
+      verdict: 'base-cannot-run',
+      tests: [{ head: 'passed', base: ['error', 'not-run'] }],
+    });
+  });
+
+  it('refuses a fix whose test passes only when Vitest repeats it', () => {
+    const repo = repository();
+    repo.write('src/total.ts', fixedTotal);
+    repo.write(
+      'tests/integration/total.test.ts',
+      `
+        import { expect, it } from 'vitest';
+        import { total } from '../../src/total.ts';
+        let runs = 0;
+        it('adds both amounts', { retry: 1 }, () => {
+          expect(total(1, 2)).toBe(3);
+          expect((runs += 1)).toBe(2);
+        });
+      `,
+    );
+    const proof = prove(repo, repo.commit('fix(total): add the amounts'));
+    expect(proof).toMatchObject({ verdict: 'head-fails', tests: [{ head: 'error' }] });
+  });
+
+  it('proves a fix beside another file that fails in a test or only in a hook', () => {
+    const others = [
+      "it('fails', () => { throw new Error('no'); });",
+      "describe('later', () => { afterAll(() => { throw new Error('no'); }); it('ends', () => {}); });",
+    ];
+    for (const failing of others) {
+      const repo = repository();
+      repo.write(
+        'tests/integration/more/tests/integration/total.test.ts',
+        `import { afterAll, describe, it } from 'vitest';\nit('is another file', () => {});\n${failing}\n`,
+      );
+      const base = repo.commit('test(total): add a failing file');
+      repo.write('src/total.ts', fixedTotal);
+      repo.write('tests/integration/total.test.ts', totalTest('expect(total(1, 2)).toBe(3);'));
+      const proof = prove({ ...repo, base }, repo.commit('fix(total): add the amounts'));
+      expect(proof.verdict, failing).toBe('proven');
+    }
+  });
+
+  it('refuses a fix whose test file fails only in a hook, also when another file fails too', () => {
+    const repo = repository();
+    repo.write(
+      'tests/integration/more/tests/integration/total.test.ts',
+      "import { it } from 'vitest';\nit('is another file', () => { throw new Error('no'); });\n",
+    );
+    const base = repo.commit('test(total): add a failing file');
+    repo.write('src/total.ts', fixedTotal);
+    repo.write(
+      'tests/integration/total.test.ts',
+      `
+        import { afterAll, describe } from 'vitest';
+        ${totalTest('expect(total(1, 2)).toBe(3);')}
+        describe('later', () => {
+          afterAll(() => { throw new Error('left open'); });
+          it('ends', () => {});
+        });
+      `,
+    );
+    const proof = prove({ ...repo, base }, repo.commit('fix(total): add the amounts'));
+    expect(proof.verdict).toBe('head-fails');
+    expect(proof.detail).toContain('Vitest counts the file as failed, but no test in it');
+  });
+});
+
 describe('a fix proof prepares the base like the merged tree', () => {
   it('lays a changed test helper over the base, so a test that imports it still proves the fix', () => {
     const repo = repository();
@@ -411,17 +488,24 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
     writeFileSync(path, JSON.stringify({ testResults: results }));
     return { root, path };
   };
-  const file = (root: string, name: string, status: 'passed' | 'failed', failure = '') => ({
+  const wrongTotal = 'AssertionError: expected 1 to be 2';
+  const file = (
+    root: string,
+    name: string,
+    status: 'passed' | 'failed',
+    failureMessages: readonly (string | null)[] = status === 'failed' ? [wrongTotal] : [],
+  ) => ({
     name: join(root, name),
+    status,
     message: '',
-    assertionResults: [{ fullName: name, status, failureMessages: failure ? [failure] : [] }],
+    assertionResults: [{ fullName: name, status, failureMessages }],
   });
 
   it('ignores a failing file that the Vitest filter also matched', () => {
     const { root } = report([]);
     const written = report([
       file(root, 'tests/a.test.ts', 'passed'),
-      file(root, 'src/tests/a.test.ts', 'failed', 'AssertionError: expected 1 to be 2'),
+      file(root, 'src/tests/a.test.ts', 'failed'),
     ]);
     expect(
       readTestReport({ tree: root, files: ['tests/a.test.ts'], report: written.path, status: 1 }),
@@ -430,29 +514,61 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
     ]);
   });
 
-  it('reads a test that failed by throwing a value other than an error as an error, not as an assertion failure', () => {
+  it.each([
+    ['a value that is not an error', [null], 'the test threw a value that is not an Error'],
+    ['nothing that Vitest recorded', [], 'the test failed, but Vitest recorded no error'],
+    ['an error without a word', [''], 'the test failed with an error that says nothing'],
+    ['an assertion error and another one', [wrongTotal, 'Error: closed'], wrongTotal],
+  ])('takes a test that failed with %s for no proof', (_name, failures, message) => {
     const { root } = report([]);
-    const written = report([
-      {
-        name: join(root, 'tests/a.test.ts'),
-        message: '',
-        assertionResults: [
-          { fullName: 'tests/a.test.ts', status: 'failed', failureMessages: [null] },
-        ],
-      },
+    const read = (status: 'passed' | 'failed') =>
+      readTestReport({
+        tree: root,
+        files: ['tests/a.test.ts'],
+        report: report([file(root, 'tests/a.test.ts', status, status === 'failed' ? failures : [])])
+          .path,
+        status: status === 'failed' ? 1 : 0,
+      });
+    const base = read('failed');
+    expect(base).toEqual([
+      { file: 'tests/a.test.ts', test: 'tests/a.test.ts', outcome: 'error', message },
     ]);
-    const read = () =>
-      readTestReport({ tree: root, files: ['tests/a.test.ts'], report: written.path, status: 1 });
-    expect(read).not.toThrow();
-    expect(read()).toEqual([
-      {
-        file: 'tests/a.test.ts',
-        test: 'tests/a.test.ts',
-        outcome: 'error',
-        message: 'the test threw a value that is not an Error',
-      },
-    ]);
+    expect(judgeFixProof({ head: read('passed'), base: [base, base] }).verdict).toBe(
+      'base-cannot-run',
+    );
   });
+
+  it.each([
+    ['failed', 'passed'],
+    ['passed', 'failed'],
+    ['passed', 'passed'],
+  ] as const)(
+    'proves nothing from a base run that reports one file twice, as %s and %s',
+    (...outcomes) => {
+      const { root } = report([]);
+      const read = (statuses: readonly ('passed' | 'failed')[]) =>
+        readTestReport({
+          tree: root,
+          files: ['tests/a.test.ts'],
+          report: report(statuses.map((status) => file(root, 'tests/a.test.ts', status))).path,
+          status: statuses.includes('failed') ? 1 : 0,
+        });
+      const base = read(outcomes);
+      expect(base).toEqual([
+        {
+          file: 'tests/a.test.ts',
+          test: null,
+          outcome: 'error',
+          message: 'Vitest reported it 2 times',
+        },
+      ]);
+      const judge = (...runs: readonly TestEntry[][]) =>
+        judgeFixProof({ head: read(['passed']), base: runs }).verdict;
+      expect(judge(base, base)).toBe('base-cannot-run');
+      expect(judge(read(['failed']), read(['failed']))).toBe('proven');
+      expect(judgeFixProof({ head: base, base: [] }).verdict).toBe('head-fails');
+    },
+  );
 
   it('marks every file as an error when Vitest fails without any failing test', () => {
     const { root } = report([]);

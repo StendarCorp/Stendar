@@ -46,6 +46,7 @@ import {
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
+import { columnsOf } from '../../../control/tests/support/stored-columns.js';
 
 type CustodyCall = keyof ProtectedSecretHandleCustody;
 
@@ -224,7 +225,7 @@ const readEffect = (owner: Owner, secretEffectId: string): Promise<SecretEffectR
 
 const secretEffectRows = (owner: Owner) =>
   read(owner, (context) =>
-    owner.access.queryRows(context, 'SELECT * FROM stendar_connections_secret_effects'),
+    columnsOf(owner.access.queryRows(context, 'SELECT * FROM stendar_connections_secret_effects')),
   );
 
 const listedHandles = (owner: Owner) => Effect.runPromise(owner.custody.listHandles({ purpose }));
@@ -324,12 +325,12 @@ const insertConnectionRow = (owner: Owner, input: ConnectionRow) =>
 
 const liveConnectionHandles = (owner: Owner) =>
   read(owner, (context) =>
-    owner.access
-      .queryRows(
+    columnsOf(
+      owner.access.queryRows(
         context,
         "SELECT credential_handle FROM stendar_connections_records WHERE state <> 'disconnected'",
-      )
-      .map((row) => String(row.credential_handle)),
+      ),
+    ).map((row) => String(row.credential_handle)),
   );
 
 const recoverWhileSecondConnectionWrites = (
