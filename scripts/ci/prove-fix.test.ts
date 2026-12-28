@@ -326,6 +326,145 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
     30_000,
   );
 
+  it.each(['ENOENT', 'EACCES'])(
+    'bounds failure and protects the checkout with an unobservable adopted child on %s',
+    async (fault) => {
+      const repo = divergedRepository();
+      const child = join(repo.evidenceParent, 'child');
+      const observed = join(repo.evidenceParent, 'observed');
+      const finish = join(repo.evidenceParent, 'finish');
+      const late = join(repo.evidenceParent, 'late');
+      const signaled = join(repo.evidenceParent, 'signaled');
+      repo.write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
+      repo.write(
+        'package.json',
+        JSON.stringify({
+          name: 'fixture',
+          private: true,
+          packageManager,
+          scripts: { 'test:integration': 'node start.mjs' },
+        }),
+      );
+      repo.write(
+        'start.mjs',
+        [
+          "import { spawn } from 'node:child_process';",
+          "import { existsSync, writeFileSync } from 'node:fs';",
+          `if (existsSync(${JSON.stringify(child)})) writeFileSync(${JSON.stringify(late)}, 'started');`,
+          'else {',
+          "  const fixture = spawn(process.execPath, ['fixture.mjs'], { detached: true, stdio: 'ignore', env: {} });",
+          `  writeFileSync(${JSON.stringify(child)}, String(fixture.pid));`,
+          '  fixture.unref();',
+          '}',
+        ].join('\n'),
+      );
+      repo.write(
+        'fixture.mjs',
+        [
+          "import { existsSync, writeFileSync } from 'node:fs';",
+          "import { setTimeout as delay } from 'node:timers/promises';",
+          `process.on('SIGTERM', () => writeFileSync(${JSON.stringify(signaled)}, 'term'));`,
+          `for (let i = 0; i < 1000 && !existsSync(${JSON.stringify(finish)}); i++) await delay(25);`,
+        ].join('\n'),
+      );
+      repo.write(
+        'observe.mjs',
+        [
+          "import fs from 'node:fs';",
+          "import { syncBuiltinESMExports } from 'node:module';",
+          "if (process.argv[1]?.endsWith('/proof-worker.ts')) {",
+          '  const read = fs.readFileSync;',
+          `  const child = ${JSON.stringify(child)};`,
+          '  let stat;',
+          '  fs.readFileSync = (path, ...args) => {',
+          "    if (!stat && fs.existsSync(child)) stat = '/proc/' + read(child, 'utf8') + '/stat';",
+          '    if (path === stat) {',
+          `      fs.writeFileSync(${JSON.stringify(observed)}, 'unavailable');`,
+          `      throw Object.assign(new Error('unavailable stat'), { code: '${fault}' });`,
+          '    }',
+          '    return read(path, ...args);',
+          '  };',
+          '  syncBuiltinESMExports();',
+          '}',
+        ].join('\n'),
+      );
+      const head = repo.commit();
+      const launch = (cwd: string) =>
+        spawnSync(
+          process.execPath,
+          [
+            join(workspaceRoot, 'scripts/ci/test-runs.ts'),
+            join(dirname(cwd), 'proof'),
+            'tests/integration/total.test.ts',
+          ],
+          {
+            cwd,
+            stdio: 'ignore',
+            timeout: 8_000,
+            killSignal: 'SIGKILL',
+            env: {
+              ...isolatedChildEnvironment(),
+              PATH: process.env.PATH,
+              NODE_OPTIONS: '--import=./observe.mjs',
+            },
+          },
+        );
+      const owner = await exitedProcess();
+      const options = { ...repo, head, authoredFilesRunner: authoredFilesRunner(passingScan) };
+      const sweep = () => verifyChange({ ...options, runner: passingRunner(repo) });
+      let status: number | null = null;
+      try {
+        const result = verifyChange({
+          ...options,
+          runner: ({ cwd }) => {
+            const run = launch(cwd);
+            status = run.status;
+            return { status: run.status };
+          },
+        });
+        expect(existsSync(observed)).toBe(true);
+        expect(status).toBe(1);
+        expect(result.reason).toBe('verifier-failed');
+        expect(result.reviewFixProof).toBeNull();
+        const directory = dirname(evidencePath(result.evidence.summary));
+        const checkout = join(directory, 'merged');
+        const retained = () =>
+          repo.git('worktree', 'list', '--porcelain').includes('worktree ' + checkout);
+        const marker = join(directory, 'active-group-proof-0.owner');
+        const fixture = recordProcess(Number(readFileSync(child, 'utf8')));
+        assert(fixture);
+        expect(existsSync(marker)).toBe(true);
+        writeFileSync(
+          join(directory, 'owner'),
+          JSON.stringify({
+            ...owner,
+            host: hostname(),
+            space: readlinkSync('/proc/self/ns/pid'),
+          }),
+        );
+        expect(sweep().reason).toBe('full-verifier-passed');
+        expect(retained()).toBe(true);
+        expect(launch(checkout).status).toBe(1);
+        expect(existsSync(late)).toBe(false);
+        expect(processRunning(fixture)).toBe(true);
+        expect(existsSync(signaled)).toBe(false);
+        writeFileSync(finish, '');
+        await expect.poll(() => processRunning(fixture)).toBe(false);
+        await expect.poll(() => existsSync(marker)).toBe(false);
+        expect(sweep().reason).toBe('full-verifier-passed');
+        expect(retained()).toBe(false);
+        expect(existsSync(checkout)).toBe(false);
+      } finally {
+        writeFileSync(finish, '');
+        if (existsSync(child)) {
+          const live = recordProcess(Number(readFileSync(child, 'utf8')));
+          if (live) await expect.poll(() => processRunning(live)).toBe(false);
+        }
+      }
+    },
+    30_000,
+  );
+
   it.each(['node:ffi', 'EEXIST'])(
     'reclaims a refused workspace on %s',
     async (failure) => {

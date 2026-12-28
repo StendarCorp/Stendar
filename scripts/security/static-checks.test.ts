@@ -14,6 +14,7 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
@@ -39,6 +40,7 @@ import {
 import { deriveCiWorkflows } from '../ci/repository-facts.ts';
 import {
   WORKFLOW_PATH,
+  mergedCheckoutInUse,
   notChecks,
   processStartTime,
   readStaticChecks,
@@ -745,6 +747,44 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     assert(failure instanceof Error);
     expect(failure.message).toMatch(/EEXIST/u);
   }, 30_000);
+
+  it.each([1, 2])(
+    'retains the checkout when scan expires during observation %i',
+    async (sample) => {
+      const { repo, directory, merged, sweep } = await recoveryCheckout();
+      const stopped = spawn('true', { detached: true, stdio: 'ignore' });
+      const pid = stopped.pid;
+      assert(pid);
+      const closed = childExit(stopped);
+      const marker = join(directory, 'active-group-tests');
+      try {
+        waitForZombie(pid);
+        writeFileSync(marker, String(pid));
+        let elapsed = 0;
+        let samples = 0;
+        let lateReads = 0;
+        const expired = () => {
+          using _time = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+          using _stat = interceptStat((observed) => {
+            if (elapsed) lateReads++;
+            if (observed === pid && ++samples === sample) elapsed = 2_001;
+            return undefined;
+          });
+          return mergedCheckoutInUse(merged);
+        };
+        expect(expired()).toBe(true);
+        expect(samples).toBe(sample);
+        expect(lateReads).toBe(0);
+        expect(readFileSync(marker, 'utf8')).toBe(String(pid));
+        expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+      } finally {
+        await closed;
+      }
+      expect(sweep().reason).toBe('full-verifier-passed');
+      expect(worktrees(repo.cwd)).toHaveLength(1);
+    },
+    30_000,
+  );
 
   it('rechecks a stopped group as unrelated processes disappear during checkout recovery', async () => {
     const { repo, directory, sweep } = await recoveryCheckout();
