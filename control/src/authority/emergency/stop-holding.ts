@@ -115,7 +115,7 @@ const isStoredAs = (alias: string, scope: EmergencyScope): string => {
   return `(${key} AND ${alias}.scope_kind = '${scope.kind}' AND ${alias}.scope_json = '${json}')`;
 };
 
-export const soundScope = (alias: string): string =>
+const soundScope = (alias: string): string =>
   `(length(CAST(${alias}.scope_key AS BLOB)) = length(${alias}.scope_key) AND (${Object.values(
     scopeForms,
   )
