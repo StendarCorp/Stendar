@@ -1,5 +1,13 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -15,8 +23,17 @@ import {
   readTestReport,
   requireReviewFixProof,
   reviewFixProof,
+  scriptPasses,
   type TestEntry,
 } from './prove-fix.ts';
+import { mergedCheckoutInUse } from './run-static-checks.ts';
+import {
+  childExit,
+  processRunning,
+  recordProcess,
+  signalProcess,
+  stopChild,
+} from '../../control/src/resources/process-signal.ts';
 import { verifyChange } from './verify-change.ts';
 import {
   authoredFilesRunner,
@@ -133,6 +150,87 @@ const totalTest = (expectation: string): string =>
   ].join('\n');
 
 describe('a fix proof runs the changed tests on the base and on the merged tree', () => {
+  it.each(['SIGTERM', 'SIGKILL'] as const)(
+    'drains detached workspace fixtures before reclaiming a checkout on %s',
+    async (signal) => {
+      const repo = repository();
+      const names = ['one', 'two'];
+      const events = join(repo.evidenceDirectory, 'fixtures');
+      mkdirSync(events);
+      for (const name of names) {
+        repo.write(
+          `packages/${name}/package.json`,
+          JSON.stringify({ name, private: true, scripts: { test: 'node start.mjs' } }),
+        );
+        repo.write(
+          `packages/${name}/start.mjs`,
+          [
+            "import { spawn } from 'node:child_process';",
+            "const fixture = spawn(process.execPath, ['-e', " +
+              JSON.stringify(
+                [
+                  "const fs = require('node:fs');",
+                  "process.on('SIGTERM', () => undefined);",
+                  `fs.writeFileSync(${JSON.stringify(join(events, name))}, String(process.pid));`,
+                  'setTimeout(() => undefined, 20000);',
+                ].join('\n'),
+              ) +
+              "], { detached: true, stdio: 'ignore', env: {} });",
+            'fixture.unref();',
+            'setTimeout(() => undefined, 20000);',
+          ].join('\n'),
+        );
+      }
+      const checkout = join(repo.evidenceDirectory, 'base');
+      const base = repo.commit('test: run two fixtures');
+      repo.git('worktree', 'add', '-q', '--detach', checkout, base);
+      const coordinator = spawn(
+        process.execPath,
+        [
+          join(workspaceRoot, 'scripts/ci/test-runs.ts'),
+          join(repo.evidenceDirectory, 'proof'),
+          ...names.map((name) => `packages/${name}/add.test.ts`),
+        ],
+        {
+          cwd: checkout,
+          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+          stdio: 'ignore',
+        },
+      );
+      const exited = childExit(coordinator);
+      const owned = () =>
+        names.flatMap((name) => {
+          const file = join(events, name);
+          if (!existsSync(file)) return [];
+          const record = recordProcess(Number(readFileSync(file, 'utf8')));
+          return record ? [record] : [];
+        });
+      try {
+        const leader = recordProcess(coordinator.pid ?? 0);
+        assert(leader);
+        await expect
+          .poll(() => !processRunning(leader) || owned().length === 2, { timeout: 10_000 })
+          .toBe(true);
+        expect(owned()).toHaveLength(2);
+        const fixtures = owned();
+        expect(mergedCheckoutInUse(checkout)).toBe(true);
+        signalProcess(leader, signal);
+        const live = () => fixtures.some((fixture) => processRunning(fixture));
+        await expect
+          .poll(() => !live() || !mergedCheckoutInUse(checkout), { timeout: 10_000 })
+          .toBe(true);
+        expect(live()).toBe(false);
+        expect((await exited).code).not.toBe(0);
+        await expect.poll(() => mergedCheckoutInUse(checkout)).toBe(false);
+      } finally {
+        for (const fixture of owned()) signalProcess(fixture, 'SIGKILL');
+        await stopChild(coordinator);
+        repo.git('worktree', 'remove', '--force', checkout);
+      }
+    },
+    30_000,
+  );
+
   it('overlaps two owning workspaces and reports a failed candidate and both passing peers in order', () => {
     const repo = repository();
     for (const name of ['one', 'two'])
@@ -711,6 +809,119 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
       expect(judgeFixProof({ head: base, base: [] }).verdict).toBe('head-fails');
     },
   );
+
+  it.each(['missing', 'empty', 'uncollected', 'partial', 'collected error'])(
+    'checks first-base workspace coverage beside a proven regression with %s evidence',
+    (kind) => {
+      const repo = repository();
+      const names = [
+        'tests/integration/total.test.ts',
+        'packages/peer/a.test.ts',
+        'packages/peer/b.test.ts',
+      ];
+      const [regression, ...peer] = names;
+      const head = names.map(
+        (name): TestEntry => ({ file: name, test: name, outcome: 'passed', message: null }),
+      );
+      const failed: TestEntry = { ...head[0]!, outcome: 'assertion-failed', message: wrongTotal };
+      const results = peer.map((name) => file(repo.cwd, name, 'passed'));
+      const path = report(
+        kind === 'empty'
+          ? results.map((item) => ({ ...item, assertionResults: [] }))
+          : kind === 'uncollected'
+            ? []
+            : kind === 'partial'
+              ? results.slice(0, 1)
+              : results.map((item) => ({
+                  ...item,
+                  assertionResults: [],
+                  status: 'failed',
+                  message: 'Import failed',
+                })),
+      ).path;
+      const peerRun = readTestReport({
+        tree: repo.cwd,
+        files: peer,
+        report: kind === 'missing' ? join(repo.cwd, 'absent.json') : path,
+        status: 1,
+      });
+      const verdict = judgeFixProof({ head, base: [[failed, ...peerRun], [failed]] });
+      const admission = reviewFixProof({
+        ...verdict,
+        base: repo.base,
+        head: repo.base,
+        fixCommits: [],
+        exemptions: [],
+        logs: [],
+      });
+      if (kind === 'collected error') {
+        expect(verdict.verdict).toBe('proven');
+        expect(admission?.assertion?.file).toBe(regression);
+      } else {
+        expect(verdict.verdict).toBe('base-cannot-run');
+        expect(admission).toBeNull();
+      }
+    },
+  );
+
+  it.each(['', '   ', 'same name'])(
+    'refuses ambiguous script and proof assertions named %j',
+    (name) => {
+      const repo = repository();
+      const script = 'scripts/ci/total.test.ts';
+      const read = (status: 'passed' | 'failed', ambiguous: boolean, reversed = false) => {
+        const result = file(repo.cwd, script, status);
+        const assertion = { ...result.assertionResults[0]!, fullName: name };
+        const other = { fullName: name, status: 'passed', failureMessages: [] };
+        const rows = ambiguous && name.trim() ? [other, assertion] : [assertion];
+        const input = {
+          tree: repo.cwd,
+          files: [script],
+          report: report([{ ...result, assertionResults: reversed ? rows.toReversed() : rows }])
+            .path,
+          status: status === 'passed' ? 0 : 1,
+        };
+        return { input, entries: readTestReport(input) };
+      };
+      const candidate = read('passed', true);
+      const first = read('failed', true);
+      const second = read('failed', true, true);
+      expect(
+        judgeFixProof({ head: candidate.entries, base: [first.entries, second.entries] }).verdict,
+      ).toBe('head-fails');
+      expect(scriptPasses(candidate.input)).toBeUndefined();
+      if (name.trim()) {
+        const passing = read('passed', false);
+        const failing = read('failed', false);
+        for (const base of [
+          [first.entries, failing.entries],
+          [failing.entries, second.entries],
+        ])
+          expect(judgeFixProof({ head: passing.entries, base }).verdict).toBe('base-cannot-run');
+      }
+    },
+  );
+
+  it('matches uniquely named assertions even when the result order changes', () => {
+    const { root } = report([]);
+    const name = 'tests/a.test.ts';
+    const read = (status: 'passed' | 'failed', reverse = false) => {
+      const result = file(root, name, status);
+      const rows = [
+        ...result.assertionResults,
+        { fullName: 'peer', status: 'passed', failureMessages: [] },
+      ];
+      return readTestReport({
+        tree: root,
+        files: [name],
+        status: status === 'passed' ? 0 : 1,
+        report: report([{ ...result, assertionResults: reverse ? rows.toReversed() : rows }]).path,
+      });
+    };
+    expect(
+      judgeFixProof({ head: read('passed'), base: [read('failed'), read('failed', true)] }).verdict,
+    ).toBe('proven');
+  });
 
   it('marks every file as an error when Vitest fails without any failing test', () => {
     const { root } = report([]);

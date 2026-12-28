@@ -29,6 +29,7 @@ import { Effect, Schema } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
+import { openFakeCoinbaseWorld } from '../src/fake-coinbase/world.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
@@ -1636,6 +1637,125 @@ describe('verify-stendar verification launch groups', () => {
       for (const { pid } of readEnvironmentLog(log)) remember(pid);
     }
   });
+
+  it('keeps a live installation in its slot after release fails and drains the other workers', async () => {
+    const evidence = temporaryDirectory();
+    const log = join(evidence, 'launches');
+    const ready = Promise.withResolvers<void>();
+    const counts: number[] = [];
+    const timeout = setTimeout(() => ready.resolve(), 5_000);
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        requiredEndStates: [],
+        shutdownTimeoutMs: 150,
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_ENV_LOG: log,
+          STENDAR_VERIFY_IGNORE_SIGTERM: '1',
+        },
+        scenarios: ['one', 'two', 'three', 'four', 'five', 'six'].map((name) =>
+          verificationScenario(name, [name], async () => {
+            counts.push(readEnvironmentLog(log).filter(({ pid }) => processRunning(pid)).length);
+            if (counts.length === 4) ready.resolve();
+            await ready.promise;
+            return [passed(name)];
+          }),
+        ),
+      });
+      const live = readEnvironmentLog(log)
+        .map(({ pid }) => pid)
+        .filter((pid) => processRunning(pid));
+      expect(Math.max(...counts)).toBe(4);
+      expect(live).toHaveLength(4);
+      expect(result.summary.cleanup).toBe('left-running');
+      expect(result.summary.leftRunning?.toSorted()).toEqual(live.toSorted());
+      expect(result.summary.scenarios.map(({ invariants }) => invariants[0]?.status)).toEqual([
+        'passed',
+        'passed',
+        'passed',
+        'passed',
+        'failed',
+        'failed',
+      ]);
+      expect(result.summary.scenarios[4]?.invariants[0]?.detail).toContain(
+        'incomplete daemon cleanup',
+      );
+    } finally {
+      clearTimeout(timeout);
+      for (const { pid } of readEnvironmentLog(log)) remember(pid);
+    }
+  });
+
+  it.each([true, false])(
+    'allows another mount only after a failed opening was cleaned up, stubborn front %s',
+    async (stubborn) => {
+      const evidence = temporaryDirectory();
+      const pidFile = join(evidence, 'front.pid');
+      const programPath = join(evidence, 'front.mjs');
+      writeFileSync(
+        programPath,
+        [
+          "import { writeFileSync } from 'node:fs';",
+          stubborn ? "process.on('SIGTERM', () => undefined);" : '',
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          'setTimeout(() => undefined, 15000);',
+        ].join('\n'),
+      );
+      let attempts = 0;
+      const result = await runVerifier(
+        {
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          scenarios: [
+            verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+            ...['first', 'second'].map(
+              (name): ScenarioModule => ({
+                ...scenario(name, [name], async () => [passed(name)]),
+                daemon: {
+                  kind: 'production-entry-fake-coinbase',
+                  coinbaseConfiguration: coinbaseConfiguration(),
+                },
+              }),
+            ),
+          ],
+        },
+        {
+          capability: () => ({ kind: 'available', elevate: [] }),
+          open: async (input) => {
+            attempts++;
+            if (attempts > 1) throw new Error('second opening attempted');
+            const controller = new AbortController();
+            const opening = openFakeCoinbaseWorld({
+              ...input,
+              signal: controller.signal,
+              port: 0,
+              programPath,
+              stopDeadlineMilliseconds: 200,
+            });
+            const abort = waitForPid(pidFile).then((pid) => {
+              remember(pid);
+              controller.abort();
+            });
+            const [world] = await Promise.all([opening, abort]);
+            return world;
+          },
+          launch: () => {
+            throw new Error('unexpected launch');
+          },
+        },
+      );
+      const pid = readPid(pidFile);
+      expect(processRunning(pid)).toBe(stubborn);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(attempts).toBe(stubborn ? 1 : 2);
+      expect(result.summary.cleanup).toBe(stubborn ? 'unresolved-launch' : 'released');
+      if (stubborn) expect(result.summary.leftRunning).toContain(pid);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
+        stubborn ? 'incomplete daemon cleanup' : 'second opening attempted',
+      );
+    },
+  );
 
   it('retains peer results when production readiness fails', async () => {
     const evidence = temporaryDirectory();
