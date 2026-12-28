@@ -46,6 +46,10 @@ import { makeRestartHoldPrograms } from '@stendar/control/coordination/owner-pro
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeReconciliation } from '@stendar/control/coordination/reconciliation';
 import {
+  makeStoppedWork,
+  WAITING_ACTIONS_IN_A_ROUND,
+} from '@stendar/control/coordination/stopped-work';
+import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
@@ -65,6 +69,15 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  globalScope,
+  grantHumanStop,
+  resume,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import {
+  recordStopAlone,
+  refuseEnding,
+} from '../../../../control/tests/support/held-work-fixtures.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
@@ -902,6 +915,81 @@ describe('kernel action worker', () => {
       ]);
     });
   });
+
+  it('leaves the work that a stop holds to the rounds that end it, and runs other work and a cancellation request', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const grant = await createGrant(harness);
+      await grantHumanStop(harness, globalScope);
+      const venue = recordingPort();
+      const executingId = await executingWithOpenCancellation(harness, {
+        fence,
+        grant,
+        port: venue.port,
+      });
+      const held: ActionRow[] = [];
+      for (let index = 0; index <= WAITING_ACTIONS_IN_A_ROUND; index += 1) {
+        const { action } = await scheduleExchange(harness, {
+          grant,
+          caller: `caller-held-${String(index)}`,
+        });
+        held.push(action);
+      }
+      const [refusing] = held;
+      if (refusing === undefined) throw new Error('expected held work');
+      await refuseEnding(harness, refusing);
+      await recordStopAlone(harness, globalScope, 'stop-key-1', iso(financialStart));
+      await resume(harness, globalScope, 'resume-key-1');
+      const { action: other } = await scheduleExchange(harness, { grant, caller: 'caller-other' });
+      const logs = daemonLogs();
+      const heldStates = async () => {
+        const states = await Promise.all(held.map(({ record }) => actionState(harness, record.id)));
+        return {
+          scheduled: states.filter((state) => state === 'scheduled').length,
+          cancelled: states.filter((state) => state === 'cancelled').length,
+        };
+      };
+      const startRuntime = () => {
+        const worker = actionWorker(harness, venue.port);
+        const { endHeldWork } = makeStoppedWork(dependencies(harness));
+        const logged = <A, E>(program: Effect.Effect<A, E>) =>
+          Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
+        return {
+          pass: () => logged(worker.runActionWorkerPass(workerInput(fence))),
+          round: () => logged(endHeldWork),
+        };
+      };
+      const warned = () =>
+        logs.entries
+          .filter(({ level }) => level === 'warn')
+          .map(({ context }) => context['actionId']);
+
+      const before = startRuntime();
+      expect(await before.pass()).toEqual({ advanced: 1, cancellationsRun: 1 });
+      expect(await heldStates()).toEqual({ scheduled: held.length, cancelled: 0 });
+      await before.round();
+      const { cancelled } = await heldStates();
+      expect(cancelled).toBeLessThanOrEqual(WAITING_ACTIONS_IN_A_ROUND);
+      expect(await before.pass()).toEqual({ advanced: 0, cancellationsRun: 0 });
+      expect(await heldStates()).toEqual({ scheduled: held.length - cancelled, cancelled });
+      await before.round();
+      expect(await heldStates()).toEqual({ scheduled: 1, cancelled: held.length - 1 });
+      await before.round();
+      await before.pass();
+      expect(warned()).toEqual([refusing.record.id]);
+
+      const after = startRuntime();
+      await after.pass();
+      await after.round();
+      await after.pass();
+      expect(await heldStates()).toEqual({ scheduled: 1, cancelled: held.length - 1 });
+      expect(warned()).toEqual([refusing.record.id, refusing.record.id]);
+
+      expect(await actionState(harness, other.record.id)).toBe('succeeded');
+      expect(venue.submits.map(({ actionId }) => actionId)).toEqual([other.record.id]);
+      expect(venue.cancels.map(({ actionId }) => actionId)).toEqual([executingId]);
+    });
+  }, 60_000);
 
   it('while the restart hold is set, an activation time that does not parse holds every scheduled action', async () => {
     await withFinancialDatabase(async (harness) => {

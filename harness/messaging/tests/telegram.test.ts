@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
 import {
   TelegramCallbackQueryIdSchema,
   TelegramChatIdSchema,
@@ -759,25 +760,36 @@ describe('Telegram tap classification', () => {
   });
 });
 
+const tapAnswers = [
+  ['approved', 'Approved.'],
+  ['rejected', 'Rejected.'],
+  ['already_decided', 'This proposal was already decided. Nothing changed.'],
+  [
+    'reference_retired',
+    'This button no longer works. Use the newest message or stendar proposals list.',
+  ],
+  ['action_stale', 'This proposal changed or ended. Nothing was decided.'],
+  ['approval_expired', 'This proposal expired. Nothing was decided.'],
+  ['not_allowed', 'Your Telegram decision settings do not allow this. Nothing was decided.'],
+  [
+    'emergency_stop',
+    'An emergency stop covered this proposal, so it cannot start, even after a resume. Nothing was decided. Only a new proposal can start.',
+  ],
+  ['clock_uncertain', 'Stendar cannot trust its clock right now. Try again in a minute.'],
+  ['refused', 'This button cannot decide anything.'],
+] as const satisfies readonly (readonly [TelegramTapAnswer, string])[];
+
+const telegramGuide = readFileSync(
+  new URL('../../../docs/src/content/docs/guides/telegram-decisions.md', import.meta.url),
+  'utf8',
+);
+
 describe('Telegram callback answers', () => {
-  it.each([
-    ['approved', 'Approved.'],
-    ['rejected', 'Rejected.'],
-    ['already_decided', 'This proposal was already decided. Nothing changed.'],
-    [
-      'reference_retired',
-      'This button no longer works. Use the newest message or stendar proposals list.',
-    ],
-    ['action_stale', 'This proposal changed or ended. Nothing was decided.'],
-    ['approval_expired', 'This proposal expired. Nothing was decided.'],
-    ['not_allowed', 'Your Telegram decision settings do not allow this. Nothing was decided.'],
-    [
-      'emergency_stop',
-      'An emergency stop covered this proposal, so it cannot start, even after a resume. Nothing was decided. Only a new proposal can start.',
-    ],
-    ['clock_uncertain', 'Stendar cannot trust its clock right now. Try again in a minute.'],
-    ['refused', 'This button cannot decide anything.'],
-  ] as const satisfies readonly (readonly [TelegramTapAnswer, string])[])(
+  it.each(tapAnswers)('explains the %s answer in the guide', (_answer, text) => {
+    expect(telegramGuide).toContain(`\`${text}\``);
+  });
+
+  it.each(tapAnswers)(
     'answers a %s tap with one fixed notification text of at most 200 characters',
     (answer, text) => {
       const request = answerCallbackQueryRequest({

@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import {
   grantReadOnlyAccess,
-  listActionsInStates,
+  listStartableActions,
   listOpenCancellationRequests,
   readRestartHold,
   type ActionRow,
@@ -205,7 +205,7 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
       const pending = yield* resource.read((context) =>
         Effect.try({
           try: () => ({
-            actions: listActionsInStates(context, { access, states: ['scheduled'] }),
+            actions: listStartableActions(context, { access }),
             requests: listOpenCancellationRequests(context, { access }),
             hold: readRestartHold(context, { access }),
           }),

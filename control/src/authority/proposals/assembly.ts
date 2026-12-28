@@ -29,7 +29,7 @@ import {
   type TransactionContext,
 } from '../../resources/index.js';
 import { readActiveRouteForSelector } from '../assembly.js';
-import { stopHoldingActionNamed } from '../emergency/assembly.js';
+import { isActionHeld } from '../emergency/assembly.js';
 import {
   MESSAGING_REFERENCE_CHANNEL_KINDS,
   MessagingChannelIdSchema,
@@ -1029,7 +1029,7 @@ export const listActiveProposalAssignmentsForHuman = (
   }
   const rows = input.access.queryRows(
     context,
-    `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND ${stopHoldingActionNamed(`${assignmentsTable}.action_id`)} IS NULL AND (? IS NULL OR assigned_at < ? OR (assigned_at = ? AND action_id < ?)) ORDER BY assigned_at DESC, action_id DESC LIMIT ?`,
+    `SELECT ${recordColumns} FROM (SELECT ${recordColumns} FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND (? IS NULL OR assigned_at < ? OR (assigned_at = ? AND action_id < ?)) ORDER BY assigned_at DESC, action_id DESC LIMIT -1) AS waiting WHERE NOT ${isActionHeld('waiting.action_id')} ORDER BY assigned_at DESC, action_id DESC LIMIT ?`,
     [
       input.humanId,
       position?.assignedAt ?? null,

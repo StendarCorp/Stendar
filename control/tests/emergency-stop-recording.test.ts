@@ -1,5 +1,6 @@
-import { Effect, Exit } from 'effect';
+import { Cause, Effect, Exit } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { ActionRow } from '@stendar/control/actions/assembly';
 import { listActiveRestrictions } from '@stendar/control/authority/emergency/assembly';
 import {
@@ -17,6 +18,7 @@ import {
   makeEmergencyStop,
   type EmergencyStop,
 } from '@stendar/control/coordination/emergency-stop';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
   enrolledHuman,
   financialStart,
@@ -37,8 +39,15 @@ import {
   selfScope,
   stop,
   stopInput,
+  venueA,
 } from './support/emergency-stop-fixtures.js';
+import { makePlanUnreadable, recordStopAlone } from './support/held-work-fixtures.js';
 import { runInterrupted } from './support/transaction-promises-contract.js';
+
+const evidenceSchema = z.looseObject({
+  actionId: z.string().optional(),
+  restrictionId: z.string(),
+});
 
 const channelId = MessagingChannelIdSchema.parse(`mch_${'d'.repeat(32)}`);
 
@@ -129,6 +138,37 @@ const countOf = async (harness: FinancialHarness, eventType: string) =>
   (await harness.query('SELECT id FROM stendar_audit_records WHERE event_type = ?', [eventType]))
     .length;
 
+const evidenceOf = async (harness: FinancialHarness, eventType: string) =>
+  (
+    await harness.query(
+      'SELECT evidence_json FROM stendar_audit_records WHERE event_type = ? ORDER BY ordinal',
+      [eventType],
+    )
+  ).map(({ evidence_json: json }) => evidenceSchema.parse(JSON.parse(String(json))));
+
+const recordedStops = async (harness: FinancialHarness) =>
+  (
+    await harness.query(
+      "SELECT id, scope_key FROM stendar_authority_emergency_restrictions WHERE event = 'stop' ORDER BY sequence",
+    )
+  ).map(({ id, scope_key: scopeKey }) => ({ id, scopeKey }));
+
+const auditedStops = async (harness: FinancialHarness) =>
+  (await evidenceOf(harness, 'authority.emergency.stopped')).map(
+    ({ restrictionId }) => restrictionId,
+  );
+
+const endingsIn = async (harness: FinancialHarness) =>
+  (await evidenceOf(harness, 'action.execution.ended'))
+    .map(({ actionId, restrictionId }) => ({ actionId, restrictionId }))
+    .toSorted((left, right) => (String(left.actionId) < String(right.actionId) ? -1 : 1));
+
+const cancelledIn = async (harness: FinancialHarness) =>
+  [...(await statesOf(harness))]
+    .filter(([, state]) => state === 'cancelled')
+    .map(([id]) => id)
+    .toSorted();
+
 const usingOnly = (
   access: FinancialHarness['access'],
   allowed: { readonly reads: readonly string[]; readonly writes: readonly string[] },
@@ -201,8 +241,14 @@ describe('recording an emergency stop', () => {
         await harness.execute('PRAGMA ignore_check_constraints = ON');
         await harness.execute(damage(damaged.record.id));
 
+        const cancelled = [first, damaged, last]
+          .filter((action) => action !== damaged || state === 'cancelled')
+          .map(({ record }) => record.id)
+          .toSorted();
         expect(await stop(harness, stopInput(human, globalScope, 'stop-key-1'))).toMatchObject({
           kind: 'stopped',
+          cancelledActionIds: cancelled,
+          coversUnlistedActions: state !== 'cancelled',
         });
         expect(await activeScopes(harness)).toStrictEqual(['global']);
         expect(await statesOf(harness)).toStrictEqual(
@@ -216,42 +262,132 @@ describe('recording an emergency stop', () => {
     },
   );
 
+  it('names no action and calls its list incomplete when the waiting work cannot be listed, and the next stop names all of it', async () => {
+    await withWaitingWork(2, async (harness, waiting) => {
+      const { access } = harness;
+      let refused = 0;
+      const unlisted = makeEmergencyStop({
+        ...dependencies(harness),
+        access: {
+          ...access,
+          queryRows: (context, sql, parameters) => {
+            if (/FROM stendar_actions_records AS action.* LIMIT \?$/u.test(sql)) {
+              refused += 1;
+              throw new Error('refused');
+            }
+            return access.queryRows(context, sql, parameters);
+          },
+        },
+      });
+
+      expect(
+        await Effect.runPromise(
+          unlisted.emergencyStop(stopInput(human, globalScope, 'stop-key-1')),
+        ),
+      ).toMatchObject({ kind: 'stopped', cancelledActionIds: [], coversUnlistedActions: true });
+      expect(refused).toBe(1);
+      expect(await activeScopes(harness)).toStrictEqual(['global']);
+      expect(new Set((await statesOf(harness)).values())).toStrictEqual(
+        new Set(['awaiting_approval']),
+      );
+
+      expect(await stop(harness, stopInput(human, globalScope, 'stop-key-2'))).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: waiting.map(({ record }) => record.id).toSorted(),
+        coversUnlistedActions: false,
+      });
+    });
+  });
+
+  it('names only the actions that its connector surely covers, and leaves the others to the stop that does', async () => {
+    await withWaitingWork(2, async (harness, [covered, unreadable]) => {
+      if (covered === undefined || unreadable === undefined) {
+        throw new Error('expected two actions');
+      }
+      await makePlanUnreadable(harness, unreadable);
+      const everything = await recordStopAlone(
+        harness,
+        globalScope,
+        'stop-key-1',
+        iso(financialStart),
+      );
+
+      expect(
+        await stop(
+          harness,
+          stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-2'),
+        ),
+      ).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: [covered.record.id],
+        coversUnlistedActions: true,
+      });
+      expect((await statesOf(harness)).get(unreadable.record.id)).toBe('awaiting_approval');
+
+      await Effect.runPromise(makeStoppedWork(dependencies(harness)).endHeldWork);
+
+      expect((await statesOf(harness)).get(unreadable.record.id)).toBe('cancelled');
+      expect(
+        (await evidenceOf(harness, 'action.execution.ended')).filter(
+          ({ actionId }) => actionId === unreadable.record.id,
+        ),
+      ).toMatchObject([{ restrictionId: everything }]);
+    });
+  });
+
   it.each(routes)(
     'leaves a whole stop or none when it is interrupted at any step, and $name again afterwards',
     async ({ send, scopeKey }) => {
-      const interruptAt = async (step: number): Promise<number> => {
-        let steps = 0;
-        await withWaitingWork(2, async (harness) => {
+      const interruptAt = async (step: number) => {
+        let result = { taken: 0, wasInterrupted: false };
+        await withWaitingWork(2, async (harness, waiting) => {
+          const ids = waiting.map(({ record }) => record.id).toSorted();
           const stops = makeEmergencyStop(dependencies(harness));
           const { exit, taken } = await Effect.runPromise(
             runInterrupted(send(stops, 'stop-key-1'), step),
           );
-          steps = taken;
-          const recorded = await activeScopes(harness);
-          expect([[], [scopeKey]], `step ${String(step)}`).toContainEqual(recorded);
-          expect(await countOf(harness, 'authority.emergency.stopped')).toBe(recorded.length);
-          if (Exit.isSuccess(exit)) expect(recorded).toStrictEqual([scopeKey]);
-          const cancelled = [...(await statesOf(harness)).values()].filter(
-            (state) => state === 'cancelled',
-          );
-          expect(await countOf(harness, 'action.execution.ended')).toBe(cancelled.length);
-          if (recorded.length === 0) {
-            expect([...(await statesOf(harness)).values()]).toStrictEqual([
-              'awaiting_approval',
-              'awaiting_approval',
-            ]);
+          result = { taken, wasInterrupted: Exit.isFailure(exit) };
+          if (Exit.isFailure(exit)) {
+            expect(Cause.hasInterruptsOnly(exit.cause), `step ${String(step)}`).toBe(true);
           }
+          const recorded = await recordedStops(harness);
+          expect(recorded.length, `step ${String(step)}`).toBeLessThanOrEqual(1);
+          if (Exit.isSuccess(exit)) expect(recorded).toHaveLength(1);
+          expect(recorded.map((entry) => entry.scopeKey)).toStrictEqual(
+            recorded.map(() => scopeKey),
+          );
+          expect(await auditedStops(harness)).toStrictEqual(recorded.map(({ id }) => id));
+          const cancelled = await cancelledIn(harness);
+          expect(await endingsIn(harness)).toStrictEqual(
+            cancelled.map((actionId) => ({ actionId, restrictionId: recorded[0]?.id })),
+          );
+
           expect(await Effect.runPromise(send(stops, 'stop-key-2'))).toMatchObject({
             kind: 'stopped',
+            replayed: false,
           });
+
+          const both = await recordedStops(harness);
+          expect(both).toHaveLength(recorded.length + 1);
+          expect(await auditedStops(harness)).toStrictEqual(both.map(({ id }) => id));
           expect(await activeScopes(harness)).toStrictEqual([scopeKey]);
-          expect([...(await statesOf(harness)).values()]).toStrictEqual(['cancelled', 'cancelled']);
+          expect(await cancelledIn(harness)).toStrictEqual(ids);
+          const endings = await endingsIn(harness);
+          expect(endings.map(({ actionId }) => actionId)).toStrictEqual(ids);
+          for (const { restrictionId } of endings) {
+            expect(both.map(({ id }) => id)).toContain(restrictionId);
+          }
         });
-        return steps;
+        return result;
       };
-      const steps = await interruptAt(0);
-      expect(steps).toBeGreaterThan(1);
-      for (let step = 1; step <= steps; step += 1) await interruptAt(step);
+      const whole = await interruptAt(0);
+      expect(whole.wasInterrupted).toBe(false);
+      expect(whole.taken).toBeGreaterThan(1);
+      let interruptions = 0;
+      for (let step = 1; step <= whole.taken; step += 1) {
+        if ((await interruptAt(step)).wasInterrupted) interruptions += 1;
+      }
+      expect(interruptions).toBeGreaterThan(0);
     },
     120_000,
   );

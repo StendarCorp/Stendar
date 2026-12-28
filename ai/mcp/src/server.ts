@@ -92,6 +92,7 @@ import {
   type CardShown,
   type CardState,
   createCardVerifier,
+  canBeDecided,
   decideCommand,
   readCard,
   relayCardAnswer,
@@ -1439,7 +1440,7 @@ const proposalNext = (
   proposal: z.infer<typeof actionProposeContract.output>,
   shownInApp = false,
 ): NextStep | null => {
-  if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  if (!canBeDecided(proposal)) return null;
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {

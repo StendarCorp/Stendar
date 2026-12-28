@@ -270,12 +270,12 @@ export const showsApps = (server: McpServer, context: ServerContext): boolean =>
   return read.kind === 'facts' && declaresApps(read.facts.capabilities);
 };
 
-const awaitingHuman = (
+export const canBeDecided = (
   proposal: Proposal,
 ): proposal is Extract<Proposal, { readonly kind: 'accepted' }> =>
   proposal.kind === 'accepted' &&
   proposal.action.state === 'awaiting_approval' &&
-  proposal.action.pendingReason === null;
+  proposal.action.blocker?.code !== 'EMERGENCY_STOP';
 
 export const readCard = async (request: {
   readonly relay: CardRelay;
@@ -284,7 +284,9 @@ export const readCard = async (request: {
   readonly host: AgentAppHost;
 }): Promise<CardRead> => {
   const { proposal } = request;
-  if (!awaitingHuman(proposal)) return { kind: 'not-asking' };
+  if (!canBeDecided(proposal) || proposal.action.pendingReason !== null) {
+    return { kind: 'not-asking' };
+  }
   const actionId = proposal.action.id;
   const read = await request.relay(proposalCardReadContract, { actionId });
   if (read.kind !== 'answered') return { kind: 'not-asking' };

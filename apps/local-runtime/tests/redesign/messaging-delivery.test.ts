@@ -91,6 +91,11 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  globalScope,
+  grantHumanStop,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import { recordStopAlone } from '../../../../control/tests/support/held-work-fixtures.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -100,6 +105,7 @@ const runtime = 'runtime-messaging-delivery';
 const planValidUntil = iso(financialStart + 900_000);
 const deliveriesTable = 'stendar_authority_messaging_deliveries';
 const auditTable = 'stendar_audit_records';
+const assignmentsTable = 'stendar_authority_proposal_assignments';
 const chatId = TelegramChatIdSchema.parse(4_200_001);
 
 const order = {
@@ -603,6 +609,34 @@ describe('messaging delivery work', () => {
       });
       expect(await run(harness.programs.deliveryWork())).toMatchObject([
         { kind: 'edit', result: 'no_longer_waiting' },
+      ]);
+    });
+  });
+
+  it('shows a proposal that an emergency stop holds as stopped before its action is cancelled', async () => {
+    await withDelivery(async (harness) => {
+      await grantHumanStop(harness.financial, globalScope);
+      const action = await harness.propose('proposal-1');
+      await sendAndRecord(harness, action);
+      await recordStopAlone(harness.financial, globalScope, 'stop-key-1', iso(financialStart));
+
+      expect(await run(harness.programs.deliveryWork())).toMatchObject([
+        { kind: 'edit', messageId: 52, result: 'stopped' },
+      ]);
+    });
+  });
+
+  it('shows the message of a proposal that now waits for another person as no longer waiting', async () => {
+    await withDelivery(async (harness) => {
+      const action = await harness.propose('proposal-1');
+      await sendAndRecord(harness, action);
+      await harness.financial.execute(
+        `UPDATE ${assignmentsTable} SET assignment_version = 2, decision_epoch = 2, assigned_human_id = 'human-3' WHERE action_id = ?`,
+        [action.record.id],
+      );
+
+      expect(await run(harness.programs.deliveryWork())).toMatchObject([
+        { kind: 'edit', messageId: 52, result: 'no_longer_waiting' },
       ]);
     });
   });

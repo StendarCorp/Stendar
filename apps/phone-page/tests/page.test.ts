@@ -965,7 +965,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('No proposal waits for your decision.');
   }, 60_000);
 
-  it('says that some actions are still to be cancelled when Stendar names no number', async (context) => {
+  it('does not say how many actions were cancelled when Stendar names no number', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -978,7 +978,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      'Stendar is stopped. It has not cancelled every waiting action yet, and none of them can start.',
+      'Stendar is stopped. It could not confirm yet that it cancelled every waiting action. None of them can start.',
     );
 
     expect(harness.stendar.stops()).toBe(1);

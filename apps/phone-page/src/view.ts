@@ -633,7 +633,7 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
         heading('Emergency stop'),
         notice(
           stop.cancelled === null
-            ? 'Stendar is stopped. It has not cancelled every waiting action yet, and none of them can start.'
+            ? 'Stendar is stopped. It could not confirm yet that it cancelled every waiting action. None of them can start.'
             : stop.cancelled === 0
               ? 'Stendar is stopped. It had nothing to cancel.'
               : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,

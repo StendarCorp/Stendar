@@ -109,16 +109,21 @@ const stopMightCover = (plan: string): string =>
 const stopCovers = ({ action, plan }: ActionAlias): string =>
   `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connectorOf(plan)}) OR ${stopMightCover(plan)})`;
 
-export const holdingStopId = (alias: ActionAlias): string => {
-  const { action } = alias;
-  const acceptedAfter = `(SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ${action}.id)`;
+const inForce = `stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key)`;
+
+const fromHoldingStops = (alias: ActionAlias): string => {
+  const acceptedAfter = `(SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ${alias.action}.id)`;
   const provenOlder = `(typeof(stop.sequence) = 'integer' AND typeof(${acceptedAfter}) = 'integer' AND stop.sequence <= ${acceptedAfter})`;
-  const inForce = `stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key)`;
-  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${stopCovers(alias)} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY ${stopMightCover(alias.plan)}, ${inForce} DESC, stop.sequence LIMIT 1)`;
+  return `FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${stopCovers(alias)} AND (${provenOlder} IS NOT TRUE OR ${inForce})`;
 };
 
-export const stopHoldingActionNamed = (actionId: string): string =>
-  `(SELECT ${holdingStopId({ action: 'action', plan: 'plan' })} FROM ${actionsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.id = ${actionId})`;
+export const holdingStopId = (alias: ActionAlias): string =>
+  `(SELECT coalesce(stop.id, '') ${fromHoldingStops(alias)} ORDER BY ${stopMightCover(alias.plan)}, ${inForce} DESC, stop.sequence LIMIT 1)`;
+
+const latestStops = `(SELECT rowid FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND (typeof(stop.sequence) <> 'integer' OR stop.rowid IN ${unclearStops} OR stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key AND event IS NOT 'resume')))`;
+
+export const isActionHeld = (actionId: string): string =>
+  `EXISTS (SELECT 1 FROM ${actionsTable} AS subject LEFT JOIN ${plansTable} AS subject_plan ON subject_plan.id = subject.plan_id WHERE subject.id = ${actionId} AND EXISTS (SELECT 1 ${fromHoldingStops({ action: 'subject', plan: 'subject_plan' })} AND stop.rowid IN ${latestStops}))`;
 
 export const heldBlocker = (stop: HoldingStop) => ({
   code: 'EMERGENCY_STOP',
@@ -194,14 +199,19 @@ export const waitingActionsCoveredBy = (
     readonly states: readonly string[];
     readonly limit: number;
   },
-): readonly string[] =>
+): readonly { readonly id: string; readonly isCertain: boolean }[] =>
   input.access
     .queryRows(
       context,
-      `SELECT action.id FROM ${actionsTable} AS action JOIN ${restrictionsTable} AS stop ON stop.id = ? LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE ${waitingIn(input.states)} AND ${stopCovers({ action: 'action', plan: 'plan' })} ORDER BY action.id LIMIT ?`,
+      `SELECT action.id, ${stopMightCover('plan')} AS might_cover FROM ${actionsTable} AS action JOIN ${restrictionsTable} AS stop ON stop.id = ? LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE ${waitingIn(input.states)} AND ${stopCovers({ action: 'action', plan: 'plan' })} ORDER BY action.id LIMIT ?`,
       [input.stopId, ...input.states, input.limit],
     )
-    .map((row) => row.decode('waiting action', (columns) => rowIdSchema.parse(columns).id));
+    .map((row) =>
+      row.decode('waiting action', (columns) => ({
+        id: rowIdSchema.parse(columns).id,
+        isCertain: columns.might_cover === 0,
+      })),
+    );
 
 export const waitingActionsAfter = (
   context: TransactionContext,
@@ -215,7 +225,7 @@ export const waitingActionsAfter = (
   input.access
     .queryRows(
       context,
-      `SELECT action.id, ${holdingStopId({ action: 'action', plan: 'plan' })} IS NOT NULL AS held FROM (SELECT * FROM ${actionsTable} AS action WHERE ${waitingIn(input.states)} AND action.id > ? ORDER BY action.id LIMIT ?) AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id ORDER BY action.id`,
+      `SELECT action.id, ${isActionHeld('action.id')} AS held FROM ${actionsTable} AS action WHERE ${waitingIn(input.states)} AND action.id > ? ORDER BY action.id LIMIT ?`,
       [...input.states, input.after, input.limit],
     )
     .map((row) =>

@@ -3027,6 +3027,18 @@ const actionDto = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const stoppedAction = (overrides: Record<string, unknown> = {}) =>
+  actionDto({
+    state: 'awaiting_approval',
+    coverage: { kind: 'human_approval', standingAuthorizationId: null },
+    blocker: {
+      code: 'EMERGENCY_STOP',
+      message: 'an emergency stop at global holds this action, so it will not start',
+      details: { restrictionId: `emr_${'4'.repeat(32)}`, scopeKey: 'global' },
+    },
+    ...overrides,
+  });
+
 const acceptedProposal = (action: ReturnType<typeof actionDto>, replayed: boolean) => ({
   kind: 'accepted',
   record: {
@@ -3155,6 +3167,27 @@ describe('stendar_plan_propose decision guidance', () => {
     },
   );
 
+  it.each([null, 'approval_destination_unavailable', 'approval_route_conflict'])(
+    'names no step for a proposal that an emergency stop holds, with the pending reason %s, however often it is proposed',
+    async (pendingReason) => {
+      const held = stoppedAction({ pendingReason });
+      const ready = proposingServer(held);
+      const { client } = await connect(ready.config);
+
+      for (const replayed of [false, true]) {
+        const result = await callPropose(client);
+
+        expect(result.structuredContent).toEqual({
+          tool: 'stendar_plan_propose',
+          operation: 'action.propose',
+          outcome: 'succeeded',
+          result: acceptedProposal(held, replayed),
+          next: null,
+        });
+      }
+    },
+  );
+
   it.each([
     ['scheduled', actionDto()],
     [
@@ -3271,13 +3304,14 @@ const cardServer = (
     readonly approve?: 'offered' | 'above_cap';
     readonly answered?: unknown;
     readonly answerResponse?: ClientProtocolTransportResponse;
+    readonly proposed?: ReturnType<typeof actionDto>;
   } = {},
 ) =>
   queryServer((request) => {
     if (request.kind !== 'invoke') return undefined;
     switch (request.invocation.operation.operationId) {
       case 'action.propose':
-        return normalized(acceptedProposal(awaitingCardAction, false));
+        return normalized(acceptedProposal(options.proposed ?? awaitingCardAction, false));
       case 'authority.proposal-card.read':
         return normalized({
           kind: 'asking',
@@ -3463,6 +3497,20 @@ describe('stendar_plan_propose approval card', () => {
       next: DECIDE_STEP,
       card: { kind: 'not_decided', reason: 'stale' },
     });
+  });
+
+  it('asks on no card for a proposal that an emergency stop holds', async () => {
+    const ready = cardServer({ proposed: stoppedAction() });
+    const { client, asked } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', next: null });
+    expect(asked).toEqual([]);
+    expect(operationIdsOf(ready.daemon.requests)).toEqual(['action.propose']);
   });
 
   it('sends nobody to decide an action that an emergency stop covered', async () => {

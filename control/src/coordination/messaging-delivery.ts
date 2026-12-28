@@ -7,7 +7,6 @@ import {
   type ActionsPersistenceAccess,
 } from '../actions/assembly.js';
 import type { ActionTerminalCause } from '../actions/index.js';
-import { stopHolding } from '../authority/emergency/assembly.js';
 import {
   bindMessagingReferences,
   clearMessagingDeliveryReplaced,
@@ -255,7 +254,8 @@ export const makeMessagingDeliveryPrograms = (
     if (record.terminalCause !== null) {
       return { title, result: endedActionResults[record.terminalCause] };
     }
-    const isHeld = stopHolding(context, { access, actionId: record.id }).kind === 'held';
+    const isHeld =
+      latest.status === 'active' && latest.assignmentVersion === subject.assignmentVersion;
     return { title, result: isHeld ? endedActionResults.emergency_stop : 'no_longer_waiting' };
   };
 

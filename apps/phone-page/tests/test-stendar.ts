@@ -392,7 +392,9 @@ export const startTestStendar = async (input: {
         stops += 1;
         takenStops.add(request.stopId);
         const cancelled = waiting().map((proposal) => proposal.summary.actionId);
-        for (const actionId of cancelled) settled.add(actionId);
+        for (const actionId of cancelsEverything ? cancelled : cancelled.slice(1)) {
+          settled.add(actionId);
+        }
         return {
           version: 1,
           type: 'stopped',

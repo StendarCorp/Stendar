@@ -37,8 +37,6 @@ type Ending = { readonly kind: 'ended'; readonly id: ActionId } | { readonly kin
 const endedElsewhere = { kind: 'elsewhere' } as const satisfies Ending;
 const notEnded = { kind: 'failed' } as const;
 
-const listing = 'the list of waiting work';
-
 export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies): StoppedWork => {
   const { resource, access, clock } = dependencies;
   const appendAudit = financialAuditAppender({ resource, access });
@@ -110,7 +108,7 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
     warningOnce(
       resource.read((context) => Effect.try({ try: () => query(context), catch: asStorageError })),
       {
-        subject: listing,
+        subject: 'the list of waiting work',
         whenHeld: null,
         message: 'stopped work was not listed; it cannot start',
       },
@@ -129,7 +127,9 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
         );
         if (covered === null) return { actionIds: [], isComplete: false };
         const first = covered.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS);
-        const endings = yield* Effect.forEach(first, end);
+        const endings = yield* Effect.forEach(first, ({ id, isCertain }) =>
+          isCertain ? end(id) : Effect.succeed(notEnded),
+        );
         return {
           actionIds: endings.flatMap((ending) => (ending.kind === 'ended' ? [ending.id] : [])),
           isComplete:

@@ -36,6 +36,7 @@ import {
 import type { AuditRecordInput } from '../audit/index.js';
 import {
   heldBlocker,
+  isActionHeld,
   requireNotStopped,
   stopHolding,
   type NotStopped,
@@ -1305,11 +1306,13 @@ export const listNonTerminalActions = (
     )
     .map((row) => parseActionRow(row));
 
+type StartedOrEndedState = Exclude<ActionState, (typeof EXPIRING_ACTION_STATES)[number]>;
+
 export const listActionsInStates = (
   context: TransactionContext,
   input: {
     readonly access: ActionsPersistenceAccess;
-    readonly states: readonly [ActionState, ...ActionState[]];
+    readonly states: readonly [StartedOrEndedState, ...StartedOrEndedState[]];
   },
 ): readonly ActionRow[] =>
   input.access
@@ -1317,6 +1320,17 @@ export const listActionsInStates = (
       context,
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE state IN (${input.states.map(() => '?').join(', ')}) ORDER BY created_at ASC, id ASC`,
       input.states,
+    )
+    .map((row) => parseActionRow(row));
+
+export const listStartableActions = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess },
+): readonly ActionRow[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${actionColumns} FROM ${recordsTable} WHERE state = 'scheduled' AND NOT ${isActionHeld(`${recordsTable}.id`)} ORDER BY created_at ASC, id ASC`,
     )
     .map((row) => parseActionRow(row));
 

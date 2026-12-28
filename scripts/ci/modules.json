@@ -935,6 +935,7 @@
         "control/tests/kernel-coordinator.test.ts",
         "control/tests/messaging-decision.test.ts",
         "control/tests/paired-phone.test.ts",
+        "control/tests/stop-question-cost.test.ts",
         "control/tests/stop-sequences.test.ts",
         "control/tests/stopped-work.test.ts",
         "control/tests/support/coordination-financial-harness.ts",
