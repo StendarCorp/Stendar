@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import {
+import fs, {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -10,10 +10,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, assert, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import {
   childExit,
@@ -21,10 +22,11 @@ import {
   recordProcess,
   signalProcess,
   signalProcessGroup,
+  stopChild,
   type RecordedProcess,
 } from '../../control/src/resources/process-signal.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
-import { exitedProcess, neverAssignedPid } from '../../tests/processes.js';
+import { exitedProcess, neverAssignedPid, runningProcess } from '../../tests/processes.js';
 import { verifyChange } from '../ci/verify-change.ts';
 import {
   authoredFilesRunner,
@@ -39,6 +41,7 @@ import {
   notChecks,
   processStartTime,
   readStaticChecks,
+  removeStaleCheckouts,
 } from '../ci/run-static-checks.ts';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -82,6 +85,26 @@ function commit(root: string) {
   git('add', '-A');
   expect(git('commit', '--quiet', '-m', 'fixture').status).toBe(0);
   return root;
+}
+
+function withStatFault<T>(pid: number, fault: 'missing' | 'malformed' | 'denied', run: () => T): T {
+  const read = fs.readFileSync;
+  const spy = vi
+    .spyOn(fs, 'readFileSync')
+    .mockImplementation((...args: Parameters<typeof read>) => {
+      if (args[0] !== `/proc/${pid}/stat`) return read(...args);
+      if (fault === 'malformed') return Buffer.from('malformed stat');
+      throw Object.assign(new Error('unavailable stat'), {
+        code: fault === 'missing' ? 'ENOENT' : 'EACCES',
+      });
+    });
+  syncBuiltinESMExports();
+  try {
+    return run();
+  } finally {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  }
 }
 
 const worktrees = (root: string) =>
@@ -510,6 +533,28 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     expect(worktrees(root)).toHaveLength(7);
   });
 
+  it('keeps a checkout with a live owner when the recorded start time cannot be checked', async () => {
+    const repo = divergedRepository();
+    const parent = outputs();
+    const checkout = join(parent, 'checkout');
+    repo.git('worktree', 'add', '--detach', '--quiet', checkout, repo.main);
+    const { child, recorded } = await runningProcess();
+    const sweep = () => removeStaleCheckouts(repo.cwd, (directory) => directory === checkout);
+    try {
+      writeFileSync(
+        join(parent, 'owner'),
+        JSON.stringify({ ...recorded, host: hostname(), space: readlinkSync('/proc/self/ns/pid') }),
+      );
+      withStatFault(recorded.pid, 'missing', sweep);
+      expect(processRunning(recorded)).toBe(true);
+      expect(worktrees(repo.cwd)).toContain('worktree ' + checkout);
+    } finally {
+      await stopChild(child);
+    }
+    sweep();
+    expect(worktrees(repo.cwd)).toHaveLength(1);
+  }, 30_000);
+
   it('removes a clean checkout whose recorded owner PID now belongs to a process with another start time', () => {
     const temporary = outputs();
     const root = commit(
@@ -604,10 +649,12 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
             grep -aq 'scripts/ci/run-static-checks.ts' "/proc/$PPID/cmdline"
             kill -KILL "$PPID"
           fi
-          for i in {1..500}; do
-            if test -e "${out}/${file}-done"; then exit 0; fi
-            sleep 0.03
-          done
+          exec "${process.execPath}" -e '
+            const deadline = Date.now() + 15000;
+            const timer = setInterval(() => {
+              if (Date.now() >= deadline || require("node:fs").existsSync(process.argv[1])) clearInterval(timer);
+            }, 30);
+          ' "${out}/${file}-done"
 `;
     const setup = "      - name: Checkout\n        run: 'true'\n";
     repo.write(
@@ -674,6 +721,11 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       expect(sweep().reason).toBe('full-verifier-passed');
       expect(processRunning(tests)).toBe(true);
       expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
+      for (const fault of ['missing', 'malformed', 'denied'] as const) {
+        expect(withStatFault(tests.pid, fault, sweep).reason).toBe('full-verifier-passed');
+        expect(processRunning(tests)).toBe(true);
+        expect(worktrees(repo.cwd), fault).toContain('worktree ' + merged);
+      }
       release('tests');
       await expect.poll(() => processRunning(tests)).toBe(false);
       expect(sweep().reason).toBe('full-verifier-passed');
