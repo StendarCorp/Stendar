@@ -89,7 +89,10 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
-import { EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
+import {
+  EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -534,6 +537,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
 ];
 
 type PersistenceDefinition =

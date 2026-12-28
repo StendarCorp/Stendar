@@ -25,7 +25,8 @@ CONSTANTS
   Events,
   InitPolicies,
   InitGrantLive,
-  ResendAfterRestart
+  ResendAfterRestart,
+  StopOutlastsResume
 
 ASSUME SharedPlan \in BOOLEAN
 ASSUME OneActionPerPlan \in BOOLEAN
@@ -37,6 +38,7 @@ ASSUME DecisionRoutes \subseteq {"terminal", "paired_phone"}
 ASSUME PhonePasskey \in BOOLEAN
 ASSUME PhoneApprovalNeedsPasskey \in BOOLEAN
 ASSUME ResendAfterRestart \in BOOLEAN
+ASSUME StopOutlastsResume \in BOOLEAN
 ASSUME Events \subseteq {"policy", "revoke", "stop", "resume", "decide", "reject",
                          "cancel", "plan_expiry", "approval_expiry", "grace",
                          "restart"}
@@ -74,7 +76,7 @@ VARIABLES
   st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive,
   claim, sub, attOpen, creq,
   rsv, alw, used, ucount, charged, graceOver,
-  policy, grantLive, stopped, gen,
+  policy, grantLive, stopped, halted, gen,
   vst, vfill, vpend, vacc, vsubmits,
   proc, procGen,
   step, emitted, authorizedSends
@@ -82,7 +84,7 @@ VARIABLES
 kernel == <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive,
             claim, sub, attOpen, creq>>
 ledger == <<rsv, alw, used, ucount, charged, graceOver>>
-world == <<policy, grantLive, stopped, gen>>
+world == <<policy, grantLive, stopped, halted, gen>>
 venue == <<vst, vfill, vpend, vacc, vsubmits>>
 memory == <<proc, procGen>>
 trace == <<step, emitted, authorizedSends>>
@@ -172,9 +174,12 @@ Resolved(r) == r \in {"succeeded", "partially_succeeded", "failed",
 
 HeldCaps(a) == {c \in Caps : Active(a, c)}
 
+Held(a) == stopped \/ (StopOutlastsResume /\ a \in halted)
+
 Authorized(a) ==
   /\ planLive[a]
   /\ ~stopped
+  /\ a \notin halted
   /\ EvalPolicy(a) # "deny"
   /\ creq[a] = "none"
   /\ Active(a, "control") /\ Active(a, "budget")
@@ -207,6 +212,7 @@ Init ==
   /\ policy \in InitPolicies
   /\ grantLive \in InitGrantLive
   /\ stopped = FALSE
+  /\ halted = {}
   /\ gen = 1
   /\ vst = [a \in Actions |-> "none"]
   /\ vfill = [a \in Actions |-> 0]
@@ -262,7 +268,7 @@ Decide(a, outcome, route) ==
   /\ \/ /\ outcome = "approve"
         /\ RouteApproves(route)
         /\ shown[a]
-        /\ ~stopped /\ policy # "deny"
+        /\ ~Held(a) /\ policy # "deny"
         /\ st' = [st EXCEPT ![a] = "scheduled"]
         /\ cov' = [cov EXCEPT ![a] = "human"]
         /\ humanOk' = [humanOk EXCEPT ![a] = TRUE]
@@ -295,7 +301,7 @@ ChangePolicy(d) ==
   /\ policy' = d
   /\ step' = <<"ChangePolicy", d>>
   /\ Emit({})
-  /\ UNCHANGED <<kernel, ledger, grantLive, stopped, gen, venue, memory,
+  /\ UNCHANGED <<kernel, ledger, grantLive, stopped, halted, gen, venue, memory,
                  authorizedSends>>
 
 RevokeGrant ==
@@ -303,7 +309,7 @@ RevokeGrant ==
   /\ grantLive' = FALSE
   /\ step' = <<"RevokeGrant">>
   /\ Emit({})
-  /\ UNCHANGED <<kernel, ledger, policy, stopped, gen, venue, memory,
+  /\ UNCHANGED <<kernel, ledger, policy, stopped, halted, gen, venue, memory,
                  authorizedSends>>
 
 PlanExpires(a) ==
@@ -333,24 +339,18 @@ GraceElapses(a) ==
 EmergencyStop ==
   /\ ~stopped
   /\ stopped' = TRUE
-  /\ LET hit == {a \in Actions : st[a] \in Unstarted} IN
-     /\ st' = [a \in Actions |-> IF a \in hit THEN "cancelled" ELSE st[a]]
-     /\ rsv' = [a \in Actions |-> IF a \in hit THEN Release(a) ELSE rsv[a]]
-     /\ alw' = [a \in Actions |-> IF a \in hit THEN FALSE ELSE alw[a]]
-     /\ claim' = [a \in Actions |-> IF a \in hit THEN 0 ELSE claim[a]]
-     /\ Emit({<<"authority.emergency.stopped", "none">>} \cup
-              {<<"action.execution.ended", a>> : a \in hit})
+  /\ halted' = halted \cup {a \in Actions : st[a] \in Unstarted}
   /\ step' = <<"EmergencyStop">>
-  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
-                 attOpen, creq, used, ucount, charged, graceOver, policy,
-                 grantLive, gen, venue, memory, authorizedSends>>
+  /\ Emit({<<"authority.emergency.stopped", "none">>})
+  /\ UNCHANGED <<kernel, ledger, policy, grantLive, gen, venue, memory,
+                 authorizedSends>>
 
 Resume ==
   /\ stopped
   /\ stopped' = FALSE
   /\ step' = <<"Resume">>
   /\ Emit({})
-  /\ UNCHANGED <<kernel, ledger, policy, grantLive, gen, venue, memory,
+  /\ UNCHANGED <<kernel, ledger, policy, grantLive, halted, gen, venue, memory,
                  authorizedSends>>
 
 RequestCancel(a) ==
@@ -428,7 +428,7 @@ EndWith(a, s) ==
 DeadlineOrStop(a) ==
   CASE ~planLive[a] -> "plan_stale"
     [] cov[a] = "human" /\ ~apprLive[a] -> "cancelled"
-    [] stopped -> "cancelled"
+    [] Held(a) -> "cancelled"
     [] OTHER -> "none"
 
 StartCoverage(a) ==
@@ -686,6 +686,15 @@ Expire(a) ==
                  attOpen, creq, used, ucount, charged, graceOver, world, venue,
                  memory, authorizedSends>>
 
+CancelStopped(a) ==
+  /\ a \in halted /\ st[a] \in Unstarted
+  /\ EndWith(a, "cancelled")
+  /\ step' = <<"CancelStopped", a>>
+  /\ Emit({<<"action.execution.ended", a>>})
+  /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
+                 attOpen, creq, used, ucount, charged, graceOver, world, venue,
+                 memory, authorizedSends>>
+
 -----------------------------------------------------------------------------
 
 CancelAttempt(a) ==
@@ -746,14 +755,14 @@ Restart ==
   /\ Emit({<<"action.restart.reconciliation-required", a>> :
               a \in {b \in Actions : st[b] = "executing"}})
   /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
-                 attOpen, creq, ledger, policy, grantLive, stopped, venue,
+                 attOpen, creq, ledger, policy, grantLive, stopped, halted, venue,
                  authorizedSends>>
 
 -----------------------------------------------------------------------------
 Kernel(a) ==
   \/ Start(a) \/ PrepareUnavailable(a) \/ PrepareStale(a) \/ Commit(a)
   \/ Submit(a) \/ SubmitReturns(a) \/ Lookup(a) \/ ApplyAllowance(a)
-  \/ Expire(a) \/ CancelAttempt(a) \/ CancelReturns(a)
+  \/ Expire(a) \/ CancelStopped(a) \/ CancelAttempt(a) \/ CancelReturns(a)
 
 Venue(a) ==
   \/ VenueLands(a) \/ VenueDrops(a) \/ VenueFills(a) \/ VenueCloses(a)
@@ -787,7 +796,8 @@ Fairness ==
        /\ WF_vars(SubmitReturns(a))
 
        /\ SF_vars(Lookup(a))
-       /\ WF_vars(Expire(a)) /\ WF_vars(CancelAttempt(a))
+       /\ WF_vars(Expire(a)) /\ WF_vars(CancelStopped(a))
+       /\ WF_vars(CancelAttempt(a))
        /\ WF_vars(CancelReturns(a))
        /\ WF_vars(VenueLands(a) \/ VenueDrops(a))
        /\ WF_vars(VenueCloses(a)) /\ WF_vars(AcceptanceCloses(a))
@@ -815,6 +825,7 @@ TypeOK ==
   /\ vst \in [Actions -> {"none", "open", "closed", "rejected"}]
   /\ vsubmits \in [Actions -> Nat]
   /\ proc \in [Actions -> Procs]
+  /\ halted \subseteq Actions
 
 InTransit(a) ==
   vpend[a] > 0 /\ ~(Recovery = "conclusive" /\ vacc[a] = "closed")
@@ -854,6 +865,14 @@ NoOrderWithoutAttempt ==
   \A a \in Actions : (vst[a] # "none" \/ vpend[a] > 0) => sub[a] > 0
 
 SubmissionsAuthorized == authorizedSends
+
+StoppedWorkNeverSent == \A a \in halted : sub[a] = 0 /\ vsubmits[a] = 0
+
+StoppedWorkOnlyEnds ==
+  [][/\ halted \subseteq halted'
+     /\ \A a \in halted :
+          /\ st'[a] # st[a] => st'[a] \in Terminal
+          /\ claim'[a] \in {0, claim[a]}]_vars
 
 PlanProposedOnce ==
   \A a, b \in Actions : SamePlan(a, b) => st[a] = "unproposed" \/ st[b] = "unproposed"
