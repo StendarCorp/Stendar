@@ -870,7 +870,9 @@ StoppedWorkNeverSent == \A a \in halted : sub[a] = 0 /\ vsubmits[a] = 0
 
 StoppedWorkOnlyEnds ==
   [][/\ halted \subseteq halted'
-     /\ \A a \in halted : st'[a] # st[a] => st'[a] \in Terminal]_vars
+     /\ \A a \in halted :
+          /\ st'[a] # st[a] => st'[a] \in Terminal
+          /\ claim'[a] \in {0, claim[a]}]_vars
 
 PlanProposedOnce ==
   \A a, b \in Actions : SamePlan(a, b) => st[a] = "unproposed" \/ st[b] = "unproposed"

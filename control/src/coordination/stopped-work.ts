@@ -1,12 +1,8 @@
 import { Cause, Effect } from 'effect';
+import { EXPIRING_ACTION_STATES, isExpiringState, readActionRow } from '../actions/assembly.js';
+import type { ActionId } from '../actions/index.js';
 import {
-  EXPIRING_ACTION_STATES,
-  isExpiringState,
-  readActionRow,
-  readStoredPlan,
-} from '../actions/assembly.js';
-import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
-import {
+  EmergencyStoredFactError,
   stopHolding,
   waitingActionsAfter,
   waitingActionsCoveredBy,
@@ -79,11 +75,8 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
     }
     const hold = stopHolding(context, { access, actionId: record.id });
     if (hold.kind === 'free') return endedElsewhere;
-    if (
-      hold.stop.scopeKey.startsWith('connector:') &&
-      readStoredPlan(context, access, record.planId) === null
-    ) {
-      throw new ActionsStoredFactError({ fact: 'plan', id: record.planId });
+    if (!hold.isCertain) {
+      throw new EmergencyStoredFactError({ fact: 'restriction', id: hold.stop.id });
     }
     access.execute(context, 'SAVEPOINT ended_action');
     endAction(context, { dependencies, appendAudit, action, recordedAt }, stopEnding(hold.stop));

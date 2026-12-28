@@ -84,33 +84,37 @@ export interface HoldingStop {
 }
 
 export type StopHold =
-  | { readonly kind: 'held'; readonly stop: HoldingStop }
+  | { readonly kind: 'held'; readonly stop: HoldingStop; readonly isCertain: boolean }
   | { readonly kind: 'free'; readonly notStopped: NotStopped };
+
+const scopePart = (name: string): string => `json_extract(stop.scope_json, '$.${name}')`;
+
+const statedScopeKey = `CASE WHEN json_valid(stop.scope_json) THEN CASE WHEN ${scopePart('kind')} IS stop.scope_kind THEN CASE stop.scope_kind WHEN 'global' THEN 'global' WHEN 'workspace' THEN 'workspace:' || ${scopePart('workspaceId')} WHEN 'connector' THEN 'connector:' || ${scopePart('bindingId')} WHEN 'self' THEN 'self:' || ${scopePart('principalKind')} || ':' || ${scopePart('principalId')} END END END`;
+
+const unclearStops = `(SELECT rowid FROM ${restrictionsTable} AS stop WHERE stop.scope_key IS NOT (${statedScopeKey}))`;
 
 interface ActionAlias {
   readonly action: string;
   readonly plan: string;
 }
 
-const connectorOf = ({ plan }: ActionAlias): string => {
+const connectorOf = (plan: string): string => {
   const facts = `${plan}.effect_facts_json`;
   return `CASE WHEN json_valid(${facts}) THEN CASE json_type(${facts}, '$.bindingId') WHEN 'text' THEN json_extract(${facts}, '$.bindingId') END END`;
 };
 
-const stopMightCover = (alias: ActionAlias): string =>
-  `(${connectorOf(alias)} IS NULL AND stop.scope_key GLOB 'connector:*')`;
+const stopMightCover = (plan: string): string =>
+  `((${connectorOf(plan)} IS NULL AND stop.scope_key GLOB 'connector:*') OR stop.rowid IN ${unclearStops})`;
 
-const stopCovers = (alias: ActionAlias): string => {
-  const { action } = alias;
-  return `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connectorOf(alias)}) OR ${stopMightCover(alias)})`;
-};
+const stopCovers = ({ action, plan }: ActionAlias): string =>
+  `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connectorOf(plan)}) OR ${stopMightCover(plan)})`;
 
 export const holdingStopId = (alias: ActionAlias): string => {
   const { action } = alias;
   const acceptedAfter = `(SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ${action}.id)`;
   const provenOlder = `(typeof(stop.sequence) = 'integer' AND typeof(${acceptedAfter}) = 'integer' AND stop.sequence <= ${acceptedAfter})`;
   const inForce = `stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key)`;
-  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${stopCovers(alias)} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY ${stopMightCover(alias)}, stop.sequence LIMIT 1)`;
+  return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${stopCovers(alias)} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY ${stopMightCover(alias.plan)}, ${inForce} DESC, stop.sequence LIMIT 1)`;
 };
 
 export const stopHoldingActionNamed = (actionId: string): string =>
@@ -143,7 +147,11 @@ export const requireNotStopped = (
   }
 };
 
-const holdingStopSchema = z.object({ id: EmergencyRestrictionIdSchema, scope_key: z.string() });
+const holdingStopSchema = z.object({
+  id: EmergencyRestrictionIdSchema,
+  scope_key: z.string(),
+  might_cover: z.number(),
+});
 
 export const stopHolding = (
   context: TransactionContext,
@@ -152,7 +160,7 @@ export const stopHolding = (
   input.access
     .queryRows(
       context,
-      `SELECT held.id, stop.scope_key FROM (SELECT ${holdingStopId({ action: 'action', plan: 'plan' })} AS id FROM ${actionsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.id = ?) AS held LEFT JOIN ${restrictionsTable} AS stop ON stop.id = held.id`,
+      `SELECT held.id, stop.scope_key, ${stopMightCover('held')} AS might_cover FROM (SELECT ${holdingStopId({ action: 'action', plan: 'plan' })} AS id, plan.effect_facts_json FROM ${actionsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.id = ?) AS held LEFT JOIN ${restrictionsTable} AS stop ON stop.id = held.id`,
       [input.actionId],
     )
     .only.decode('stop record', (row): StopHold => {
@@ -161,11 +169,15 @@ export const stopHolding = (
       }
       const stop = holdingStopSchema.safeParse(row);
       if (!stop.success) {
-        throw new EmergencyStoredFactError({ fact: 'restriction', id: input.actionId });
+        throw new EmergencyStoredFactError({
+          fact: 'restriction',
+          id: typeof row.id === 'string' ? row.id : '',
+        });
       }
       return {
         kind: 'held',
         stop: { id: emergencyRestrictionId(stop.data.id), scopeKey: stop.data.scope_key },
+        isCertain: stop.data.might_cover === 0,
       };
     });
 

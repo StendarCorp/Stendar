@@ -23,6 +23,7 @@ import {
   allowEnding,
   idsIn,
   makePlanUnreadable,
+  makeScopeUnclear,
   recordStopAlone,
   refuseEnding,
   stopEndingNothing,
@@ -196,6 +197,25 @@ describe('ending the work that a stop holds', () => {
       await recordStopAlone(harness, globalScope, 'stop-key-2', iso(financialStart));
       await endRound();
       expect(await idsIn(harness, 'cancelled')).toStrictEqual([unreadable.record.id]);
+    });
+  });
+
+  it('leaves an action to a stop that surely covers it when the scope of another stop is unclear', async () => {
+    await withStops(async (harness) => {
+      const [held] = await waitingActions(harness, 1);
+      const unclear = await stopEndingNothing(harness, {
+        kind: 'connector',
+        bindingId: 'venue-elsewhere',
+      });
+      await makeScopeUnclear(harness, unclear.id);
+      const endRound = endingRounds(harness);
+
+      await endRound();
+      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([held?.record.id]);
+
+      await recordStopAlone(harness, globalScope, 'stop-key-2', iso(financialStart));
+      await endRound();
+      expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
     });
   });
 

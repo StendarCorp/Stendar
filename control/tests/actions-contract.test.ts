@@ -23,7 +23,7 @@ import type {
   RecordedOutcomeEvidence,
   StoredPlan,
 } from '../src/actions/index.js';
-import type { TransactionContext } from '../src/resources/index.js';
+import { StoredRows, type TransactionContext } from '../src/resources/index.js';
 import {
   mintSubmissionAuthorization,
   proveAbsence,
@@ -32,7 +32,7 @@ import {
   type ProvenAbsence,
   type SubmissionAuthorization,
 } from '../src/actions/submission-proofs.js';
-import type { NotStopped } from '../src/authority/emergency/assembly.js';
+import { stopHolding, type NotStopped } from '../src/authority/emergency/assembly.js';
 import { compareEvidenceSource, compareObservationInstants } from '@stendar/control/contracts';
 
 const terminalStates: readonly ActionState[] = [
@@ -503,20 +503,29 @@ const notFound = (acceptanceClosed: boolean): LookupResult => ({
   acceptanceClosed,
 });
 
-const assumeNotStopped = (actionId: ActionId): NotStopped =>
-  ({ actionId }) as unknown as NotStopped;
+const checkedNotStopped = (context: TransactionContext, actionId: ActionId): NotStopped => {
+  const hold = stopHolding(context, {
+    access: { queryRows: () => new StoredRows([{ id: null }]), execute: () => undefined },
+    actionId,
+  });
+  if (hold.kind === 'held') throw new Error('expected no stop to hold the action');
+  return hold.notStopped;
+};
+
+const authorizationIn = (context: TransactionContext): SubmissionAuthorization =>
+  mintSubmissionAuthorization(context, checkedNotStopped(context, someAction), someAction);
 
 describe('submission proofs at run time', () => {
   it('spends an authorization once, only in the transaction and for the action it was minted for', () => {
     const context = transaction();
-    const reused = mintSubmissionAuthorization(context, assumeNotStopped(someAction));
+    const reused = authorizationIn(context);
     spendSubmissionAuthorization(context, reused, someAction);
     expect(() => spendSubmissionAuthorization(context, reused, someAction)).toThrow(TypeError);
 
-    const elsewhere = mintSubmissionAuthorization(transaction(), assumeNotStopped(someAction));
+    const elsewhere = authorizationIn(transaction());
     expect(() => spendSubmissionAuthorization(context, elsewhere, someAction)).toThrow(TypeError);
 
-    const misdirected = mintSubmissionAuthorization(context, assumeNotStopped(someAction));
+    const misdirected = authorizationIn(context);
     expect(() => spendSubmissionAuthorization(context, misdirected, otherAction)).toThrow(
       TypeError,
     );

@@ -1,5 +1,3 @@
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -96,15 +94,6 @@ const pairPhone = (harness: FinancialHarness) =>
       recordedAt: iso(financialStart),
     });
   });
-
-setFlagsFromString('--expose-gc');
-const collectGarbage: unknown = runInNewContext('gc');
-
-const liveHeapBytes = (): number => {
-  if (typeof collectGarbage !== 'function') throw new Error('expected a garbage collector');
-  Reflect.apply(collectGarbage, undefined, []);
-  return process.memoryUsage().heapUsed;
-};
 
 const stopAs = (principal: unknown, scope: EmergencyScope) => (harness: FinancialHarness) =>
   stop(harness, stopInput(principal, scope, 'stop-key-1'));
@@ -1036,7 +1025,7 @@ describe('emergency stop audit records', () => {
     60_000,
   );
 
-  it('keeps no plan in memory after it has read it, and reads none outside the stopped connector', async () => {
+  it('ends the work of a stopped connector, and no other work, without reading a plan', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       const covered = await waitingActions(harness, 60);
@@ -1044,23 +1033,18 @@ describe('emergency stop audit records', () => {
       for (let index = 0; index < 60; index += 1) {
         others.push(await pendingAction(harness, { bindingId: venueB }));
       }
-      const planCharacters = 200_000;
-      await harness.execute('UPDATE stendar_actions_plans SET preview_json = ?', [
-        JSON.stringify({ summary: 'é'.repeat(planCharacters) }),
-      ]);
       const { access } = harness;
-      const heapAtEachRead: number[] = [];
+      let plansRead = 0;
       const { emergencyStop } = makeEmergencyStop({
         ...dependencies(harness),
         access: {
           ...access,
           queryRows: (context, sql, parameters) => {
-            if (sql.includes('FROM stendar_actions_plans')) heapAtEachRead.push(liveHeapBytes());
+            if (sql.includes('FROM stendar_actions_plans')) plansRead += 1;
             return access.queryRows(context, sql, parameters);
           },
         },
       });
-      const heapBefore = liveHeapBytes();
 
       const result = await Effect.runPromise(
         emergencyStop(stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-1')),
@@ -1076,8 +1060,7 @@ describe('emergency stop audit records', () => {
           "SELECT id FROM stendar_actions_records WHERE state = 'awaiting_approval' ORDER BY id",
         ),
       ).toStrictEqual(sortedIds(others).map((id) => ({ id })));
-      expect(heapAtEachRead).toHaveLength(covered.length);
-      expect(Math.max(...heapAtEachRead) - heapBefore).toBeLessThan(10 * planCharacters);
+      expect(plansRead).toBe(0);
     });
   });
 });

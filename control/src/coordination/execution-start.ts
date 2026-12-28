@@ -32,12 +32,7 @@ import {
   type CapabilityControlsDocument,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
-import {
-  requireNotStopped,
-  stopHolding,
-  type HoldingStop,
-  type NotStopped,
-} from '../authority/emergency/assembly.js';
+import { stopHolding, type HoldingStop, type NotStopped } from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
   invalidateProposalAssignments,
@@ -583,7 +578,6 @@ const selectCoverage = (
     readonly evaluation: PolicyEvaluation;
     readonly document: PolicyDocument;
     readonly live: Extract<LiveControlCheck, { readonly kind: 'passed' }>;
-    readonly notStopped: NotStopped;
   },
 ): CoverageOutcome => {
   const { dependencies, action, plan, nowMilliseconds, recordedAt } = start;
@@ -600,7 +594,6 @@ const selectCoverage = (
     if (!sameCoverage(coverage, action.record.coverage)) {
       releaseReservations(context, { access, actionId, recordedAt });
     }
-    requireNotStopped(context, input.notStopped, actionId);
     const reserved = reserveCapacity(context, {
       access,
       actionId,
@@ -805,6 +798,7 @@ const startOnContext = (
   const claimed = claimAction(context, {
     access,
     actionId: stored.record.id,
+    notStopped: early.notStopped,
     admissionEpoch: request.admissionEpoch,
     executionGeneration: request.executionGeneration,
     instanceId: request.instanceId,
@@ -826,7 +820,6 @@ const startOnContext = (
     evaluation,
     document,
     live,
-    notStopped: early.notStopped,
   });
   if (outcome.kind === 'reroute') return reroute(context, start, claimed.claim);
   if (outcome.kind === 'blocked') return blockExecution(context, start, outcome.blocker);

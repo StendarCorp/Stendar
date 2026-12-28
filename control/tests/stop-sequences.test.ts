@@ -1,10 +1,16 @@
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ActionClaim } from '@stendar/control/actions';
-import { readActionRow } from '@stendar/control/actions/assembly';
+import type { ActionClaim, ActionId } from '@stendar/control/actions';
+import {
+  claimAction,
+  mintSubmissionAuthorization,
+  readActionRow,
+  recordSubmissionAttempt,
+} from '@stendar/control/actions/assembly';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { emergencyScopeKey, type EmergencyScope } from '@stendar/control/authority/emergency';
+import type { NotStopped } from '@stendar/control/authority/emergency/assembly';
 import {
   PROPOSAL_DECISION_TABLE_DEFINITIONS,
   readActiveProposalAssignment,
@@ -53,6 +59,7 @@ import {
   venueB,
 } from './support/emergency-stop-fixtures.js';
 import { recordStopAlone } from './support/held-work-fixtures.js';
+import { checkNotStopped } from './support/stop-check.js';
 
 const agents = ['agent-1', 'agent-2'] as const;
 const venues = [venueA, venueB] as const;
@@ -80,11 +87,17 @@ type Step =
       readonly fact: 'a lost number' | 'an unreadable number';
       readonly pick: number;
     }
-  | { readonly step: 'damage'; readonly fact: 'an unreadable event' };
+  | { readonly step: 'damage'; readonly fact: 'an unreadable event' }
+  | {
+      readonly step: 'damage';
+      readonly fact: 'an unclear scope';
+      readonly column: 'scope_key' | 'scope_json' | 'scope_kind';
+      readonly value: string;
+    };
 
 interface ExpectedEvent {
   event: 'stop' | 'resume';
-  readonly scope: EmergencyScope;
+  scope: EmergencyScope;
   readonly id: string;
 }
 
@@ -130,11 +143,10 @@ const expectedHold = (
   events: readonly ExpectedEvent[],
   action: ExpectedAction,
 ): ExpectedEvent | undefined =>
+  events.find((event, position) => covers(event.scope, action) && inForce(events, position)) ??
   events.find(
     (event, position) =>
-      event.event === 'stop' &&
-      covers(event.scope, action) &&
-      (position >= action.eventsBefore || inForce(events, position)),
+      event.event === 'stop' && covers(event.scope, action) && position >= action.eventsBefore,
   );
 
 const issuedAgent = async (
@@ -356,6 +368,14 @@ const runSequence = (steps: readonly Step[]) =>
         if (event === undefined) throw new Error('expected an event to damage');
         await damage(harness, `UPDATE ${restrictions} SET event = 'x' WHERE id = ?`, [event.id]);
         event.event = 'stop';
+      } else if (step.step === 'damage' && step.fact === 'an unclear scope') {
+        const event = events.at(-1);
+        if (event === undefined) throw new Error('expected an event to damage');
+        await damage(harness, `UPDATE ${restrictions} SET ${step.column} = ? WHERE id = ?`, [
+          step.value,
+          event.id,
+        ]);
+        event.scope = globalScope;
       } else {
         const action = actions[step.pick % Math.max(actions.length, 1)];
         if (action === undefined) continue;
@@ -450,6 +470,54 @@ const damagedFacts = (
   })),
 );
 
+const unclearScopes = (
+  [
+    { scope: globalScope, column: 'scope_key', value: 'globaX' },
+    { scope: globalScope, column: 'scope_key', value: 'Global' },
+    {
+      scope: { kind: 'workspace', workspaceId: 'default' },
+      column: 'scope_key',
+      value: 'workspace:other',
+    },
+    { scope: { kind: 'connector', bindingId: venueB }, column: 'scope_json', value: '{' },
+    {
+      scope: { kind: 'connector', bindingId: venueB },
+      column: 'scope_json',
+      value: '{"kind":"global"}',
+    },
+    {
+      scope: { kind: 'connector', bindingId: venueB },
+      column: 'scope_json',
+      value: `{"kind":"self","bindingId":"${venueB}"}`,
+    },
+    { scope: selfScope('agent-2'), column: 'scope_kind', value: 'workspace' },
+  ] as const
+).flatMap(({ scope, column, value }) =>
+  later.map((next, reached) => ({
+    column,
+    value,
+    next: next.step,
+    steps: [
+      { step: 'propose', ...order },
+      ...later.slice(0, reached),
+      { step: 'stop', scope, cancels: false },
+      { step: 'damage', fact: 'an unclear scope', column, value },
+      next,
+    ] as readonly Step[],
+  })),
+);
+
+const unrelatedStops = scopes
+  .filter((scope) => !covers(scope, order))
+  .map((scope) => ({
+    scope: emergencyScopeKey(scope),
+    steps: [
+      { step: 'propose', ...order },
+      { step: 'stop', scope, cancels: false },
+      ...later,
+    ] as readonly Step[],
+  }));
+
 const scopeOf = fc.constantFrom(...scopes);
 const stepOf: fc.Arbitrary<Step> = fc.oneof(
   {
@@ -505,6 +573,24 @@ describe('stops, resumes and actions in any order', () => {
     },
   );
 
+  it.each(unclearScopes)(
+    'a stop in force whose $column reads $value holds every action before $next',
+    async ({ steps }) => {
+      const { stored, expected } = await runSequence(steps);
+      expect(stored).toEqual(expected);
+      expect(stored).toMatchObject([{ attempts: 0 }]);
+    },
+  );
+
+  it.each(unrelatedStops)(
+    'a stop in force at $scope leaves an unrelated action to run',
+    async ({ steps }) => {
+      const { stored, expected } = await runSequence(steps);
+      expect(stored).toEqual(expected);
+      expect(stored).toMatchObject([{ state: 'executing', attempts: 1 }]);
+    },
+  );
+
   it('every step answers as the reference does', async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(stepOf, { minLength: 10, maxLength: 30 }), async (steps) => {
@@ -515,32 +601,83 @@ describe('stops, resumes and actions in any order', () => {
     );
   }, 120_000);
 
-  it('an approval needs a stop check of its own action, made in its own transaction', async () => {
-    await withFinancialDatabase(async (harness) => {
-      const principals = await readyAgents(harness);
-      const { record: first } = await propose(harness, principals['agent-1'], 'first', venueA);
-      const { record: second } = await propose(harness, principals['agent-1'], 'second', venueA);
-      const earlier = await harness.write((context) => readyApproval(context, harness, first.id));
-      const refusal = `${first.id} lacks a current stop check`;
+  it.each(['approve', 'start', 'send'] as const)(
+    '%s needs a stop check of its own action, made in its own transaction',
+    async (step) => {
+      await withFinancialDatabase(async (harness) => {
+        const { access } = harness;
+        const principals = await readyAgents(harness);
+        const fence = await startWorker(harness);
+        const start = makeExecutionStart({
+          ...harness,
+          materialBuilders: {},
+          runtimeInstanceId: 'runtime-stop-sequences',
+        });
+        const { record: first } = await propose(harness, principals['agent-1'], 'first', venueA);
+        const { record: second } = await propose(harness, principals['agent-1'], 'second', venueA);
+        if (step !== 'approve') {
+          expect(await approve(harness, first.id)).toEqual({ kind: 'approved' });
+        }
+        const claimInput = {
+          actionId: first.id,
+          admissionEpoch: fence.admissionEpoch,
+          executionGeneration: fence.executionGeneration,
+          instanceId: 'worker-instance-1',
+        };
+        const started =
+          step === 'send' ? await Effect.runPromise(start.startExecution(claimInput)) : null;
+        const write = (context: TransactionContext, notStopped: NotStopped): void => {
+          if (step === 'approve') {
+            const { proposal, plan, verdict } = readyApproval(context, harness, first.id);
+            recordApproval(context, harness, {
+              proposal,
+              plan,
+              verdict: { ...verdict, notStopped } as typeof verdict,
+            });
+          } else if (step === 'start') {
+            const claimed = claimAction(context, {
+              ...claimInput,
+              access,
+              notStopped,
+              recordedAt: iso(financialStart),
+            });
+            expect(claimed.kind).toBe('claimed');
+          } else {
+            if (started?.kind !== 'reserved') throw new Error('expected a reserved start');
+            const recorded = recordSubmissionAttempt(context, {
+              access,
+              actionId: first.id,
+              claim: started.claim,
+              authorization: mintSubmissionAuthorization(context, notStopped, first.id),
+              recordedAt: iso(financialStart),
+            });
+            expect(recorded.kind).toBe('recorded');
+          }
+        };
+        const written = async () => ({
+          actions: await storedActions(harness),
+          claims: await harness.query('SELECT * FROM stendar_actions_claims'),
+        });
+        const check = (context: TransactionContext, actionId: ActionId) =>
+          checkNotStopped(context, { access, actionId });
+        const before = await written();
+        const earlier = await harness.write((context) => check(context, first.id));
+        const neverIssued = { actionId: first.id } as unknown as NotStopped;
 
-      await expect(
-        harness.write((context) => recordApproval(context, harness, earlier)),
-      ).rejects.toThrow(refusal);
-      await expect(
-        harness.write((context) => {
-          const { verdict } = readyApproval(context, harness, second.id);
-          recordApproval(context, harness, {
-            ...readyApproval(context, harness, first.id),
-            verdict,
-          });
-        }),
-      ).rejects.toThrow(refusal);
+        for (const proof of [
+          () => neverIssued,
+          () => earlier,
+          (context: TransactionContext) => check(context, second.id),
+        ]) {
+          await expect(harness.write((context) => write(context, proof(context)))).rejects.toThrow(
+            `${first.id} lacks a current stop check`,
+          );
+          expect(await written()).toEqual(before);
+        }
 
-      expect(await approve(harness, first.id)).toEqual({ kind: 'approved' });
-      expect(await storedActions(harness)).toEqual([
-        { id: first.id, state: 'scheduled', attempts: 0 },
-        { id: second.id, state: 'awaiting_approval', attempts: 0 },
-      ]);
-    });
-  });
+        await harness.write((context) => write(context, check(context, first.id)));
+        expect(await written()).not.toEqual(before);
+      });
+    },
+  );
 });

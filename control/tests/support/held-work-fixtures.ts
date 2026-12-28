@@ -33,6 +33,15 @@ export const makePlanUnreadable = async (harness: FinancialHarness, { record }: 
   );
 };
 
+export const makeScopeUnclear = async (harness: FinancialHarness, stopId: string) => {
+  await harness.execute('PRAGMA ignore_check_constraints = ON');
+  await harness.execute('DROP TRIGGER stendar_authority_emergency_restrictions_kept_update');
+  await harness.execute(
+    "UPDATE stendar_authority_emergency_restrictions SET scope_key = 'unclear' WHERE id = ?",
+    [stopId],
+  );
+};
+
 export const refuseEnding = (harness: FinancialHarness, { record }: ActionRow) =>
   harness.execute(
     `CREATE TRIGGER refuse_ending_${record.id} BEFORE UPDATE ON stendar_actions_records WHEN NEW.id = '${record.id}' BEGIN SELECT RAISE(ABORT, 'refused'); END`,

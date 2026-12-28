@@ -273,7 +273,7 @@ const checkSubmissionAuthority = (
   }
   return {
     kind: 'authorized',
-    authorization: mintSubmissionAuthorization(context, early.notStopped),
+    authorization: mintSubmissionAuthorization(context, early.notStopped, actionId),
   };
 };
 

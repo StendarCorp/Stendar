@@ -2314,3 +2314,89 @@ describe(`conformance with the model's walks (seed ${modelTraces.seed})`, () => 
     },
   );
 });
+
+const entry = (
+  step: ModelStep,
+  state: string,
+  grant: string,
+  cancellation: string,
+): ModelEntry => ({
+  step,
+  state,
+  grant,
+  cancellation,
+});
+
+const sentWith = (report: 'working' | 'uncertain'): readonly ModelEntry[] => [
+  entry(['Propose'], 'scheduled', 'active', 'none'),
+  entry(['Start', 'reserved'], 'scheduled', 'active', 'none'),
+  entry(['Commit', 'committed'], 'executing', 'active', 'none'),
+  entry(['Submit'], 'executing', 'active', 'none'),
+  report === 'working'
+    ? entry(['SubmitReturns', 'working'], 'executing', 'active', 'none')
+    : entry(['SubmitReturns', 'uncertain'], 'reconciliation_required', 'active', 'none'),
+];
+
+const unconfirmed = sentWith('uncertain');
+const cancelRequested = entry(['RequestCancel'], 'reconciliation_required', 'active', 'awaiting');
+const cancelAttempted = entry(['CancelAttempt'], 'reconciliation_required', 'active', 'attempted');
+
+const endings: readonly (readonly [string, readonly ModelEntry[]])[] = [
+  [
+    'a lookup that finds the order cancelled before a fill, with a cancellation still waiting',
+    [
+      ...sentWith('working'),
+      entry(['RequestCancel'], 'executing', 'active', 'awaiting'),
+      entry(['Lookup', ['found', 'cancelled_before_fill']], 'cancelled', 'released', 'final'),
+    ],
+  ],
+  [
+    'two lookups that find the order working, then one that finds it cancelled before a fill',
+    [
+      ...unconfirmed,
+      entry(['Lookup', ['found', 'working']], 'executing', 'active', 'none'),
+      entry(['Lookup', ['found', 'working']], 'executing', 'active', 'none'),
+      entry(['Lookup', ['found', 'cancelled_before_fill']], 'cancelled', 'released', 'none'),
+    ],
+  ],
+  [
+    'a cancellation answered with an order cancelled before a fill',
+    [
+      ...unconfirmed,
+      cancelRequested,
+      cancelAttempted,
+      entry(['CancelReturns', 'cancelled_before_fill'], 'cancelled', 'released', 'final'),
+    ],
+  ],
+  [
+    'a lookup that finds the order filled',
+    [...unconfirmed, entry(['Lookup', ['found', 'succeeded']], 'succeeded', 'consumed', 'none')],
+  ],
+  [
+    'a lookup that finds no order once none can arrive, with a cancellation still waiting',
+    [
+      ...unconfirmed,
+      cancelRequested,
+      entry(['Lookup', ['not_found', 'closed']], 'cancelled', 'released', 'final'),
+    ],
+  ],
+  [
+    'a lookup that finds the order rejected after a cancellation without an answer',
+    [
+      ...unconfirmed,
+      cancelRequested,
+      cancelAttempted,
+      entry(['CancelReturns', 'uncertain'], 'reconciliation_required', 'active', 'ambiguous'),
+      entry(['Lookup', ['found', 'failed']], 'failed', 'released', 'final'),
+    ],
+  ],
+];
+
+describe("endings that stay covered whichever of the model's walks are kept", () => {
+  it.each(endings)('%s', async (_name, walk) => {
+    const { observed, expected, submits } = await replayWalk(walk);
+
+    expect(observed).toEqual(expected);
+    expect(submits).toBe(1);
+  });
+});
