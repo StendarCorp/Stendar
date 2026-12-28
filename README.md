@@ -133,7 +133,7 @@ On this local setup, a new client can answer [approval cards](https://docs.stend
 stendar mcp setup claude-code
 ```
 
-Replace `claude-code` with the [setup name for your client](https://docs.stendar.com/guides/mcp/#choose-an-si-client). Enter your login passphrase at the terminal. The command issues a credential and either adds the `stendar` entry to the client or prints it for you to add. Check `stendar credential list` before trading.
+Replace `claude-code` with the [setup name for your client](https://docs.stendar.com/guides/mcp/#choose-an-agent-client). Enter your login passphrase at the terminal. The command issues a credential and either adds the `stendar` entry to the client or prints it for you to add. Check `stendar credential list` before trading.
 
 ### Keep WSL running
 
