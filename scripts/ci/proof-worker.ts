@@ -50,8 +50,12 @@ export async function runWorkspace(
   return status;
 }
 
-async function withDescendants(run: () => Promise<number | null>) {
-  if (process.platform !== 'linux') return run();
+async function withDescendants(run: () => Promise<number | null>, drained: () => void) {
+  if (process.platform !== 'linux') {
+    const status = await run();
+    drained();
+    return status;
+  }
   const { dlopen, getInt32 } = await import('node:ffi');
   using libc = dlopen(null, {
     prctl: { arguments: ['i32', 'u64', 'u64', 'u64', 'u64'], return: 'i32' },
@@ -87,6 +91,7 @@ async function withDescendants(run: () => Promise<number | null>) {
     return await run();
   } finally {
     await drain();
+    drained();
   }
 }
 
@@ -97,28 +102,32 @@ if (import.meta.main) {
   const stop = () => controller.abort();
   const hold = holdTermination(stop, { longerCleanupMilliseconds: 10000 });
   process.once('disconnect', stop);
-  let started = false;
+  let needsDrain = false;
   try {
-    const status = await withDescendants(() => {
-      controller.signal.throwIfAborted();
-      started = true;
-      return runInCheckout({
-        name: process.cwd(),
-        command: 'corepack',
-        args: ['pnpm', ...args],
-        cwd: process.cwd(),
-        env: process.env,
-        active,
-        signal: controller.signal,
-        stdio: ['ignore', 2, 2],
-      });
-    });
-    rmSync(active + '.owner');
+    const status = await withDescendants(
+      () => {
+        controller.signal.throwIfAborted();
+        needsDrain = true;
+        return runInCheckout({
+          name: process.cwd(),
+          command: 'corepack',
+          args: ['pnpm', ...args],
+          cwd: process.cwd(),
+          env: process.env,
+          active,
+          signal: controller.signal,
+          stdio: ['ignore', 2, 2],
+        });
+      },
+      () => {
+        needsDrain = false;
+      },
+    );
     controller.signal.throwIfAborted();
     if (status === null) throw new Error('A workspace test command did not exit normally');
     process.send?.(status);
   } finally {
-    if (!started) rmSync(active + '.owner');
+    if (!needsDrain) rmSync(active + '.owner');
     process.off('disconnect', stop);
     hold.release();
   }

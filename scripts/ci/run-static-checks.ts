@@ -501,7 +501,7 @@ export async function runInCheckout({
   readonly active: string | undefined;
   readonly stdio: 'inherit' | ['ignore', number, number];
 }): Promise<number | null> {
-  if (active) writeFileSync(active, 'starting', { mode: 0o600 });
+  if (active) writeFileSync(active, 'starting', { mode: 0o600, flag: 'wx' });
   const group = process.platform === 'linux';
   const child = spawn(command, args, { cwd, env, stdio, detached: group });
   const outcome = Promise.withResolvers<number | null>();
@@ -511,14 +511,18 @@ export async function runInCheckout({
   });
   child.once('close', (status) => outcome.resolve(status));
   const abort = addAbortListener(signal, () => outcome.resolve(null));
+  let status: number | null;
   try {
     if (active && child.pid !== undefined) writeFileSync(active, String(child.pid));
-    return await outcome.promise;
+    status = await outcome.promise;
   } finally {
     abort[Symbol.dispose]();
     if (child.pid !== undefined) await stopChild(child, { group });
-    if (active) rmSync(active);
   }
+  if (group && child.pid !== undefined && processGroupState(child.pid) !== 'exited')
+    throw new Error(`${name}: worker group ${String(child.pid)} has no confirmed exit`);
+  if (active) rmSync(active);
+  return status;
 }
 
 if (import.meta.main) {
