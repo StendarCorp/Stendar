@@ -91,6 +91,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { checkNotStopped } from '../../../../control/tests/support/stop-check.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -411,8 +412,13 @@ const decide = (
       },
       recordedAt,
     };
+    const checked =
+      outcome === 'approved_once'
+        ? { notStopped: checkNotStopped(context, { access, actionId }) }
+        : {};
     recordProposalDecision(context, {
       access,
+      ...checked,
       decision:
         outcome === 'approved_once'
           ? {
@@ -432,6 +438,7 @@ const decide = (
         outcome === 'approved_once'
           ? { state: 'scheduled', terminalCause: null, pendingReason: null }
           : { state: 'denied', terminalCause: outcome, pendingReason: null },
+      ...checked,
       recordedAt,
     });
   });

@@ -5,6 +5,8 @@
       "control/src/actions/assembly.ts",
       "control/src/actions/index.ts",
       "control/src/actions/submission-proofs.ts",
+      "control/src/authority/emergency/assembly.ts",
+      "control/src/authority/proposals/assembly.ts",
       "control/src/authority/reservations/assembly.ts",
       "control/src/coordination/action-worker.ts",
       "control/src/coordination/cancellation.ts",
@@ -33,6 +35,7 @@
       "repro-phone-approval",
       "repro-plan-twice",
       "repro-resend-after-restart",
+      "repro-resume-frees-stopped",
       "repro-weak-close",
       "restart-submit"
     ],
@@ -42,6 +45,7 @@
       "repro-phone-approval": "ApprovalNeedsConfirmingRoute",
       "repro-plan-twice": "PlanOrderedOnce",
       "repro-resend-after-restart": "AtMostOneSubmit",
+      "repro-resume-frees-stopped": "StoppedWorkNeverSent",
       "repro-weak-close": "LedgerCoversVenue"
     },
     "replays": [

@@ -29,6 +29,7 @@ import {
   type TransactionContext,
 } from '../../resources/index.js';
 import { readActiveRouteForSelector } from '../assembly.js';
+import { requireNotStopped, type NotStopped } from '../emergency/assembly.js';
 import {
   MESSAGING_REFERENCE_CHANNEL_KINDS,
   MessagingChannelIdSchema,
@@ -785,9 +786,16 @@ const storedProofParameters = (
 
 export const recordProposalDecision = (
   context: TransactionContext,
-  input: { readonly access: ProposalPersistenceAccess; readonly decision: ProposalDecision },
+  input: {
+    readonly access: ProposalPersistenceAccess;
+    readonly decision: ProposalDecision;
+    readonly notStopped?: NotStopped;
+  },
 ): void => {
   const decision = input.decision;
+  if (decision.outcome === 'approved_once') {
+    requireNotStopped(context, input.notStopped, decision.actionId);
+  }
   if (decision.proof.kind === 'agent_app_card') {
     recordCardDecision(context, input.access, { ...decision, proof: decision.proof });
     return;
