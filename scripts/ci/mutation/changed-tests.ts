@@ -5,27 +5,36 @@ interface ChangedTree {
   readonly changed: readonly string[];
   readonly files: readonly string[];
   readonly read: (file: string) => string;
-  readonly sliceTests: readonly string[];
+  readonly tests: readonly string[];
 }
 
 const setupDirectory = 'scripts/ci/mutation';
 const setupEntry = `${setupDirectory}/vitest.config.ts`;
 const sliceInventory = `${setupDirectory}/slices.ts`;
 
-const isTest = (file: string): boolean => file.endsWith('.test.ts');
+const isTest = (file: string): boolean => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file);
 
 const isInside = (directory: string, file: string): boolean => file.startsWith(`${directory}/`);
 
 const isSetup = (file: string): boolean => isInside(setupDirectory, file) && !isTest(file);
 
+const isScript = (file: string): boolean => isInside('scripts', file) && file !== sliceInventory;
+
+const testFolder = /^(?:.+\/)?tests(?=\/)/u;
+
 const isTestCode = (file: string): boolean =>
-  dirname(file).split('/').includes('tests') || (isSetup(file) && file !== sliceInventory);
+  testFolder.test(file) || isScript(file) || isTest(file);
 
 const pathsNamedIn = (file: string, source: string): readonly string[] => {
   const paths: string[] = [];
   const visit = (node: ts.Node): void => {
-    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) && node.text !== '') {
-      paths.push(join(dirname(file), node.text), join(node.text));
+    if (
+      ts.isStringLiteralLike(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddleOrTemplateTail(node)
+    ) {
+      const path = node.text.replace(/^\/+/u, '');
+      if (path !== '') paths.push(join(dirname(file), path), join(path));
     }
     ts.forEachChild(node, visit);
   };
@@ -68,7 +77,13 @@ export const testsAffectedBy = (tree: ChangedTree): readonly string[] => {
   const namedBy = testCodeNamedBy(tree);
   const readFrom = (starts: readonly string[]): ReadonlySet<string> => {
     const reached = new Set(starts);
-    for (const file of reached) for (const named of namedBy(file)) reached.add(named);
+    const ran = new Set(starts);
+    for (const file of ran) {
+      for (const named of namedBy(file)) {
+        reached.add(named);
+        if (!isTest(named)) ran.add(named);
+      }
+    }
     return reached;
   };
   const readsChange = (starts: readonly string[]): boolean => {
@@ -76,13 +91,20 @@ export const testsAffectedBy = (tree: ChangedTree): readonly string[] => {
     return changed.some((file) => reached.has(file));
   };
 
-  const testDirectories = [...new Set(tree.sliceTests.map((file) => dirname(file)))];
-  const besideSliceTests = (file: string): boolean =>
-    testDirectories.some((directory) => isInside(directory, file));
-  const traced = readFrom(tree.files.filter((file) => isTest(file) && besideSliceTests(file)));
-  const untraced = changed.filter(
-    (file) => present.has(file) && besideSliceTests(file) && !traced.has(file),
+  const folderOf = (file: string): string | undefined => testFolder.exec(file)?.[0];
+  const foldersRead = new Set([...readFrom(tree.tests)].map(folderOf));
+  const inFolderRead = changed.filter(
+    (file) =>
+      present.has(file) &&
+      !isTest(file) &&
+      testFolder.test(file) &&
+      foldersRead.has(folderOf(file)),
   );
+  const traced =
+    inFolderRead.length > 0
+      ? readFrom(tree.files.filter((file) => isTest(file) || isScript(file)))
+      : new Set<string>();
+  const untraced = inFolderRead.filter((file) => !traced.has(file));
   if (untraced.length > 0) {
     throw new Error(
       `Cannot determine which tests these changed files affect, because no test names them. Write the path of each file, or of its directory, in the test or helper that reads it:\n${untraced.join('\n')}`,
@@ -90,5 +112,5 @@ export const testsAffectedBy = (tree: ChangedTree): readonly string[] => {
   }
 
   const setupChanged = tree.changed.some(isSetup) || readsChange([setupEntry]);
-  return tree.sliceTests.filter((test) => setupChanged || readsChange([test])).toSorted();
+  return tree.tests.filter((test) => setupChanged || readsChange([test])).toSorted();
 };

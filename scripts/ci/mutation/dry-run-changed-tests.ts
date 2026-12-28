@@ -2,12 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { matchesGlob, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { configDefaults } from 'vitest/config';
 import { changedFiles } from '../select-scope.ts';
 import { testsAffectedBy } from './changed-tests.ts';
 import { filesMissingFromDryRun, sliceTestFiles } from './dry-run-files.ts';
 import { dryRunReport } from './dry-run-reporter.ts';
 import { selectedMutationSlice } from './slices.ts';
 
+const cliPackage = 'interfaces/cli/';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 const commit = (value: string | undefined, label: string): string => {
@@ -32,13 +34,24 @@ const shard = shardOf(shardArgument);
 const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
   .split('\0')
   .filter(Boolean);
-const { slice } = selectedMutationSlice();
+const matches = (file: string, patterns: readonly string[]): boolean =>
+  patterns.some((pattern) => matchesGlob(file, pattern));
 const affected = testsAffectedBy({
   changed: changedFiles(range),
   files,
   read: (file) => readFileSync(file, 'utf8'),
-  sliceTests: files.filter((file) => slice.tests.some((pattern) => matchesGlob(file, pattern))),
+  tests: files.filter(
+    (file) => file.startsWith(cliPackage) && matches(file, configDefaults.include),
+  ),
 });
+const { slice } = selectedMutationSlice();
+const inNoSlice = affected.filter((file) => !matches(file, slice.tests));
+if (inNoSlice.length > 0) {
+  throw new Error(
+    `No mutation slice includes these CLI tests, so nothing shows that they work in a mutation run. Move each one to where the slices find their tests:\n${inNoSlice.join('\n')}`,
+  );
+}
+
 const inMutationRun = new Set((await sliceTestFiles()).map((file) => relative(root, file)));
 const runnable = affected.filter((file) => inMutationRun.has(file));
 const leftOut = affected.filter((file) => !inMutationRun.has(file));
@@ -73,7 +86,7 @@ if (selected.length > 0) {
   });
   if (missing.length > 0) {
     throw new Error(
-      `Stryker ran no test from these files, so nothing shows that they work in a mutation run:\n${missing.map((file) => relative(root, file)).join('\n')}`,
+      `Stryker passed no test from these files, so nothing shows that they work in a mutation run:\n${missing.map((file) => relative(root, file)).join('\n')}`,
     );
   }
 }

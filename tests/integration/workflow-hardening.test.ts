@@ -1468,9 +1468,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('fails a fast-lane test that its lane promises instead of skipping it', () => {
-    expect(job(workflow('ci.yml'), 'pull-request-unit-tests')).toContain(
-      'STENDAR_TEST_LANE: ubuntu-latest',
-    );
+    for (const name of ['pull-request-unit-tests', 'pull-request-mutation-dry-run']) {
+      expect(job(workflow('ci.yml'), name), name).toContain('STENDAR_TEST_LANE: ubuntu-latest');
+    }
   });
 
   it('keeps the integration workload, the verifier, and the installed release out of fast jobs', () => {
