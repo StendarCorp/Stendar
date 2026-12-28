@@ -40,6 +40,7 @@ import {
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -315,8 +316,9 @@ const actionCount = (database: Database) =>
   read(
     database,
     (context) =>
-      database.access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_records')[0]
-        ?.total,
+      columnsOf(
+        database.access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_records'),
+      )[0]?.total,
   );
 
 const ownerFor = (database: Database) =>

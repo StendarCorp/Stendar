@@ -75,6 +75,7 @@ import { makeDoctorClockPart } from '../../src/composition/doctor-clock-part.js'
 import { makeDoctorAuthorityParts } from '../../src/composition/doctor-authority-parts.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -413,7 +414,7 @@ const inspect = async (databasePath: string, sql: string) =>
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
         return yield* resource.read((context) =>
-          Effect.sync(() => resource.readTransaction(context).queryRows(sql)),
+          Effect.sync(() => columnsOf(resource.readTransaction(context).queryRows(sql))),
         );
       }),
     ),

@@ -45,8 +45,17 @@ import {
   type PassphraseDerivationResource,
   type ProductDatabaseResource,
   type TrustedClockResource,
+  type StoredRow,
 } from '../resources/index.js';
 import type { IdentityPersistenceAccess } from '../identity/assembly.js';
+
+const completedReceiptOfRow = (row: StoredRow) =>
+  row.decode('enrollment', ({ receipt_json: receipt }): EnrollmentReceipt => {
+    if (typeof receipt !== 'string') {
+      throw new TypeError('completed enrollment has no receipt');
+    }
+    return parseEnrollmentReceipt(receipt);
+  });
 
 export type FirstEnrollmentResult =
   | {
@@ -349,17 +358,15 @@ export const completeFirstEnrollment = (input: {
         }
         if (failure.reason === 'already-completed') {
           const stored = yield* input.resource.read((context) =>
-            Effect.sync(() => {
-              const row = input.access.queryRows(
-                context,
-                'SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ? AND status = ?',
-                [prepared.attempt.id, 'consumed'],
-              )[0];
-              if (typeof row?.receipt_json !== 'string') {
-                throw new TypeError('completed enrollment has no receipt');
-              }
-              return parseEnrollmentReceipt(row.receipt_json);
-            }),
+            Effect.sync(() =>
+              completedReceiptOfRow(
+                input.access.queryRows(
+                  context,
+                  'SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ? AND status = ?',
+                  [prepared.attempt.id, 'consumed'],
+                ).only,
+              ),
+            ),
           );
           return { kind: 'already-completed', receipt: stored } as const;
         }

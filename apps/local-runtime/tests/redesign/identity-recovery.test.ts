@@ -58,6 +58,7 @@ import {
   StorageTransactionError,
   type PassphraseDerivationResource,
   type TrustedClockResource,
+  type StoredRows,
 } from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
@@ -65,6 +66,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -136,7 +138,7 @@ const withRecovery = async <A>(
         context: Parameters<typeof commitEnrollmentHuman>[0],
         sql: string,
         parameters?: readonly unknown[],
-      ) => readonly Readonly<Record<string, unknown>>[];
+      ) => StoredRows;
       readonly execute: (
         context: Parameters<typeof commitEnrollmentHuman>[0],
         sql: string,
@@ -315,7 +317,9 @@ const withRecovery = async <A>(
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
             audit,
@@ -1572,18 +1576,24 @@ describe('recovery-code sets', () => {
           const count = yield* resource.read((context) =>
             Effect.sync(
               () =>
-                resource
-                  .readTransaction(context)
-                  .queryRows(
-                    'SELECT COUNT(*) AS count FROM stendar_identity_recovery_codes AS codes JOIN stendar_identity_recovery_code_sets AS sets ON sets.id = codes.set_id WHERE sets.invalidated = 0 AND codes.consumed = 0',
-                  )[0]?.count,
+                columnsOf(
+                  resource
+                    .readTransaction(context)
+                    .queryRows(
+                      'SELECT COUNT(*) AS count FROM stendar_identity_recovery_codes AS codes JOIN stendar_identity_recovery_code_sets AS sets ON sets.id = codes.set_id WHERE sets.invalidated = 0 AND codes.consumed = 0',
+                    ),
+                )[0]?.count,
             ),
           );
           const sets = yield* resource.read((context) =>
             Effect.sync(() =>
-              resource
-                .readTransaction(context)
-                .queryRows('SELECT version, invalidated FROM stendar_identity_recovery_code_sets'),
+              columnsOf(
+                resource
+                  .readTransaction(context)
+                  .queryRows(
+                    'SELECT version, invalidated FROM stendar_identity_recovery_code_sets',
+                  ),
+              ),
             ),
           );
           return { count, sets };
@@ -1623,11 +1633,13 @@ describe('recovery-code sets', () => {
           if (resource.kind !== 'healthy') throw new Error('expected healthy database');
           return yield* resource.read((context) =>
             Effect.sync(() =>
-              resource
-                .readTransaction(context)
-                .queryRows(
-                  'SELECT version, invalidated FROM stendar_identity_recovery_code_sets ORDER BY version',
-                ),
+              columnsOf(
+                resource
+                  .readTransaction(context)
+                  .queryRows(
+                    'SELECT version, invalidated FROM stendar_identity_recovery_code_sets ORDER BY version',
+                  ),
+              ),
             ),
           );
         }),
