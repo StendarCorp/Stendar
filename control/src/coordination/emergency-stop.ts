@@ -137,26 +137,28 @@ interface UnstartedAction {
   readonly plan: StoredPlan;
 }
 
-const unstartedInScope = (context: TransactionContext, step: StopStep): UnstartedAction[] => {
-  const { access } = step.dependencies;
-  return listNonTerminalActions(context, { access })
+const listUnstarted = (context: TransactionContext, step: StopStep): ActionRow[] =>
+  listNonTerminalActions(context, { access: step.dependencies.access })
     .filter((action) => UNSTARTED_STATES.has(action.record.state))
-    .map((action) => {
-      const plan = readStoredPlan(context, access, action.record.planId);
-      if (plan === null) {
-        throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
-      }
-      return { action, plan };
-    })
-    .filter(({ action, plan }) =>
-      restrictionAppliesTo(step.scope, {
-        workspaceId: plan.workspaceId,
-        bindingId: plan.effectFacts.bindingId,
-        principalKind: action.principalKind,
-        principalId: action.principalId,
-      }),
-    )
-    .sort((left, right) => compareIds(left.action.record.id, right.action.record.id));
+    .sort((left, right) => compareIds(left.record.id, right.record.id));
+
+const planInScope = (
+  context: TransactionContext,
+  step: StopStep,
+  action: ActionRow,
+): StoredPlan | null => {
+  const plan = readStoredPlan(context, step.dependencies.access, action.record.planId);
+  if (plan === null) {
+    throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
+  }
+  return restrictionAppliesTo(step.scope, {
+    workspaceId: plan.workspaceId,
+    bindingId: plan.effectFacts.bindingId,
+    principalKind: action.principalKind,
+    principalId: action.principalId,
+  })
+    ? plan
+    : null;
 };
 
 const cancelUnstarted = (
@@ -256,9 +258,10 @@ const stopOnContext = (
       recordedAt: step.recordedAt,
     }),
   );
-  const cancelledActionIds = unstartedInScope(context, step).map((unstarted) =>
-    cancelUnstarted(context, step, unstarted, restriction.id),
-  );
+  const cancelledActionIds = listUnstarted(context, step).flatMap((action) => {
+    const plan = planInScope(context, step, action);
+    return plan === null ? [] : [cancelUnstarted(context, step, { action, plan }, restriction.id)];
+  });
   access.execute(context, 'RELEASE emergency_stop_records');
   return { kind: 'stopped', restriction, cancelledActionIds, replayed: false };
 };

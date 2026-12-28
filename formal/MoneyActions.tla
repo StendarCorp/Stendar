@@ -876,7 +876,7 @@ NoHumanApproval == \A a \in Actions : ~humanOk[a]
 
 AuditEveryMove ==
   [][\A a \in Actions :
-       st'[a] # st[a] => \E e \in emitted' : e[2] = a \/ e[2] = "none"]_vars
+       st'[a] # st[a] => \E e \in emitted' : e[2] = a]_vars
 
 AuditEveryCharge ==
   [][\A a \in Actions : (used'[a] # used[a] \/ rsv'[a] # rsv[a]) => emitted' # {}]_vars
