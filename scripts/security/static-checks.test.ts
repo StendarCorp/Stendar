@@ -394,7 +394,15 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       host: hostname(),
       space,
     });
+    const starting = leftover('stendar-static-checks-starting', {
+      pid: dead,
+      startTime: deadStart,
+      host: hostname(),
+      space,
+    });
+    writeFileSync(join(temporary, starting, 'active-group'), 'starting');
     const kept = [
+      starting,
       leftover('stendar-static-checks-live', {
         pid: process.pid,
         startTime: liveStart,
@@ -460,9 +468,15 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
         assert(step);
         steps.push(step);
       }
+      const markers = steps.map(({ pid }) =>
+        join(dirname(readlinkSync(`/proc/${pid}/cwd`)), 'active-group'),
+      );
+      await expect
+        .poll(() => markers.map((marker) => readFileSync(marker, 'utf8')), { timeout: 5_000 })
+        .toEqual(steps.map(({ pid }) => String(pid)));
       signalProcess(leader, 'SIGKILL');
       await exited;
-      expect(worktrees(root)).toHaveLength(9);
+      expect(worktrees(root)).toHaveLength(10);
       writeFileSync(
         join(root, WORKFLOW_PATH),
         workflowWith('      - name: Passes\n        run: exit 0\n', "      - run: 'true'\n"),
@@ -474,7 +488,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
         env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: temporary },
       });
       expect(concurrent.status).toBe(0);
-      expect(worktrees(root)).toHaveLength(9);
+      expect(worktrees(root)).toHaveLength(10);
     } finally {
       signalProcessGroup(leader, 'SIGKILL');
       for (const step of steps) signalProcess(step, 'SIGKILL');
@@ -493,7 +507,7 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
       [tricky.split('/')[0], ...kept, basename(plain)].sort(),
     );
     expect(readdirSync(join(plain, 'checkout'))).toEqual([]);
-    expect(worktrees(root)).toHaveLength(6);
+    expect(worktrees(root)).toHaveLength(7);
   });
 
   it('removes a clean checkout whose recorded owner PID now belongs to a process with another start time', () => {
