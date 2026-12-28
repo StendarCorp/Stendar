@@ -899,6 +899,36 @@ describe('approval expiry', () => {
     });
   });
 
+  it('cancels a scheduled action whose approval lost its validity on the next pass, long before its plan expires, and its audit record names the missing validity', async () => {
+    await withExpiry(async (harness) => {
+      const { action: routed } = await routedProposal(harness);
+      const action = await approve(harness, routed, { kind: 'no_expiry' });
+      expect(await expireOnce(harness)).toStrictEqual(nothingExpired);
+      await harness.financial.execute(
+        'UPDATE stendar_actions_records SET approval_no_expiry = 0 WHERE id = ?',
+        [action.record.id],
+      );
+
+      expect(await expireOnce(harness)).toStrictEqual(oneExpired);
+      expect(await actionState(harness, action)).toStrictEqual({
+        version: 3,
+        state: 'cancelled',
+        terminal_cause: 'approval_expired',
+      });
+      expect(await auditsOf(harness, 'action.expired')).toMatchObject([
+        {
+          evidence: {
+            actionId: action.record.id,
+            state: 'cancelled',
+            terminalCause: 'approval_expired',
+            blocker: { code: 'APPROVAL_VALIDITY_MISSING' },
+          },
+        },
+      ]);
+      expect(await expireOnce(harness)).toStrictEqual(nothingExpired);
+    });
+  });
+
   it('never expires a no_expiry approval while its plan remains valid', async () => {
     await withExpiry(async (harness) => {
       const { action: routed } = await routedProposal(harness);

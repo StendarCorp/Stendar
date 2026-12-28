@@ -19,6 +19,7 @@ import {
 import {
   createActionRecord,
   recordCancellationRequest,
+  transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import type { LiveControlFactsReader } from '@stendar/control/authority/capability-controls';
@@ -276,6 +277,33 @@ const exchangeAwaitingApproval = (harness: FinancialHarness, caller: string) =>
       coverage: { kind: 'human_approval' },
     },
   });
+
+const approveExchange = async (
+  harness: FinancialHarness,
+  input: { readonly caller: string; readonly approvalValidity: ActionRow['approvalValidity'] },
+) => {
+  const { action } = await exchangeAwaitingApproval(harness, input.caller);
+  return harness.write((context) =>
+    transitionAction(context, {
+      access: harness.access,
+      actionId: action.record.id,
+      expectedVersion: action.record.version,
+      next: {
+        state: 'scheduled',
+        terminalCause: null,
+        pendingReason: null,
+        approvalValidity: input.approvalValidity,
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
+};
+
+const eraseApprovalValidity = (harness: FinancialHarness, actionId: string) =>
+  harness.execute(
+    'UPDATE stendar_actions_records SET approval_valid_until = NULL, approval_no_expiry = 0 WHERE id = ?',
+    [actionId],
+  );
 
 const item = <Kind extends ProviderEvidenceKind>(
   kind: Kind,
@@ -775,6 +803,66 @@ describe('kernel action worker', () => {
       });
     },
   );
+
+  it.each([
+    { left: 'its validity is gone', erased: true, elapsed: 0 },
+    { left: 'its validity is gone and its deadline has passed', erased: true, elapsed: 60_000 },
+    { left: 'its deadline has passed', erased: false, elapsed: 60_000 },
+  ])(
+    'never submits an approved order when, after preparation, $left',
+    async ({ erased, elapsed }) => {
+      await withFinancialDatabase(async (harness) => {
+        const fence = await prepareWorld(harness);
+        const approved = await approveExchange(harness, {
+          caller: 'caller-approval-lost',
+          approvalValidity: { kind: 'expires', validUntil: iso(financialStart + 60_000) },
+        });
+        const actionId = approved.record.id;
+        const venue = recordingPort({
+          prepare: () =>
+            Effect.promise(async (): Promise<PreparationResult> => {
+              if (erased) await eraseApprovalValidity(harness, actionId);
+              harness.readings.wallClockMilliseconds += elapsed;
+              harness.readings.monotonicMilliseconds += elapsed;
+              return { kind: 'ready' };
+            }),
+        });
+
+        await runPass(harness, venue.port, fence);
+        await runPass(harness, venue.port, fence);
+
+        expect(venue.submits).toEqual([]);
+        expect(await attemptCount(harness, actionId)).toBe(0);
+        expect(await actionState(harness, actionId)).toBe('cancelled');
+        expect(await actionTerminalCause(harness, actionId)).toBe('approval_expired');
+        expect(await claimStatuses(harness, actionId)).toEqual(['released']);
+        expect(venue.prepares).toHaveLength(1);
+      });
+    },
+  );
+
+  it.each([
+    {
+      approval: 'an approval inside its deadline',
+      approvalValidity: { kind: 'expires', validUntil: iso(financialStart + 60_000) },
+    },
+    { approval: 'an approval without expiry', approvalValidity: { kind: 'no_expiry' } },
+  ] as const)('submits an order once under $approval', async ({ approvalValidity }) => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const approved = await approveExchange(harness, {
+        caller: 'caller-approval-kept',
+        approvalValidity,
+      });
+      const actionId = approved.record.id;
+      const venue = recordingPort();
+
+      await runPass(harness, venue.port, fence);
+
+      expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+      expect(await actionState(harness, actionId)).toBe('succeeded');
+    });
+  });
 
   it('while the restart hold is set, a scheduled action created before activation is not started, one created after is, and an awaiting cancellation request still runs', async () => {
     await withFinancialDatabase(async (harness) => {

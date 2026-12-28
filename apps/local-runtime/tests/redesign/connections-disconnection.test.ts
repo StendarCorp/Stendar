@@ -1386,7 +1386,7 @@ const actionOn = async (
     })),
   );
   if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
-  return harness.write((context) =>
+  const action = await harness.write((context) =>
     createActionRecord(context, {
       access: harness.access,
       plan: stored.plan,
@@ -1399,6 +1399,11 @@ const actionOn = async (
       recordedAt: iso(financialStart + input.createdAfter),
     }),
   );
+  if (input.state !== 'scheduled') return action;
+  await harness.execute('UPDATE stendar_actions_records SET approval_no_expiry = 1 WHERE id = ?', [
+    action.record.id,
+  ]);
+  return { ...action, approvalValidity: { kind: 'no_expiry' } };
 };
 
 const seedControls = (
