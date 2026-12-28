@@ -17,6 +17,17 @@ import {
   revokeEmergencyGrants,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
+import {
+  MessagingChannelIdSchema,
+  PairedPhoneDeviceTokenHashSchema,
+  PairedPhoneKeySchema,
+  PairedPhoneNameSchema,
+  RelayCredentialHandleSchema,
+} from '@stendar/control/authority/messaging';
+import {
+  createPairedPhoneChannel,
+  MESSAGING_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/messaging/assembly';
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import {
   StandingAuthorizationDocumentSchema,
@@ -251,6 +262,47 @@ const pendingAction = (
     state: 'awaiting_approval',
     coverage: { kind: 'human_approval' },
   });
+
+const waitingActions = async (harness: FinancialHarness, count: number): Promise<ActionRow[]> => {
+  const waiting: ActionRow[] = [];
+  for (let index = 0; index < count; index += 1) waiting.push(await pendingAction(harness));
+  return waiting;
+};
+
+const pairedPhone = MessagingChannelIdSchema.parse(`mch_${'d'.repeat(32)}`);
+
+const pairPhone = (harness: FinancialHarness) =>
+  harness.write((context) => {
+    for (const definition of MESSAGING_PERSISTENCE_DEFINITIONS) {
+      harness.access.execute(context, definition.createStatement);
+    }
+    createPairedPhoneChannel(context, {
+      access: harness.access,
+      channelId: pairedPhone,
+      humanId: enrolledHuman,
+      name: PairedPhoneNameSchema.parse('Phone'),
+      link: {
+        phoneKey: PairedPhoneKeySchema.parse(`${'a'.repeat(42)}A`),
+        deviceTokenHash: PairedPhoneDeviceTokenHashSchema.parse(`${'b'.repeat(42)}A`),
+        relayCredentialHandle: RelayCredentialHandleSchema.parse(`rcr_${'c'.repeat(32)}`),
+      },
+      recordedAt: iso(financialStart),
+    });
+  });
+
+const stopAs = (principal: unknown, scope: EmergencyScope) => (harness: FinancialHarness) =>
+  stop(harness, stopInput(principal, scope, 'stop-key-1'));
+
+const stopFromPhone = (harness: FinancialHarness) =>
+  Effect.runPromise(
+    makeEmergencyStop(dependencies(harness)).emergencyStopFromPairedPhone({
+      humanId: enrolledHuman,
+      messagingChannelId: pairedPhone,
+      phoneName: 'Phone',
+      idempotencyKey: 'phone-stop-1',
+      callerRequestId: 'caller-phone-stop-1',
+    }),
+  );
 
 const installGlobalRoute = (harness: FinancialHarness) =>
   harness.write((context) =>
@@ -548,6 +600,30 @@ const stopAudits = (harness: FinancialHarness) =>
     "SELECT scope, event_type, actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.emergency.stopped' ORDER BY ordinal",
   );
 
+const endedAudits = async (harness: FinancialHarness) =>
+  (
+    await harness.query(
+      "SELECT scope, actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'action.execution.ended' ORDER BY json_extract(evidence_json, '$.actionId')",
+    )
+  ).map((row) => ({
+    scope: row.scope,
+    actorId: row.actor_id,
+    evidence: auditEvidence(row),
+  }));
+
+const endedByStop = (actionId: string, restrictionId: string) => ({
+  scope: 'default',
+  actorId: 'kernel',
+  evidence: {
+    actionId,
+    state: 'cancelled',
+    terminalCause: 'emergency_stop',
+    restrictionId,
+    executionPosture: 'verification_fixture',
+    stendarAttribution: { actorId: 'kernel', subjectCredentialIds: [] },
+  },
+});
+
 const auditEvidence = (row: Readonly<Record<string, unknown>> | undefined): unknown =>
   JSON.parse(String(row?.evidence_json));
 
@@ -623,12 +699,11 @@ describe('emergency stop transition', () => {
         restrictionId: result.restriction.id,
         scopeKey: 'global',
         authoritySource: 'emergency_grant',
-        cancelled: expectedIds.map((actionId) => ({
-          actionId,
-          executionPosture: 'verification_fixture',
-        })),
         stendarAttribution: { actorId: 'human-1', subjectCredentialIds: [] },
       });
+      expect(await endedAudits(harness)).toStrictEqual(
+        expectedIds.map((actionId) => endedByStop(actionId, result.restriction.id)),
+      );
     });
   });
 
@@ -673,7 +748,7 @@ describe('emergency stop transition', () => {
         await snapshot(executing.record.id),
         await snapshot(reconciling.record.id),
       ]).toStrictEqual(before);
-      expect(auditEvidence((await stopAudits(harness))[0])).toMatchObject({ cancelled: [] });
+      expect(await endedAudits(harness)).toStrictEqual([]);
     });
   });
 
@@ -941,6 +1016,51 @@ describe('emergency stop transition', () => {
     });
   });
 
+  it('stores the stop first and then its audit record and the actions it ends together or not at all', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      await waitingActions(harness, 3);
+      const before = await durableState(harness);
+      const counters = () => harness.query('SELECT next_ordinal FROM stendar_audit_chain_state');
+      const countersBefore = await counters();
+      const { resource, access } = harness;
+      let counted = 0;
+      const { emergencyStop } = makeEmergencyStop({
+        ...dependencies(harness),
+        resource: {
+          ...resource,
+          write: (operation) =>
+            resource.write((context) => {
+              access.execute(context, 'COMMIT');
+              return operation(context);
+            }),
+        },
+        access: {
+          ...access,
+          execute: (context, sql, parameters) => {
+            if (sql.startsWith('INSERT INTO stendar_audit_chain_state')) counted += 1;
+            if (counted === 3) {
+              throw new StorageTransactionError({ kind: 'operation-failed', cause: null });
+            }
+            access.execute(context, sql, parameters);
+          },
+        },
+      });
+
+      const answer = await Effect.runPromise(
+        Effect.result(emergencyStop(stopInput(agent, selfScope('agent-1'), 'stop-key-1'))),
+      );
+
+      expect(answer._tag).toBe('Failure');
+      expect(counted).toBe(3);
+      expect(await durableState(harness)).toMatchObject({
+        ...before,
+        restrictions: [{ scope_key: 'self:agent:agent-1' }],
+      });
+      expect(await counters()).toEqual(countersBefore);
+    });
+  });
+
   it('replays a repeated key as the recorded restriction with replayed true and null cancelled IDs and writes nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
@@ -1022,8 +1142,10 @@ describe('emergency stop transition', () => {
         expect(audits).toHaveLength(2);
         expect(auditEvidence(audits[1])).toMatchObject({
           restrictionId: again.restriction.id,
-          cancelled: [{ actionId: waiting.record.id }],
         });
+        expect(await endedAudits(harness)).toStrictEqual([
+          endedByStop(waiting.record.id, again.restriction.id),
+        ]);
         expect((await restrictionRows(harness)).map((row) => row.event)).toStrictEqual([
           'stop',
           'resume',
@@ -1286,6 +1408,46 @@ const modelCall = (
   model.lastResume.set(scope, model.resumeKeys.size);
   return { answer: 'resumed', writes: true };
 };
+
+describe('emergency stop over much waiting work', () => {
+  const stopRoutes = [
+    ['a human stops everything', stopAs(human, globalScope)],
+    ['an agent stops itself', stopAs(agent, selfScope('agent-1'))],
+    ['a paired phone stops everything', stopFromPhone],
+  ] as const;
+
+  it.each(stopRoutes)(
+    'takes effect when %s, and cancels every waiting action with an audit record that names the stop',
+    async (_route, send) => {
+      await withFinancialDatabase(async (harness) => {
+        await grantHumanStop(harness, globalScope);
+        await seedAgentInWorkspace(harness, 'agent-1', 'default');
+        await pairPhone(harness);
+        const waiting = await waitingActions(harness, 2_000);
+
+        const result = await send(harness);
+
+        if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
+        expect(result.cancelledActionIds).toStrictEqual(sortedIds(waiting));
+        expect(
+          await harness.query(
+            'SELECT state, terminal_cause, COUNT(*) AS actions FROM stendar_actions_records GROUP BY state, terminal_cause',
+          ),
+        ).toStrictEqual([
+          { state: 'cancelled', terminal_cause: 'emergency_stop', actions: waiting.length },
+        ]);
+        expect((await restrictionRows(harness)).map((row) => row.id)).toStrictEqual([
+          result.restriction.id,
+        ]);
+        expect(await stopAudits(harness)).toHaveLength(1);
+        expect(await endedAudits(harness)).toStrictEqual(
+          sortedIds(waiting).map((actionId) => endedByStop(actionId, result.restriction.id)),
+        );
+      });
+    },
+    60_000,
+  );
+});
 
 describe('emergency stop and resume replays', () => {
   it('answers every stop and resume as a reference model that replays a reused resume key while its scope is not stopped now does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
