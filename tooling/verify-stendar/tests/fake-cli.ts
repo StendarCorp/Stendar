@@ -53,6 +53,7 @@ const launch = (directory: string): number => {
   });
   if (fault === 'command overflow') process.stdout.write('x'.repeat(1_048_577));
   process.stdout.write(`fake ${launcher.slice(0, 2).join(' ')} started ${child.pid}\n`);
+  if (fault === 'startup timeout') child.ref();
   return exitStatus;
 };
 

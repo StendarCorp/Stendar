@@ -2198,6 +2198,7 @@ describe('verify-stendar verification launch groups', () => {
     { fault: 'stale record', error: 'stendar daemon start exited 4' },
     { fault: 'command overflow', error: 'product command output exceeded the byte limit' },
     { fault: 'log append', error: 'EISDIR' },
+    { fault: 'startup timeout', error: 'daemon start timed out' },
   ])(
     'accounts for a detached replacement after a production restart fails by $fault',
     async ({ fault, error }) => {
@@ -2213,6 +2214,9 @@ describe('verify-stendar verification launch groups', () => {
       try {
         const result = await runVerifier({
           ...groupInput(packageRoot, evidence, scratch),
+          ...(fault === 'startup timeout'
+            ? { startupTimeoutMs: 1_500, signal: AbortSignal.timeout(5_000) }
+            : {}),
           requiredEndStates: [],
           daemonEnvironment: {
             STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
