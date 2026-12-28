@@ -68,7 +68,11 @@ import {
 import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
 import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
-import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
+import {
+  openFakeCoinbaseWorld,
+  UnreleasedFront,
+  type FakeCoinbaseWorld,
+} from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
 import { productionScenarios } from './scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-driver.js';
@@ -226,6 +230,12 @@ interface ReleaseState {
   unresolved: boolean;
   refusedSignals: number[];
   leftRunning: number[];
+}
+
+function incompleteCleanup(state: ReleaseState): string | undefined {
+  if (state.unresolved) return 'incomplete daemon cleanup after an unresolved launch';
+  const pids = [...state.refusedSignals, ...state.leftRunning];
+  return pids.length ? 'incomplete daemon cleanup for PID ' + pids.join(', ') : undefined;
 }
 
 interface DaemonSlot {
@@ -748,7 +758,7 @@ export async function runVerifier(
       gateFailures,
     };
   }
-  if (state.unresolved || state.refusedSignals.length > 0 || state.leftRunning.length > 0) {
+  if (incompleteCleanup(state) !== undefined) {
     summary = {
       ...summary,
       result: 'failed',
@@ -889,6 +899,9 @@ interface GroupRun {
 
 function runGroup(run: GroupRun, group: LaunchGroup) {
   return Effect.gen(function* () {
+    const blocked = incompleteCleanup(run.state);
+    if (blocked !== undefined)
+      return yield* Effect.fail(new Error('installation blocked by ' + blocked));
     const state: ReleaseState = { unresolved: false, refusedSignals: [], leftRunning: [] };
     const outcome = yield* runGroupDaemon({ ...run, state }, group).pipe(
       Effect.ensuring(
@@ -1545,16 +1558,9 @@ function runProgram(
     for (const scenario of runnable) {
       const daemon = scenario.daemon;
       if (daemon.kind !== 'production-entry-fake-coinbase') continue;
-      const unresolved = [...state.refusedSignals, ...state.leftRunning];
-      if (state.unresolved || unresolved.length > 0) {
-        failScenario(
-          scenario,
-          state.unresolved
-            ? 'private mount blocked by incomplete daemon cleanup after an unresolved launch'
-            : `private mount blocked by incomplete daemon cleanup for PID ${unresolved.join(', ')}`,
-          scenarioResults,
-          true,
-        );
+      const blocked = incompleteCleanup(state);
+      if (blocked !== undefined) {
+        failScenario(scenario, 'private mount blocked by ' + blocked, scenarioResults, true);
         continue;
       }
       if (selection.hostRedirect.kind === 'unavailable') {
@@ -1567,65 +1573,71 @@ function runProgram(
       prepareScratchLayout(scenarioScratch);
       const worldDirectory = join(scenarioScratch, 'coinbase');
       mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
-      const opened = yield* defectOnRejection(
-        async (): Promise<
-          | { readonly kind: 'open'; readonly world: FakeCoinbaseWorld }
-          | { readonly kind: 'refused'; readonly detail: string }
-        > => {
-          try {
-            return {
-              kind: 'open',
-              world: await mount.open({
-                directory: worldDirectory,
-                exchangeConfiguration: daemon.coinbaseConfiguration,
-                elevate,
-                uid: process.getuid?.() ?? 0,
-                gid: process.getgid?.() ?? 0,
-                logPath: join(evidenceRoot, `${scenario.name}.coinbase.log`),
-                programPath: resolve(input.root, builtFakeCoinbaseFront),
-                signal,
-              }),
-            };
-          } catch (cause) {
-            return { kind: 'refused', detail: causeMessage(cause) };
-          }
-        },
-      );
-      if (opened.kind === 'refused') {
-        failScenario(
-          scenario,
-          `the fake Coinbase exchange did not open: ${opened.detail}`,
-          scenarioResults,
-          true,
-        );
-        continue;
-      }
-      const world = opened.world;
-      const group: LaunchGroup = {
-        kind: 'production-entry-fake-coinbase',
-        scenarios: [scenario],
-        scratchRoot: scenarioScratch,
-        launch: entrypoints.daemon,
-        namespace: {
-          world,
-          elevate,
-          launcherProgram: resolve(input.root, builtNamespaceDaemonLauncher),
-          launch: mount.launch,
-          directory: worldDirectory,
-        },
-        protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
-        logName: `${scenario.name}.daemon`,
-        startupNonce: randomUUID(),
-        environment: { NODE_EXTRA_CA_CERTS: world.caCertificatePath },
-        readCoinbaseRecord: () =>
-          Effect.runPromise(readCoinbaseFixtureRecord(world.stateDirectory)),
-        readCoinbaseOrders: () =>
-          Effect.runPromise(readCoinbaseFixtureOrders(world.stateDirectory)),
+      const unresolvedFront = (cause: unknown) => {
+        state.unresolved = true;
+        if (cause instanceof UnreleasedFront) state.leftRunning.push(...cause.pids);
       };
-      const result = yield* Effect.exit(runGroup(run, group)).pipe(
-        Effect.ensuring(defectOnRejection(() => world.close())),
+      yield* Effect.acquireUseRelease(
+        defectOnRejection(async () => {
+          try {
+            return await mount.open({
+              directory: worldDirectory,
+              exchangeConfiguration: daemon.coinbaseConfiguration,
+              elevate,
+              uid: process.getuid?.() ?? 0,
+              gid: process.getgid?.() ?? 0,
+              logPath: join(evidenceRoot, `${scenario.name}.coinbase.log`),
+              programPath: resolve(input.root, builtFakeCoinbaseFront),
+              signal,
+            });
+          } catch (cause) {
+            if (cause instanceof UnreleasedFront) unresolvedFront(cause);
+            failScenario(
+              scenario,
+              'the fake Coinbase exchange did not open: ' + causeMessage(cause),
+              scenarioResults,
+              true,
+            );
+            return undefined;
+          }
+        }),
+        (world) => {
+          if (!world) return Effect.void;
+          const group: LaunchGroup = {
+            kind: 'production-entry-fake-coinbase',
+            scenarios: [scenario],
+            scratchRoot: scenarioScratch,
+            launch: entrypoints.daemon,
+            namespace: {
+              world,
+              elevate,
+              launcherProgram: resolve(input.root, builtNamespaceDaemonLauncher),
+              launch: mount.launch,
+              directory: worldDirectory,
+            },
+            protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
+            logName: `${scenario.name}.daemon`,
+            startupNonce: randomUUID(),
+            environment: { NODE_EXTRA_CA_CERTS: world.caCertificatePath },
+            readCoinbaseRecord: () =>
+              Effect.runPromise(readCoinbaseFixtureRecord(world.stateDirectory)),
+            readCoinbaseOrders: () =>
+              Effect.runPromise(readCoinbaseFixtureOrders(world.stateDirectory)),
+          };
+          return Effect.map(Effect.exit(runGroup(run, group)), (result) =>
+            recordGroup(group, result),
+          );
+        },
+        (world) =>
+          defectOnRejection(async () => {
+            try {
+              await world?.close();
+            } catch (cause) {
+              unresolvedFront(cause);
+              throw cause;
+            }
+          }),
       );
-      recordGroup(group, result);
     }
     return groupFailed;
   });

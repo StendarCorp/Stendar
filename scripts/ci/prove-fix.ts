@@ -12,6 +12,7 @@ import { frozenInstall, runLogged } from './logged-run.ts';
 import { reviewReader, type ReviewReader } from './review-git.ts';
 import { mergedCheckoutInUse, withoutImplicitInstall } from './run-static-checks.ts';
 import {
+  checkedAssertions,
   pnpmIn,
   readTestRun,
   runTestFiles,
@@ -70,6 +71,7 @@ export const provedOrOutOfScope = (verdict: FixProofVerdict): boolean =>
 
 const provesFix = (entry: Pick<TestRecord, 'test' | 'base' | 'head'>) =>
   entry.test !== null &&
+  entry.test.trim().length > 0 &&
   entry.head === 'passed' &&
   entry.base.length === baseRunsRequired &&
   entry.base.every((outcome) => outcome === 'assertion-failed');
@@ -226,12 +228,16 @@ const keyOf = (entry: Pick<TestEntry, 'file' | 'test'>): string =>
 const failing = (outcome: TestOutcome): boolean => outcome !== 'passed' && outcome !== 'skipped';
 
 export function judgeFixProof({
-  head,
-  base,
+  head: candidate,
+  base: replays,
+  files = candidate.map(({ file }) => file),
 }: {
+  readonly files?: readonly string[];
   readonly head: readonly TestEntry[];
   readonly base: readonly (readonly TestEntry[])[];
 }): { readonly verdict: FixProofVerdict; readonly detail: string; readonly tests: TestRecord[] } {
+  const head = checkedAssertions(candidate);
+  const base = replays.map(checkedAssertions);
   const records = new Map<string, TestRecord>();
   const record = (entry: TestEntry): TestRecord =>
     records.get(keyOf(entry)) ?? {
@@ -259,6 +265,27 @@ export function judgeFixProof({
     return {
       verdict: 'head-fails',
       detail: `${headFailure.file}${headFailure.test ? ` > ${headFailure.test}` : ''} does not pass on the merged tree: ${headFailure.message ?? headFailure.outcome}`,
+      tests,
+    };
+  const missing = (expected: readonly string[], entries: readonly TestEntry[]) => {
+    const found = new Set(entries.map(({ file }) => file));
+    return (
+      entries.find(({ outcome }) => outcome === 'not-run')?.file ??
+      expected.find((file) => !found.has(file))
+    );
+  };
+  const absent = missing(files, head);
+  if (absent)
+    return { verdict: 'head-fails', detail: absent + ' has no merged-tree evidence', tests };
+  const [first = [], second = []] = base;
+  const repeats = first
+    .filter(({ outcome }) => outcome === 'assertion-failed')
+    .map(({ file }) => file);
+  const incomplete = missing(files, first) ?? missing(repeats, second);
+  if (incomplete)
+    return {
+      verdict: 'base-cannot-run',
+      detail: incomplete + ' has incomplete base evidence',
       tests,
     };
   const proof = tests.find(provesFix);
@@ -442,7 +469,7 @@ export function proveFix({
     );
     const repeat = scope.tests.filter((file) => failed.has(file));
     const second = repeat.length ? replay(repeat, 2) : [];
-    return outcome(judgeFixProof({ head: headRun, base: [first, second] }));
+    return outcome(judgeFixProof({ head: headRun, base: [first, second], files: scope.tests }));
   };
   const removeBase = () => {
     if (mergedCheckoutInUse(baseTree))

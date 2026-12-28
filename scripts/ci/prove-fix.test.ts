@@ -150,12 +150,13 @@ const totalTest = (expectation: string): string =>
   ].join('\n');
 
 describe('a fix proof runs the changed tests on the base and on the merged tree', () => {
-  it.each(['SIGTERM', 'SIGKILL'] as const)(
+  it.each(['SIGTERM', 'SIGKILL', 'normal exit'] as const)(
     'drains detached workspace fixtures before reclaiming a checkout on %s',
     async (signal) => {
       const repo = repository();
       const names = ['one', 'two'];
       const events = join(repo.evidenceDirectory, 'fixtures');
+      const finish = join(events, 'finish');
       mkdirSync(events);
       for (const name of names) {
         repo.write(
@@ -177,7 +178,9 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
               ) +
               "], { detached: true, stdio: 'ignore', env: {} });",
             'fixture.unref();',
-            'setTimeout(() => undefined, 20000);',
+            "import { existsSync } from 'node:fs';",
+            "import { setTimeout as wait } from 'node:timers/promises';",
+            `for(let i = 0; i < 400 && !existsSync(${JSON.stringify(finish)}); i++) await wait(50);`,
           ].join('\n'),
         );
       }
@@ -214,13 +217,15 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
         expect(owned()).toHaveLength(2);
         const fixtures = owned();
         expect(mergedCheckoutInUse(checkout)).toBe(true);
-        signalProcess(leader, signal);
+        if (signal === 'normal exit') writeFileSync(finish, '');
+        else signalProcess(leader, signal);
         const live = () => fixtures.some((fixture) => processRunning(fixture));
         await expect
           .poll(() => !live() || !mergedCheckoutInUse(checkout), { timeout: 10_000 })
           .toBe(true);
         expect(live()).toBe(false);
-        expect((await exited).code).not.toBe(0);
+        if (signal === 'normal exit') expect((await exited).code).toBe(0);
+        else expect((await exited).code).not.toBe(0);
         await expect.poll(() => mergedCheckoutInUse(checkout)).toBe(false);
       } finally {
         for (const fixture of owned()) signalProcess(fixture, 'SIGKILL');

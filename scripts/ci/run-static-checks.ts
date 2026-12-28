@@ -234,6 +234,7 @@ export const mergedCheckoutInUse = (directory: string): boolean => {
   const owners = ['static-owner', 'proof-owner'].map((name) => join(parent, name));
   return (
     owners.some((owner) => existsSync(owner) && !deadOwner(owner)) ||
+    proofLanes.some((lane) => existsSync(join(parent, 'active-group-' + lane + '.owner'))) ||
     ['tests', 'checks', ...proofLanes].some((lane) =>
       groupInUse(join(parent, 'active-group-' + lane)),
     )

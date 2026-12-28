@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { Schema } from 'effect';
 
 import { holdTermination } from '../../control/src/resources/termination.ts';
-import { ownerRecord, proofLanes, runInCheckout } from './run-static-checks.ts';
+import { runWorkspace } from './proof-worker.ts';
+import { ownerRecord, proofLanes } from './run-static-checks.ts';
 import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { runLogged } from './logged-run.ts';
 
@@ -87,6 +88,26 @@ function entryOf(file: string, assertion: FileResult['assertionResults'][number]
   };
 }
 
+export function checkedAssertions(entries: readonly TestEntry[]): TestEntry[] {
+  return [...Map.groupBy(entries, (entry) => entry.file)].flatMap(([file, rows]): TestEntry[] => {
+    const seen = new Set<string>();
+    for (const { test } of rows) {
+      if (test === null) continue;
+      if (!test.trim() || seen.has(test))
+        return [
+          {
+            file,
+            test: null,
+            outcome: 'not-run',
+            message: 'Vitest reported a blank or duplicate assertion name',
+          },
+        ];
+      seen.add(test);
+    }
+    return rows;
+  });
+}
+
 function entriesOf(file: string, results: readonly FileResult[]): readonly TestEntry[] {
   const [result, ...others] = results;
   if (result === undefined)
@@ -96,6 +117,15 @@ function entriesOf(file: string, results: readonly FileResult[]): readonly TestE
       { file, test: null, outcome: 'error', message: `Vitest reported it ${results.length} times` },
     ];
   const tests = result.assertionResults.map((assertion) => entryOf(file, assertion));
+  if (!tests.length && !result.message.trim())
+    return [
+      {
+        file,
+        test: null,
+        outcome: 'not-run',
+        message: 'Vitest reported no assertions or diagnostic',
+      },
+    ];
   const unexplained =
     result.status === 'failed' &&
     !result.assertionResults.some((assertion) => assertion.status === 'failed');
@@ -131,7 +161,7 @@ export function readTestRun({ tree, files, report, status }: ReportInput): TestR
     status,
     reported: true,
     anyFailed: testResults.some((result) => result.status === 'failed'),
-    entries: files.flatMap((file) => entriesOf(file, byFile.get(file) ?? [])),
+    entries: checkedAssertions(files.flatMap((file) => entriesOf(file, byFile.get(file) ?? []))),
   };
 }
 
@@ -212,11 +242,7 @@ export function runTestFiles(
   env: NodeJS.ProcessEnv,
 ): readonly TestRun[] {
   const commands = testCommands(tree, files, report);
-  if (commands.length <= 1)
-    return commands.map((command) => {
-      const { status } = pnpmIn(command.args, env)({ tree: command.cwd, log });
-      return readTestRun({ tree, files: command.files, report: command.report, status });
-    });
+  if (!commands.length) return [];
   const result = runLogged({
     log,
     append: true,
@@ -251,27 +277,20 @@ async function runWorkspaces(report: string, files: readonly string[]) {
   try {
     const commands = testCommands(process.cwd(), files, report);
     const pending = commands.entries();
-    const statuses: (number | null)[] = [];
+    const statuses: number[] = [];
     const workers = await Promise.allSettled(
       proofLanes.map(async (lane) => {
         for (const [index, command] of pending) {
-          controller.signal.throwIfAborted();
-          statuses[index] = await runInCheckout({
-            name: command.cwd,
-            command: 'corepack',
-            args: ['pnpm', ...command.args],
-            cwd: command.cwd,
-            env: process.env,
-            active: join(directory, 'active-group-' + lane),
-            signal: controller.signal,
-            stdio: ['ignore', 2, 2],
-          });
+          statuses[index] = await runWorkspace(
+            command,
+            join(directory, 'active-group-' + lane),
+            controller.signal,
+          );
         }
       }),
     );
     for (const worker of workers) if (worker.status === 'rejected') throw worker.reason;
     controller.signal.throwIfAborted();
-    if (statuses.includes(null)) throw new Error('A workspace test command did not exit normally');
     process.stdout.write(JSON.stringify(statuses));
   } finally {
     hold.release();
