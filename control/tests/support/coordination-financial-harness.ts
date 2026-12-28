@@ -7,6 +7,7 @@ import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assemb
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
+  EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
   EMERGENCY_PERSISTENCE_DEFINITIONS,
   EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
 } from '@stendar/control/authority/emergency/assembly';
@@ -138,6 +139,9 @@ export const withFinancialDatabase = async <A>(
               ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
+            }
+            for (const statement of EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION.statements) {
+              access.execute(context, statement);
             }
             commitEnrollmentHuman(context, {
               access,

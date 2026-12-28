@@ -8,11 +8,7 @@ import type {
   PlanDraft,
   StoredPlan,
 } from '@stendar/control/actions';
-import {
-  createActionRecord,
-  transitionAction,
-  type ActionRow,
-} from '@stendar/control/actions/assembly';
+import { createActionRecord, type ActionRow } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   CapabilityControlsDocumentSchema,
@@ -78,6 +74,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { moveAfterStopCheck } from './support/stop-check.js';
 import { matching } from '../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -277,7 +274,7 @@ const humanApprovedAction = async (
     coverageCutoff: 0,
   });
   return harness.write((context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: harness.access,
       actionId: pending.record.id,
       expectedVersion: pending.record.version,

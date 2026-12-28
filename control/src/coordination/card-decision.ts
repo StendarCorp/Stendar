@@ -262,9 +262,8 @@ const answerOnContext = (
     appendAudit: input.appendAudit,
     proposal,
     plan: precondition.plan,
-    outcome,
+    verdict: precondition.verdict,
     approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
     humanId: assignment.assignedHumanId,
     proof: {
       kind: 'agent_app_card',

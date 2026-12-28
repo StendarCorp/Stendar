@@ -100,6 +100,7 @@ import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { createStopTables } from '../../../../control/tests/support/stop-check.js';
 import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
@@ -247,6 +248,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
+            createStopTables(context, access);
             resource
               .writeTransaction(context)
               .execute(
@@ -826,13 +828,13 @@ describe('authority emergency resume', () => {
     await withDatabase(async (harness) => {
       const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
       await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      const cancelled = await seedStopCancelledAction(harness);
       await stop(harness, {
         actor: human,
         scope: globalScope,
         authority: { kind: 'emergency_grant', grantId: stopGrant.id },
         idempotencyKey: 'idem-stop-global',
       });
-      const cancelled = await seedStopCancelledAction(harness);
       const before = await tableContents(harness);
       expect(Object.keys(before)).toStrictEqual(
         matching.arrayContaining([

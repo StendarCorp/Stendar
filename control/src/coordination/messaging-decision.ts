@@ -38,7 +38,7 @@ import type {
   FinancialCoordinationDependencies,
   TrustedFinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import { commitProposalDecision, deviceDecisionPreconditions } from './proposal-decision.js';
 
 export type MessagingTap =
   | {
@@ -215,7 +215,7 @@ export const decideMessagingTap = (
   }
   const outcome = reference.outcome === 'approve' ? 'approved_once' : 'rejected';
   const proposal = { action, assignment };
-  const precondition = proposalDecisionPreconditions(context, {
+  const precondition = deviceDecisionPreconditions(context, {
     dependencies,
     proposal,
     humanId: reference.humanId,
@@ -236,6 +236,7 @@ export const decideMessagingTap = (
     case 'assignment_stale':
       return refused('binding_mismatch');
     case 'emergency_stop':
+    case 'stop_unreadable':
     case 'policy_denied':
       return decidedNothing('not_allowed');
   }
@@ -244,9 +245,8 @@ export const decideMessagingTap = (
     appendAudit: input.appendAudit,
     proposal,
     plan: precondition.plan,
-    outcome,
+    verdict: precondition.verdict,
     approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
     humanId: reference.humanId,
     proof: {
       kind: 'messaging',
