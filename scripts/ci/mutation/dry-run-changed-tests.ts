@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
-import { relative } from 'node:path';
+import { matchesGlob, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changedFiles } from '../select-scope.ts';
 import { testsAffectedBy } from './changed-tests.ts';
 import { filesMissingFromDryRun, sliceTestFiles } from './dry-run-files.ts';
 import { dryRunReport } from './dry-run-reporter.ts';
+import { selectedMutationSlice } from './slices.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -28,17 +29,29 @@ const [baseArgument, headArgument, shardArgument] = process.argv.slice(2);
 const range = { base: commit(baseArgument, 'base'), head: commit(headArgument, 'head') };
 const shard = shardOf(shardArgument);
 
+const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+  .split('\0')
+  .filter(Boolean);
+const { slice } = selectedMutationSlice();
 const affected = testsAffectedBy({
   changed: changedFiles(range),
-  files: execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean),
+  files,
   read: (file) => readFileSync(file, 'utf8'),
-  sliceTests: (await sliceTestFiles()).map((file) => relative(root, file)),
+  sliceTests: files.filter((file) => slice.tests.some((pattern) => matchesGlob(file, pattern))),
 });
-const selected = affected.filter((_, position) => position % shard.count === shard.index - 1);
+const inMutationRun = new Set((await sliceTestFiles()).map((file) => relative(root, file)));
+const runnable = affected.filter((file) => inMutationRun.has(file));
+const leftOut = affected.filter((file) => !inMutationRun.has(file));
+const selected = runnable.filter((_, position) => position % shard.count === shard.index - 1);
 
 process.stdout.write(
-  `This change affects ${String(affected.length)} test files of the mutation run. Shard ${String(shardArgument)} runs ${String(selected.length)} of them.\n${selected.map((file) => `${file}\n`).join('')}`,
+  `This change affects ${String(runnable.length)} test files of the mutation run. Shard ${String(shardArgument)} runs ${String(selected.length)} of them.\n${selected.map((file) => `${file}\n`).join('')}`,
 );
+if (leftOut.length > 0) {
+  process.stdout.write(
+    `::warning::Nothing was run for ${leftOut.join(', ')}. This change affects these test files, but every mutation run leaves them out.\n`,
+  );
+}
 
 if (selected.length > 0) {
   const pnpm = (...command: readonly string[]) =>

@@ -10,6 +10,7 @@ import { sliceSetting } from './slices.ts';
 const program = fileURLToPath(new URL('dry-run-changed-tests.ts', import.meta.url));
 const versionTest = 'interfaces/cli/tests/release-version.test.ts';
 const termsTest = 'interfaces/cli/tests/proposal-terms.test.ts';
+const leftOutTest = 'interfaces/cli/tests/acceptance-proof.test.ts';
 
 const pnpmStandIn = `#!/usr/bin/env node
 const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
@@ -131,7 +132,22 @@ describe('the pull request run of changed CLI tests in the mutation setup', () =
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('This change affects 0 test files');
+    expect(result.stdout).not.toContain('::warning::');
     expect(result.strykerRuns).toEqual([]);
+  }, 60_000);
+
+  it('warns that it ran nothing for a changed test every mutation run leaves out, and still runs the others', () => {
+    const only = commit({ [leftOutTest]: 'after' });
+    const alone = run({ base, head: only });
+    expect(alone.status).toBe(0);
+    expect(alone.stdout).toContain(`::warning::Nothing was run for ${leftOutTest}.`);
+    expect(alone.strykerRuns).toEqual([]);
+
+    const both = run({ base, head: commit({ [versionTest]: 'after' }), ran: [versionTest] });
+    expect(both.status).toBe(0);
+    expect(both.stdout).toContain(`::warning::Nothing was run for ${leftOutTest}.`);
+    expect(both.strykerRuns).toHaveLength(1);
+    expect(both.strykerRuns[0]).toContain(`"--testFiles","${versionTest}"]`);
   }, 60_000);
 
   it('fails when the affected tests cannot be determined', () => {
