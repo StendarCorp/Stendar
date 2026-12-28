@@ -5,7 +5,9 @@ import { ConsoleLogger, type Logger } from '@stendar/core';
 import {
   RELAY_PATH,
   RELAY_REFUSAL_CLOSE_CODES,
+  mailboxRoutingKey,
   parseRelayClientMessage,
+  readRelayRoutingKey,
   registrationMailboxId,
   relayNoticeText,
   type MailboxId,
@@ -13,6 +15,7 @@ import {
   type RelayRefusalCode,
   type RelayRegistration,
   type RelayRole,
+  type RelayRoutingKeyReading,
 } from '@stendar/relay-protocol';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
@@ -22,7 +25,8 @@ import type { RelayConfig } from './config.js';
 import { connectionLimits } from './connection-limits.js';
 import { relayEdgePolicy } from './edge.js';
 import { answerHealthCheck } from './health.js';
-import { requestPathname, servePage } from './page.js';
+import { requestPathname, requestQuery, servePage } from './page.js';
+import { refusedKeyLog } from './refused-keys.js';
 
 export interface RunningRelay {
   readonly port: number;
@@ -39,6 +43,7 @@ type ConnectionState =
 
 interface Connection {
   readonly socket: WebSocket;
+  readonly routingKey: RelayRoutingKeyReading;
   state: ConnectionState;
   lastActivityAt: number;
   frameAllowance: number;
@@ -75,6 +80,7 @@ export const startRelay = async (options: {
   const mailboxes = new Map<MailboxId, Map<RelayRole, Connection>>();
   const connections = new Set<Connection>();
   const limiter = connectionLimits({ limits, trustedProxies: config.trustedProxies, clock });
+  const refusedKeys = refusedKeyLog({ logger, clock });
   const refusedSockets = new WeakSet<Duplex>();
 
   const refuseSocket = (socket: Duplex, status: HttpRefusal): void => {
@@ -148,8 +154,18 @@ export const startRelay = async (options: {
     else refuse(connection, verdict);
   };
 
-  const judge = async (registration: RelayRegistration): Promise<'admitted' | RelayRefusalCode> => {
+  const namesMailbox = (reading: RelayRoutingKeyReading, mailboxId: MailboxId): boolean =>
+    reading.kind === 'key' && reading.key === mailboxRoutingKey(mailboxId);
+
+  const judge = async (
+    connection: Connection,
+    registration: RelayRegistration,
+  ): Promise<'admitted' | RelayRefusalCode> => {
     if ((await registrationMailboxId(registration)) !== registration.mailboxId) {
+      return 'MAILBOX_MISMATCH';
+    }
+    if (!namesMailbox(connection.routingKey, registration.mailboxId)) {
+      if (connection.state.kind === 'registering') refusedKeys.record(connection.routingKey);
       return 'MAILBOX_MISMATCH';
     }
     if (registration.role === 'device') return 'admitted';
@@ -163,7 +179,7 @@ export const startRelay = async (options: {
       return;
     }
     connection.state = { kind: 'registering' };
-    settle(connection, parsed.registration, await judge(parsed.registration));
+    settle(connection, parsed.registration, await judge(connection, parsed.registration));
   };
 
   const fail = (connection: Connection): void => {
@@ -248,10 +264,11 @@ export const startRelay = async (options: {
     perMessageDeflate: false,
   });
 
-  const accept = (socket: WebSocket): void => {
+  const accept = (socket: WebSocket, request: IncomingMessage): void => {
     const now = clock.now();
     const connection: Connection = {
       socket,
+      routingKey: readRelayRoutingKey(requestQuery(request)),
       state: { kind: 'awaiting-registration' },
       lastActivityAt: now,
       frameAllowance: limits.maxFramesPerSecond,
@@ -390,6 +407,7 @@ export const startRelay = async (options: {
       connection.socket.close(1_001, 'SHUTTING_DOWN');
     }
     await closing;
+    refusedKeys.flush();
     logger.info('relay stopped');
   };
   let stopping: Promise<void> | undefined;
