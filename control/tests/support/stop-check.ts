@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3-multiple-ciphers';
 import type { ActionId } from '@stendar/control/actions';
 import {
   transitionAction,
@@ -59,4 +60,23 @@ export const damageStopFacts = async (
   await harness.execute('PRAGMA ignore_check_constraints = ON');
   await harness.execute(change, parameters);
   await harness.execute('PRAGMA ignore_check_constraints = OFF');
+};
+
+export const hideFromIndex = async (
+  harness: Pick<FinancialHarness, 'query'>,
+  index: string,
+  kept: string,
+): Promise<void> => {
+  const [stored] = await harness.query('SELECT sql FROM sqlite_schema WHERE name = ?', [index]);
+  const [opened] = await harness.query("SELECT file FROM pragma_database_list WHERE name = 'main'");
+  const statement = String(stored?.['sql']);
+  const database = new Database(String(opened?.['file'])).unsafeMode();
+  try {
+    database.exec(`DROP INDEX ${index}`);
+    database.exec(`${statement} ${kept}`);
+    database.pragma('writable_schema = ON');
+    database.prepare('UPDATE sqlite_schema SET sql = ? WHERE name = ?').run(statement, index);
+  } finally {
+    database.close();
+  }
 };

@@ -10,7 +10,11 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import { stopHolding, type NotStopped } from '../authority/emergency/assembly.js';
+import {
+  EmergencyStoredFactError,
+  stopHolding,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -401,6 +405,18 @@ export const proposalDecisionPreconditions = (
       notStopped: hold.notStopped,
     },
   };
+};
+
+export const deviceDecisionPreconditions = (
+  context: TransactionContext,
+  input: Parameters<typeof proposalDecisionPreconditions>[1],
+): ProposalDecisionPrecondition | { readonly kind: 'stop_unreadable' } => {
+  try {
+    return proposalDecisionPreconditions(context, input);
+  } catch (error) {
+    if (error instanceof EmergencyStoredFactError) return { kind: 'stop_unreadable' };
+    throw error;
+  }
 };
 
 const decisionRecord = (

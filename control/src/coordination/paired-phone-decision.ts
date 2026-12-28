@@ -63,7 +63,7 @@ import {
   type FinancialCoordinationDependencies,
   type FinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import { commitProposalDecision, deviceDecisionPreconditions } from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
   readonly stop: EmergencyStop;
@@ -566,7 +566,7 @@ export const makePairedPhoneDecisionPrograms = (
               return refusal('stale');
             }
             const decided = outcome === 'approve' ? 'approved_once' : 'rejected';
-            const precondition = proposalDecisionPreconditions(context, {
+            const precondition = deviceDecisionPreconditions(context, {
               dependencies,
               proposal,
               humanId: serving.phone.humanId,
@@ -586,6 +586,7 @@ export const makePairedPhoneDecisionPrograms = (
               case 'assignment_stale':
                 return refusal('stale');
               case 'emergency_stop':
+              case 'stop_unreadable':
               case 'policy_denied':
                 return refusal('not_allowed');
             }

@@ -121,6 +121,7 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { matching } from '../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -621,6 +622,23 @@ const referenceOf = (message: SentMessage, outcome: 'approve' | 'reject'): strin
   return reference;
 };
 
+const recordSelfStop = (harness: Harness) =>
+  harness.financial.write((context) =>
+    recordStopEvent(context, {
+      access: harness.financial.access,
+      scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
+      actor: { principalKind: 'agent', principalId: 'agent-1' },
+      authority: { kind: 'derived_self_stop' },
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest: 'f'.repeat(64),
+        idempotencyKey: 'self-stop-1',
+        callerRequestId: 'caller-self-stop-1',
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
+
 const tapsOf = async (
   harness: Harness,
   taps: readonly MessagingTap[],
@@ -637,27 +655,24 @@ const tapsOf = async (
   return committed.taps.map((tap) => tap.result);
 };
 
-const tap = async (
-  harness: Harness,
-  input: {
-    readonly reference: string;
-    readonly messageId: TelegramMessageId;
-    readonly platformUserId?: number;
-    readonly chatId?: number;
-  },
-): Promise<MessagingDecisionResult> => {
-  const [result] = await tapsOf(harness, [
-    {
-      kind: 'decision',
-      callbackQueryId: TelegramCallbackQueryIdSchema.parse(
-        `query-${String(harness.nextUpdateId())}`,
-      ),
-      platformUserId: TelegramUserIdSchema.parse(input.platformUserId ?? enrolledUser),
-      chatId: TelegramChatIdSchema.parse(input.chatId ?? enrolledChat),
-      messageId: input.messageId,
-      reference: MessagingDecisionReferenceSchema.parse(input.reference),
-    },
-  ]);
+interface TapInput {
+  readonly reference: string;
+  readonly messageId: TelegramMessageId;
+  readonly platformUserId?: number;
+  readonly chatId?: number;
+}
+
+const tapFrom = (harness: Harness, input: TapInput): MessagingTap => ({
+  kind: 'decision',
+  callbackQueryId: TelegramCallbackQueryIdSchema.parse(`query-${String(harness.nextUpdateId())}`),
+  platformUserId: TelegramUserIdSchema.parse(input.platformUserId ?? enrolledUser),
+  chatId: TelegramChatIdSchema.parse(input.chatId ?? enrolledChat),
+  messageId: input.messageId,
+  reference: MessagingDecisionReferenceSchema.parse(input.reference),
+});
+
+const tap = async (harness: Harness, input: TapInput): Promise<MessagingDecisionResult> => {
+  const [result] = await tapsOf(harness, [tapFrom(harness, input)]);
   if (result === undefined) throw new Error('expected a tap result');
   return result;
 };
@@ -1625,21 +1640,7 @@ describe('messaging channel decisions', () => {
       await enableApprovals(harness);
       const action = await harness.propose('stopped');
       const delivered = await deliverOnce(harness);
-      await harness.financial.write((context) =>
-        recordStopEvent(context, {
-          access: harness.financial.access,
-          scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
-          actor: { principalKind: 'agent', principalId: 'agent-1' },
-          authority: { kind: 'derived_self_stop' },
-          idempotency: {
-            workspaceId: 'default',
-            operationContractDigest: 'f'.repeat(64),
-            idempotencyKey: 'self-stop-1',
-            callerRequestId: 'caller-self-stop-1',
-          },
-          recordedAt: iso(financialStart),
-        }),
-      );
+      await recordSelfStop(harness);
       return {
         stopped: await tap(harness, {
           reference: referenceOf(sentFor(delivered, action), 'approve'),
@@ -1651,6 +1652,38 @@ describe('messaging channel decisions', () => {
 
     expect(result.stopped).toEqual({ kind: 'not_allowed' });
     expect(result.action.record.state).toBe('awaiting_approval');
+  });
+
+  it('refuses an Approve tap beside a stop that cannot be read, and still applies the Reject tap behind it in the batch', async () => {
+    const result = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const approved = await harness.propose('approved');
+      const rejected = await harness.propose('rejected');
+      const delivered = await deliverOnce(harness);
+      await recordSelfStop(harness);
+      await damageStopFacts(
+        harness.financial,
+        `UPDATE ${restrictionsTable} SET actor_kind = 'x'`,
+        [],
+      );
+      const press = (action: ActionRow, button: 'approve' | 'reject') =>
+        tapFrom(harness, {
+          reference: referenceOf(sentFor(delivered, action), button),
+          messageId: sentFor(delivered, action).messageId,
+        });
+      return {
+        taps: await tapsOf(harness, [press(approved, 'approve'), press(rejected, 'reject')]),
+        approved: await actionOf(harness, approved),
+        rejected: await actionOf(harness, rejected),
+      };
+    });
+
+    expect(result.taps).toMatchObject([
+      { kind: 'not_allowed' },
+      { kind: 'decided', outcome: 'rejected' },
+    ]);
+    expect(result.approved.record.state).toBe('awaiting_approval');
+    expect(result.rejected.record).toMatchObject({ state: 'denied', terminalCause: 'rejected' });
   });
 
   it('retires a reference that an earlier runtime instance issued', async () => {

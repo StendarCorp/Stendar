@@ -37,7 +37,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
-import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
+import { damageStopFacts, hideFromIndex, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import {
   iso,
@@ -817,6 +817,57 @@ describe('emergency stop transition', () => {
       });
     },
   );
+
+  it('fails and writes nothing when a used key finds a lifted stop because the index of resumes lacks the resume', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      const input = stopInput(human, globalScope, 'stop-key-1');
+      await stop(harness, input);
+      await resume(harness, globalScope, 'resume-key-1');
+      await pendingAction(harness);
+      await hideFromIndex(harness, `${restrictionsTable}_resume`, 'AND sequence < 2');
+      const before = await durableState(harness);
+
+      expect(await attemptStop(harness, input)).toMatchObject(unreadableStop);
+
+      expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('reads the stops by their numbers, whatever order the table stores them in', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await resume(harness, globalScope, 'resume-key-1');
+      const again = await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+      if (again.kind !== 'stopped') throw new Error(`expected a stop ${again.kind}`);
+      await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET rowid = 10 - sequence`, []);
+
+      const listed = await harness.write((context) =>
+        listActiveRestrictions(context, { access: harness.access }),
+      );
+
+      expect(listed.map(({ id }) => id)).toStrictEqual([again.restriction.id]);
+    });
+  });
+
+  it('lists a stop in force and denies a proposal under it although the index of scopes lacks it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await grantHumanStop(harness, globalScope);
+      const stopped = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
+      await hideFromIndex(harness, `${restrictionsTable}_scope`, 'WHERE sequence < 1');
+
+      const listed = await harness.write((context) =>
+        listActiveRestrictions(context, { access: harness.access }),
+      );
+      const denied = await propose(harness, agent, 'proposal-key-1');
+
+      expect(listed.map(({ id }) => id)).toStrictEqual([stopped.restriction.id]);
+      expect(denied.record).toMatchObject({ state: 'denied', terminalCause: 'emergency_stop' });
+    });
+  });
 
   it('returns idempotency-mismatch and writes nothing when a key is reused for another scope', async () => {
     await withFinancialDatabase(async (harness) => {

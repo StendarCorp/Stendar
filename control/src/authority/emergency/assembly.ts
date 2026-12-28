@@ -528,8 +528,9 @@ const readEvents = (
   access: EmergencyPersistenceAccess,
 ): readonly EmergencyEvent[] => {
   const events = access
-    .queryRows(context, `SELECT ${eventColumns} FROM ${restrictionsTable} ORDER BY sequence`)
-    .map(eventFromRow);
+    .queryRows(context, `SELECT ${eventColumns} FROM ${restrictionsTable} NOT INDEXED`)
+    .map(eventFromRow)
+    .toSorted((one, other) => one.sequence - other.sequence);
   const misnumbered = events.find((event, index) => event.sequence !== index + 1);
   if (misnumbered === undefined) return events;
   throw new EmergencyStoredFactError({ fact: 'restriction', id: misnumbered.id });
@@ -903,10 +904,15 @@ export const lookupStopEvent = (
     throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
   }
   if (found !== null) {
-    readEvents(context, input.access);
-    return found.scopeKey === scopeKey
-      ? { kind: 'recorded', restriction: found }
-      : { kind: 'bound-to-other-scope' };
+    const lifted = readEvents(context, input.access).some(
+      (event) =>
+        event.event === 'resume' &&
+        event.scopeKey === found.scopeKey &&
+        event.sequence > found.sequence,
+    );
+    if (found.scopeKey !== scopeKey) return { kind: 'bound-to-other-scope' };
+    if (lifted) throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
+    return { kind: 'recorded', restriction: found };
   }
   return stopKeyUsedAtOtherScope(context, { ...input, scopeKey })
     ? { kind: 'bound-to-other-scope' }

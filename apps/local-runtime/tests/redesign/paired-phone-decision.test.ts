@@ -99,6 +99,10 @@ import {
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
 import {
+  damageStopFacts,
+  restrictionsTable,
+} from '../../../../control/tests/support/stop-check.js';
+import {
   USER_PRESENT_FLAG,
   newPhoneAuthenticator,
   type PhoneAuthenticator,
@@ -1125,6 +1129,36 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
 
     expect(result.decided).toEqual({ kind: 'not_allowed' });
     expect(result.action.record.state).toBe('awaiting_approval');
+  });
+
+  it('refuses an approval beside a stop that cannot be read, and still takes a rejection', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      await resumeEverything(harness);
+      const action = await harness.propose('unreadable');
+      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      await damageStopFacts(
+        harness.financial,
+        `UPDATE ${restrictionsTable} SET actor_id = '' WHERE sequence = 1`,
+        [],
+      );
+
+      return {
+        approved: await confirm(harness, { ...challenge }),
+        waiting: await actionOf(harness, action),
+        rejected: await decide(harness, { action, outcome: 'reject' }),
+        action: await actionOf(harness, action),
+      };
+    });
+
+    expect(result.approved).toEqual({ kind: 'not_allowed' });
+    expect(result.waiting.record.state).toBe('awaiting_approval');
+    expect(result.rejected).toMatchObject({ kind: 'decided', outcome: 'rejected' });
+    expect(result.action.record.state).toBe('denied');
   });
 
   it('refuses every decision from a revoked phone', async () => {
