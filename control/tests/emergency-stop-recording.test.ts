@@ -200,7 +200,7 @@ describe('recording an emergency stop', () => {
           'stendar_audit_chain_state',
         ];
         const access = usingOnly(harness.access, {
-          reads: [...own, 'stendar_authority_emergency_restrictions_resume', ...permissionTables],
+          reads: [...own, ...permissionTables],
           writes: own,
         });
 

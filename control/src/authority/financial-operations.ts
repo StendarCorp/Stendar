@@ -609,11 +609,12 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
-    3,
+    4,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
+    needs_new_stop: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
@@ -1445,6 +1446,7 @@ export interface FinancialAuthorityOperationDependencies {
         readonly coversUnlistedActions: null;
         readonly replayed: true;
       }
+    | { readonly kind: 'needs_new_stop'; readonly scopeKey: string }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
     | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' }

@@ -114,6 +114,7 @@ type Step =
       readonly disturbed?: boolean;
     }
   | { readonly step: 'resume'; readonly scope: EmergencyScope }
+  | { readonly step: 'repeat a stop'; readonly pick: number }
   | { readonly step: 'end held work'; readonly restarted: boolean }
   | { readonly step: 'propose'; readonly agent: Agent; readonly venue: Venue }
   | { readonly step: 'approve' | 'start' | 'send'; readonly pick: number }
@@ -142,6 +143,7 @@ interface ExpectedEvent {
   readonly event: 'stop' | 'resume';
   readonly scope: EmergencyScope;
   readonly id: string;
+  readonly key: string;
   readable: boolean;
 }
 
@@ -450,7 +452,7 @@ const runSequence = (steps: readonly Step[]) =>
         const record = async (): Promise<string> => {
           if (!step.cancels) {
             const id = await recordStopAlone(harness, scope, key);
-            events.push({ event: 'stop', scope, readable: true, id });
+            events.push({ event: 'stop', scope, readable: true, id, key });
             return id;
           }
           const during =
@@ -460,7 +462,7 @@ const runSequence = (steps: readonly Step[]) =>
           const stopped = await stop(during, stopInput(human, scope, key));
           if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
           const { id } = stopped.restriction;
-          events.push({ event: 'stop', scope, readable: true, id });
+          events.push({ event: 'stop', scope, readable: true, id, key });
           expect(stopped.cancelledActionIds).toEqual(endHeld((action) => covers(scope, action)));
           expect(stopped.coversUnlistedActions).toBe(
             actions.some((action) => isOpen(action) && !(readable && action.numbered)),
@@ -489,8 +491,26 @@ const runSequence = (steps: readonly Step[]) =>
         expect(answer.kind).toBe(stopped ? 'resumed' : 'not_stopped');
         if (answer.kind === 'resumed') {
           const { id } = answer.restriction;
-          events.push({ event: 'resume', scope: step.scope, readable: true, id });
+          events.push({ event: 'resume', scope: step.scope, readable: true, id, key });
         }
+      } else if (step.step === 'repeat a stop') {
+        const stops = events.filter(({ event }) => event === 'stop');
+        const repeated = stops[step.pick % Math.max(stops.length, 1)];
+        if (repeated === undefined) continue;
+        const repeat = () => stop(harness, stopInput(human, repeated.scope, repeated.key));
+        if (!readable) {
+          if (repeated.readable) await unreadable('restriction', repeat);
+          continue;
+        }
+        const scopeKey = emergencyScopeKey(repeated.scope);
+        const latest = events.findLast(({ scope }) => emergencyScopeKey(scope) === scopeKey);
+        const recorded = await harness.query(`SELECT id FROM ${restrictions}`);
+        expect(await repeat()).toMatchObject(
+          latest?.event === 'stop'
+            ? { kind: 'stopped', restriction: { id: latest.id }, replayed: true }
+            : { kind: 'needs_new_stop', scopeKey },
+        );
+        expect(await harness.query(`SELECT id FROM ${restrictions}`)).toEqual(recorded);
       } else if (step.step === 'end held work') {
         if (step.restarted) stoppedWork = makeStoppedWork(harness);
         await Effect.runPromise(stoppedWork.endHeldWork);
@@ -770,6 +790,10 @@ const stepOf: fc.Arbitrary<Step> = fc.oneof(
       agent: fc.constantFrom(...agents),
       venue: fc.constantFrom(...venues),
     }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({ step: fc.constant('repeat a stop'), pick: fc.nat({ max: 7 }) }),
   },
   {
     weight: 8,

@@ -201,7 +201,7 @@ Before accepting an offer, the agent reads it with `stendar_query` of `identity.
 
 For each new proposal, cancellation, connection request, control request or emergency stop, use a new `idempotencyKey` of at most 128 characters. Start with an ASCII letter or digit. The remaining characters can be ASCII letters, digits, `.`, `_`, `:`, `@` or `-`.
 
-If you lose an answer, [check the result before retrying](#lost-answers). For an emergency stop, check `authority.emergency.list` with `stendar_query` first. If the key still identifies the original record and the operation’s contract has changed, Stendar refuses the retry and records nothing new. After the owner resumes that scope, the same key can stop work again and cancel new pending actions, even after an upgrade.
+If you lose an answer, [check the result before retrying](#lost-answers). For an emergency stop, check `authority.emergency.list` with `stendar_query` first. A repeat with the same key never changes anything. While the scope is stopped it returns the stop in force. After the owner resumes the scope it returns `needs_new_stop`, and only a new key stops the scope again.
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 
@@ -277,7 +277,7 @@ When local-runtime answers but records nothing for the call, the result is `isEr
 
 If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
 
-A repeated `stendar_emergency_stop` can stop the scope again after the owner resumes it, even with the original key. Check `authority.emergency.list` with `stendar_query` before retrying.
+A repeated `stendar_emergency_stop` with the original key is safe. It records the stop if the first call never arrived. If it did, the repeat changes nothing and says whether the scope is still stopped: `stopped` with `replayed: true`, or `needs_new_stop` after the owner resumed it.
 
 For a proposal, cancellation, or request, retry with the original arguments and `idempotencyKey`. The daemon checks the key in the same write that records the call. A retry returns the first record if the change took effect, even while the first call still runs. A new key can create a second control or connection request.
 

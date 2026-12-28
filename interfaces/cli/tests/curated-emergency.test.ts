@@ -539,6 +539,19 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
+  it('stop whose repeat the daemon answers with needs_new_stop says that the scope is not stopped, and exits 2', async () => {
+    const lifted = { kind: 'needs_new_stop', scopeKey: 'global' };
+    const refused = world(() => lifted);
+
+    const result = await run(['emergency', 'stop', '--scope', 'global'], refused.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(lifted));
+    expect(result.stderr).toBe(
+      'Stendar had already taken this stop, and scope global was resumed since. This run changed nothing, and the scope is not stopped. Each run of stendar emergency stop sends a new stop. See the active stops with:\n  stendar emergency list\n',
+    );
+  });
+
   it.each(['stop', 'resume'])(
     '%s of a workspace scope the daemon answers unknown for prints the unknown refusal, asks on stderr to check the scope, and exits 2',
     async (subcommand) => {

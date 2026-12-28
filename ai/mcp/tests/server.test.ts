@@ -4780,7 +4780,7 @@ describe('operation tool output schemas', () => {
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
       ['stopped', 'stopped'],
-      ['forbidden', 'rejected', 'unknown'],
+      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
     ],
     [
       'stendar_owner_association_accept',
@@ -6117,8 +6117,8 @@ const SAME_KEY_REPEAT = [
 ] as const;
 
 const STOP_SAME_KEY_REPEAT = [
-  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+  'A repeat with the same arguments and the same idempotencyKey returns the stop in force when that call took effect.',
+  'After a human lifts it, a repeat with the same idempotencyKey changes nothing and returns needs_new_stop, so only a new key stops the scope again.',
 ] as const;
 
 const NEW_KEY_NEW_CALL = 'A repeat under a new idempotencyKey starts a new call.';
