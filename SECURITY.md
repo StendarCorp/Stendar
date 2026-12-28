@@ -10,7 +10,7 @@ You get a first reply within 3 business days.
 
 Include the version that `stendar --version` prints, the steps that reproduce the problem, and what an attacker gains. Test only against your own installation and your own accounts. Do not send a real passphrase, recovery code, API key, bot token, or user data. Describe where such a secret appears instead.
 
-Stendar develops each security fix privately and publishes it with the release that carries it. Until that release, keep the details private. Each new beta build is a fresh install, so a fix reaches you when you install the build that carries it.
+Stendar keeps the details of each security fix private until the release that carries it. Until that release, keep the details private. Each new beta build is a fresh install, so a fix reaches you when you install the build that carries it.
 
 If an exchange key or a bot token may be exposed, revoke it at Coinbase or with Telegram's `@BotFather` before you write the report.
 
