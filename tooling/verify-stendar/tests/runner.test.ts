@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -12,9 +12,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 
 import { generateKeyPairSync } from 'node:crypto';
 
@@ -26,16 +28,22 @@ import {
   type CoinbaseFixtureConfigurationInput,
 } from '@stendar/verification-venue/coinbase';
 import { Effect, Schema } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
+import { openFakeCoinbaseWorld } from '../src/fake-coinbase/world.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
 import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
-import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
+import {
+  scenarioApplies,
+  type InvariantResult,
+  type RunVerifierInput,
+  type ScenarioModule,
+} from '../src/types.js';
 import { matching } from '../../../tests/matchers.js';
 import {
   processRunning,
@@ -154,6 +162,41 @@ async function reservePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
+}
+
+async function withFailedLivenessRead<T>(
+  target: () => number | undefined,
+  run: (denied: Promise<number>) => Promise<T>,
+  failure: 'denied' | 'missing' | 'malformed' = 'denied',
+) {
+  const read = fs.readFileSync;
+  let rejected: number | undefined;
+  const denied = Promise.withResolvers<number>();
+  const spy = vi
+    .spyOn(fs, 'readFileSync')
+    .mockImplementation((...args: Parameters<typeof read>) => {
+      const path = args[0];
+      if (rejected === undefined && typeof path === 'string' && /^\/proc\/\d+\/stat$/u.test(path)) {
+        const pid = target();
+        if (pid !== undefined && path === `/proc/${pid}/stat`) {
+          rejected = pid;
+          denied.resolve(pid);
+          if (failure === 'malformed') return Buffer.from('invalid process statistics');
+          if (failure === 'missing')
+            throw Object.assign(new Error('missing stat'), { code: 'ENOENT' });
+          throw Object.assign(new Error('cannot observe launched process'), { code: 'EACCES' });
+        }
+      }
+      return read(...args);
+    });
+  syncBuiltinESMExports();
+  try {
+    const result = await run(denied.promise);
+    return { result, rejected };
+  } finally {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  }
 }
 
 function positivePidIn(path: string): number | undefined {
@@ -1534,6 +1577,1031 @@ describe('verify-stendar verification launch groups', () => {
     expect(calls.map((call) => processRunning(call.pid))).toEqual([false, false, false]);
   });
 
+  it('refuses groups that share a scratch directory or claim the same evidence', () => {
+    const first = {
+      ...verificationScenario('one', ['ready'], async () => [passed('ready')]),
+      artifacts: ['observation.json'],
+    };
+    expect(scenarioDeclarationFailures([first, { ...first, name: 'two' }])).toEqual([
+      'duplicate evidence artifact: observation.json',
+    ]);
+    expect(scenarioDeclarationFailures([first, { ...first, artifacts: [] }])).toEqual([
+      'duplicate scenario: one',
+    ]);
+  });
+
+  it('overlaps independent gate daemons, preserves their evidence order and fails on either result', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const live = new Map<string, number>();
+    const started = Promise.withResolvers<void>();
+    let together = false;
+    const observe = (name: string, pid: number) => {
+      remember(pid);
+      live.set(name, pid);
+      if (live.size === 3) {
+        together = [...live.values()].every((running) => processRunning(running));
+        started.resolve();
+      }
+    };
+    const timer = setTimeout(() => started.resolve(), 8_000);
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        requiredEndStates: ['alpha', 'one', 'two'].map((name) => ({
+          name,
+          builds: ['workspace'],
+          platforms: ['linux'],
+        })),
+        scenarios: [
+          scenario('alpha', ['alpha-ready'], async (context) => {
+            observe('alpha', context.daemonPid);
+            await started.promise;
+            return [passed('alpha-ready')];
+          }),
+          verificationScenario('one', ['one-ready'], async (context) => {
+            observe('one', context.daemonPid);
+            await started.promise;
+            await context.restartDaemon();
+            return [passed('one-ready')];
+          }),
+          verificationScenario('two', ['two-ready'], async (context) => {
+            observe('two', context.daemonPid);
+            await started.promise;
+            return [{ id: 'two-ready', status: 'failed', detail: 'rejected' }];
+          }),
+        ],
+      });
+      expect(together).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe('released');
+      expect(result.summary.scenarios).toEqual([
+        { name: 'alpha', invariants: [passed('alpha-ready')] },
+        { name: 'one', invariants: [passed('one-ready')] },
+        { name: 'two', invariants: [{ id: 'two-ready', status: 'failed', detail: 'rejected' }] },
+      ]);
+      const runtimes = result.summary.verificationRuntimes ?? [];
+      expect(runtimes.map(({ scenario }) => scenario)).toEqual(['one', 'two']);
+      expect(runtimes[0]?.daemonPid).not.toBe(live.get('one'));
+      for (const pid of [...live.values(), ...runtimes.map(({ daemonPid }) => daemonPid)]) {
+        expect(processRunning(pid)).toBe(false);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it('bounds the gate at four live installations', async () => {
+    const evidence = temporaryDirectory();
+    const log = join(evidence, 'launches');
+    const started = Promise.withResolvers<void>();
+    const counts: number[] = [];
+    const timeout = setTimeout(() => started.resolve(), 5_000);
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        requiredEndStates: [],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: log },
+        scenarios: ['one', 'two', 'three', 'four', 'five', 'six'].map((name) =>
+          verificationScenario(name, [name], async () => {
+            counts.push(readEnvironmentLog(log).filter(({ pid }) => processRunning(pid)).length);
+            if (counts.length === 4) started.resolve();
+            await started.promise;
+            return [passed(name)];
+          }),
+        ),
+      });
+      expect(result.exitCode).toBe(0);
+      expect(counts).toHaveLength(6);
+      expect(Math.max(...counts)).toBe(4);
+    } finally {
+      clearTimeout(timeout);
+      for (const { pid } of readEnvironmentLog(log)) remember(pid);
+    }
+  });
+
+  it.each(['refusal', 'read failure'])(
+    'stops scheduling as soon as a restart release fails by %s while its group is active',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const log = join(evidence, 'launches');
+      const active = new Map<string, number>();
+      const ready = Promise.withResolvers<void>();
+      const drain = Promise.withResolvers<void>();
+      const timeout = setTimeout(() => {
+        ready.resolve();
+        drain.resolve();
+      }, 5000);
+      let refused: number | undefined;
+      let drained = false;
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: log },
+          readProcessStartTime: (pid) => {
+            if (pid !== refused) return recordProcess(pid)?.startTime;
+            if (fault === 'read failure') throw new Error('cannot read identity');
+            return 'changed';
+          },
+          scenarios: ['one', 'two', 'three', 'four', 'five'].map((name) =>
+            verificationScenario(name, [name], async (context) => {
+              active.set(name, context.daemonPid);
+              if (active.size === 4) ready.resolve();
+              await ready.promise;
+              if (name === 'one') {
+                refused = context.daemonPid;
+                try {
+                  await context.restartDaemon();
+                } finally {
+                  drain.resolve();
+                  for (let step = 0; step < 150; step++) {
+                    if (
+                      [...active.values()].every((pid) => pid === refused || !processRunning(pid))
+                    ) {
+                      drained = true;
+                      await wait(400);
+                      break;
+                    }
+                    await wait(20);
+                  }
+                }
+              } else await drain.promise;
+              return [passed(name)];
+            }),
+          ),
+        });
+        const launched = readEnvironmentLog(log);
+        expect(drained).toBe(true);
+        expect(launched).toHaveLength(4);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios.map((row) => row.name)).toEqual([
+          'one',
+          'two',
+          'three',
+          'four',
+          'five',
+        ]);
+        expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
+          'failed',
+          'passed',
+          'passed',
+          'passed',
+          'failed',
+        ]);
+        expect(launched.filter(({ pid }) => processRunning(pid)).map(({ pid }) => pid)).toEqual([
+          refused,
+        ]);
+        const summary = readJsonRecord(join(evidence, 'summary.json'));
+        expect(summary.cleanup).toBe(fault === 'refusal' ? 'refused-signal' : 'left-running');
+        expect(fault === 'refusal' ? summary.refusedSignals : summary.leftRunning).toEqual([
+          refused,
+        ]);
+        for (const row of result.summary.scenarios)
+          expect(readJsonRecord(join(evidence, row.name + '.result.json'))).toEqual(row);
+      } finally {
+        clearTimeout(timeout);
+        for (const { pid } of readEnvironmentLog(log)) remember(pid);
+      }
+    },
+  );
+
+  it('retains a detached verification child when its identity reader throws during acquisition', async () => {
+    const evidence = temporaryDirectory();
+    const log = join(evidence, 'launches');
+    const signalLog = join(evidence, 'signals');
+    let peer: number | undefined;
+    let unproved: number | undefined;
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_ENV_LOG: log,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        },
+        scenarios: [
+          verificationScenario('peer', ['peer'], async (context) => {
+            peer = context.daemonPid;
+            return [passed('peer')];
+          }),
+          verificationScenario('broken', ['broken'], async () => [passed('broken')]),
+          verificationScenario('queued', ['queued'], async () => [passed('queued')]),
+        ],
+        readProcessStartTime: (pid) => {
+          if (peer !== undefined && pid !== peer && pid !== process.pid && unproved === undefined) {
+            unproved = pid;
+            throw new Error('identity unavailable after spawn');
+          }
+          return recordProcess(pid)?.startTime;
+        },
+      });
+      expect(unproved).toBeDefined();
+      remember(unproved);
+      await expect.poll(() => readEnvironmentLog(log).map(({ pid }) => pid)).toContain(unproved);
+      expect(readEnvironmentLog(log).map(({ pid }) => pid)).toEqual([peer, unproved]);
+      expect(processRunning(unproved!)).toBe(true);
+      expect(readFileSync(signalLog, 'utf8').trim()).toBe('SIGTERM ' + String(peer));
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
+        'passed',
+        'failed',
+        'failed',
+      ]);
+      expect(readJsonRecord(join(evidence, 'summary.json'))).toMatchObject({
+        cleanup: 'refused-signal',
+        refusedSignals: [unproved],
+      });
+      expect(readJsonRecord(join(evidence, 'peer.result.json'))).toEqual({
+        name: 'peer',
+        invariants: [passed('peer')],
+      });
+    } finally {
+      remember(unproved);
+      for (const { pid } of readEnvironmentLog(log)) remember(pid);
+    }
+  });
+
+  it('keeps a live installation in its slot after release fails and drains the other workers', async () => {
+    const evidence = temporaryDirectory();
+    const log = join(evidence, 'launches');
+    const ready = Promise.withResolvers<void>();
+    const counts: number[] = [];
+    const timeout = setTimeout(() => ready.resolve(), 5_000);
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        requiredEndStates: [],
+        shutdownTimeoutMs: 150,
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_ENV_LOG: log,
+          STENDAR_VERIFY_IGNORE_SIGTERM: '1',
+        },
+        scenarios: ['one', 'two', 'three', 'four', 'five', 'six'].map((name) =>
+          verificationScenario(name, [name], async () => {
+            counts.push(readEnvironmentLog(log).filter(({ pid }) => processRunning(pid)).length);
+            if (counts.length === 4) ready.resolve();
+            await ready.promise;
+            return [passed(name)];
+          }),
+        ),
+      });
+      const live = readEnvironmentLog(log)
+        .map(({ pid }) => pid)
+        .filter((pid) => processRunning(pid));
+      expect(Math.max(...counts)).toBe(4);
+      expect(live).toHaveLength(4);
+      expect(result.summary.cleanup).toBe('left-running');
+      expect(result.summary.leftRunning?.toSorted()).toEqual(live.toSorted());
+      expect(result.summary.scenarios.map(({ invariants }) => invariants[0]?.status)).toEqual([
+        'passed',
+        'passed',
+        'passed',
+        'passed',
+        'failed',
+        'failed',
+      ]);
+      expect(result.summary.scenarios[4]?.invariants[0]?.detail).toContain(
+        'incomplete daemon cleanup',
+      );
+    } finally {
+      clearTimeout(timeout);
+      for (const { pid } of readEnvironmentLog(log)) remember(pid);
+    }
+  });
+
+  it.each([true, false])(
+    'allows another mount only after a failed opening was cleaned up, stubborn front %s',
+    async (stubborn) => {
+      const evidence = temporaryDirectory();
+      const pidFile = join(evidence, 'front.pid');
+      const programPath = join(evidence, 'front.mjs');
+      writeFileSync(
+        programPath,
+        [
+          "import { writeFileSync } from 'node:fs';",
+          stubborn ? "process.on('SIGTERM', () => undefined);" : '',
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          'setTimeout(() => undefined, 15000);',
+        ].join('\n'),
+      );
+      let attempts = 0;
+      const result = await runVerifier(
+        {
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          scenarios: [
+            verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+            ...['first', 'second'].map(
+              (name): ScenarioModule => ({
+                ...scenario(name, [name], async () => [passed(name)]),
+                daemon: {
+                  kind: 'production-entry-fake-coinbase',
+                  coinbaseConfiguration: coinbaseConfiguration(),
+                },
+              }),
+            ),
+          ],
+        },
+        {
+          capability: () => ({ kind: 'available', elevate: [] }),
+          open: async (input) => {
+            attempts++;
+            if (attempts > 1) throw new Error('second opening attempted');
+            const controller = new AbortController();
+            const opening = openFakeCoinbaseWorld({
+              ...input,
+              signal: controller.signal,
+              port: 0,
+              programPath,
+              stopDeadlineMilliseconds: 200,
+            });
+            const abort = waitForPid(pidFile).then((pid) => {
+              remember(pid);
+              controller.abort();
+            });
+            const [world] = await Promise.all([opening, abort]);
+            return world;
+          },
+          launch: () => {
+            throw new Error('unexpected launch');
+          },
+        },
+      );
+      const pid = readPid(pidFile);
+      expect(processRunning(pid)).toBe(stubborn);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(attempts).toBe(stubborn ? 1 : 2);
+      expect(result.summary.cleanup).toBe(stubborn ? 'unresolved-launch' : 'released');
+      if (stubborn) expect(result.summary.leftRunning).toContain(pid);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
+        stubborn ? 'incomplete daemon cleanup' : 'second opening attempted',
+      );
+    },
+  );
+
+  it('retains peer results when production readiness fails', async () => {
+    const evidence = temporaryDirectory();
+    const entry = join(evidence, 'wrong-nonce.mjs');
+    writeFileSync(
+      entry,
+      `process.env.STENDAR_VERIFY_HEALTH_NONCE = 'wrong'; await import(${JSON.stringify(fakeDaemon)});`,
+    );
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, temporaryDirectory()),
+      requiredEndStates: [],
+      startupTimeoutMs: neverMatchedStartupTimeoutMs,
+      daemonEntry: entry,
+      daemonEnvironment: { STENDAR_VERIFY_FAKE_DAEMON_ENTRY: entry },
+      scenarios: [
+        scenario('production', ['unready'], async () => [passed('unready')]),
+        verificationScenario('peer', ['ready'], async () => [passed('ready')]),
+      ],
+    });
+    for (const pid of result.refusedSignals) remember(pid);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants[0]?.status).toBe('failed');
+    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('ready')]);
+    expect(result.summary.verificationRuntimes).toMatchObject([{ scenario: 'peer' }]);
+  });
+
+  it('waits for replacement startup on cancellation and releases both groups before removing scratch', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+    dirs.push(scratch);
+    const listen = join(evidence, 'listen');
+    const launches = join(evidence, 'launches');
+    const controller = new AbortController();
+    const peerReady = Promise.withResolvers<void>();
+    const finishPeer = Promise.withResolvers<void>();
+    writeFileSync(listen, '1');
+    const running = runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      requiredEndStates: [],
+      releaseScratch: true,
+      signal: controller.signal,
+      scenarios: [
+        verificationScenario('peer', ['peer-ready'], async () => {
+          peerReady.resolve();
+          await finishPeer.promise;
+          return [passed('peer-ready')];
+        }),
+        verificationScenario('restart', ['replacement-ready'], async (context) => {
+          await peerReady.promise;
+          rmSync(listen);
+          await context.restartDaemon();
+          return [passed('replacement-ready')];
+        }),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_LISTEN_FILE: listen,
+        STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+      },
+    });
+    try {
+      await expect.poll(() => readEnvironmentLog(launches).length, { timeout: 5_000 }).toBe(3);
+      const live = readEnvironmentLog(launches).filter(({ pid }) => processRunning(pid));
+      expect(live).toHaveLength(2);
+    } finally {
+      controller.abort();
+      finishPeer.resolve();
+      writeFileSync(listen, '1');
+      await running;
+      for (const { pid } of readEnvironmentLog(launches)) remember(pid);
+    }
+    const result = await running;
+    const launched = readEnvironmentLog(launches);
+    expect(launched.filter(({ pid }) => processRunning(pid))).toEqual([]);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('released');
+    expect(result.refusedSignals).toEqual([]);
+    expect(existsSync(scratch)).toBe(false);
+  });
+
+  it.each(['present', 'absent', 'unreadable', 'missing stat'])(
+    'blocks a second mount after partial namespace launch with PID record %s',
+    async (observation) => {
+      const recorded = observation !== 'absent';
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const opened: string[] = [];
+      const launched = join(evidence, 'launched');
+      const verify = () =>
+        runVerifier(
+          {
+            ...groupInput(packageRoot, evidence, scratch),
+            requiredEndStates: [],
+            scenarios: [
+              verificationScenario('peer', ['completed'], async () => [passed('completed')]),
+              ...['first', 'second'].map(
+                (name): ScenarioModule => ({
+                  ...scenario(name, [name], async () => [passed(name)]),
+                  daemon: {
+                    kind: 'production-entry-fake-coinbase',
+                    coinbaseConfiguration: coinbaseConfiguration(),
+                  },
+                }),
+              ),
+            ],
+          },
+          {
+            capability: () => ({ kind: 'available', elevate: [] }),
+            open: async ({ directory }) => {
+              opened.push(directory);
+              return {
+                port: 443,
+                loopbackAddress: '127.0.0.1',
+                loopbackHosts: ['exchange.invalid'],
+                caCertificatePath: join(directory, 'ca'),
+                hostsFile: join(directory, 'hosts'),
+                stateDirectory: directory,
+                close: async () => {},
+              };
+            },
+            launch: ({ planPath }) => ({
+              command: process.execPath,
+              args: [
+                '--input-type=module',
+                '-e',
+                `
+          import { spawn } from 'node:child_process';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const plan = JSON.parse(readFileSync(process.argv[1], 'utf8'));
+          const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+          child.unref();
+          writeFileSync(process.argv[2] + '-' + process.pid, String(child.pid));
+          if (process.argv[3] === 'true') writeFileSync(plan.pidFile, String(child.pid));
+          process.exitCode = 73;
+        `,
+                planPath,
+                launched,
+                String(recorded),
+              ],
+            }),
+          },
+        );
+      const { result, rejected } =
+        observation === 'unreadable' || observation === 'missing stat'
+          ? await withFailedLivenessRead(
+              () => positivePidIn(join(scratch, 'first', 'coinbase', 'daemon.pid')),
+              verify,
+              observation === 'missing stat' ? 'missing' : 'denied',
+            )
+          : { result: await verify(), rejected: undefined };
+      const pids = readdirSync(evidence)
+        .filter((name) => name.startsWith('launched-'))
+        .map((name) => readPid(join(evidence, name)));
+      pids.forEach(remember);
+      expect(pids).toHaveLength(1);
+      expect(opened).toEqual([join(scratch, 'first', 'coinbase')]);
+      const pid = pids[0]!;
+      expect(result.exitCode).toBe(1);
+      if (observation === 'unreadable' || observation === 'missing stat')
+        expect(rejected).toBe(pid);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('completed')]);
+      expect(result.summary.cleanup).toBe(
+        observation === 'present' || observation === 'missing stat'
+          ? 'refused-signal'
+          : 'unresolved-launch',
+      );
+      expect(result.refusedSignals).toEqual(recorded ? [pid] : []);
+      expect(processRunning(pid)).toBe(true);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
+        'incomplete daemon cleanup',
+      );
+      expect(existsSync(join(scratch, 'second'))).toBe(false);
+    },
+  );
+
+  it.each(['missing artifact', 'cancellation'])(
+    'retains completed evidence and acquired runtimes on %s',
+    async (failure) => {
+      const evidence = temporaryDirectory();
+      const controller = new AbortController();
+      const declined = { id: 'refused', status: 'failed' as const, detail: 'peer refused' };
+      const peers: number[] = [];
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        signal: controller.signal,
+        scenarios: [
+          verificationScenario('one', ['ready'], async ({ daemonPid }) => {
+            peers.push(daemonPid);
+            return [passed('ready')];
+          }),
+          verificationScenario('two', ['refused'], async ({ daemonPid }) => {
+            peers.push(daemonPid);
+            return [declined];
+          }),
+          {
+            ...verificationScenario('three', ['finished'], async ({ daemonPid }) => {
+              peers.push(daemonPid);
+              if (failure === 'cancellation') controller.abort();
+              return [passed('finished')];
+            }),
+            artifacts: ['required.json'],
+          },
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios.slice(0, 2)).toEqual([
+        { name: 'one', invariants: [passed('ready')] },
+        { name: 'two', invariants: [declined] },
+      ]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.status).toBe('failed');
+      if (failure === 'missing artifact')
+        expect(result.summary.scenarios[2]?.invariants[0]?.detail).toBe(
+          'missing evidence artifact required.json',
+        );
+      expect(peers).toHaveLength(3);
+      expect(result.summary.verificationRuntimes?.map(({ daemonPid }) => daemonPid)).toEqual(peers);
+      expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+        result: 'failed',
+        invariants: result.summary.scenarios.flatMap(({ invariants }) => invariants),
+        verificationRuntimes: result.summary.verificationRuntimes,
+      });
+      for (const entry of result.summary.scenarios)
+        expect(readJsonRecord(join(evidence, entry.name + '.result.json'))).toEqual(entry);
+    },
+  );
+
+  it.each(['refused-signal', 'left-running'])(
+    'blocks private mounts when cleanup failed with %s',
+    async (cleanup) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const control = join(evidence, 'control');
+      const pidFile = join(evidence, 'daemon.pid');
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        requiredEndStates: [],
+        shutdownTimeoutMs: 150,
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+          STENDAR_VERIFY_DAEMON_CONTROL: control,
+          STENDAR_VERIFY_IGNORE_SIGTERM: cleanup === 'left-running' ? '1' : '0',
+        },
+        scenarios: [
+          verificationScenario('one', ['one-ready'], async () => {
+            if (cleanup === 'refused-signal') writeFileSync(control, 'mismatch');
+            return [passed('one-ready')];
+          }),
+          {
+            ...scenario('private', ['private-ready'], async () => [passed('private-ready')]),
+            daemon: {
+              kind: 'production-entry-fake-coinbase',
+              coinbaseConfiguration: coinbaseConfiguration(),
+            },
+          },
+        ],
+      });
+      const pid = readPid(pidFile);
+      remember(pid);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe(cleanup);
+      expect(processRunning(pid)).toBe(true);
+      expect(result.summary.scenarios[1]?.invariants[0]).toMatchObject({
+        status: 'failed',
+        detail: matching.stringContaining(String(pid)),
+      });
+      expect(existsSync(join(scratch, 'private'))).toBe(false);
+    },
+  );
+
+  it('confirms release after an inconclusive first process observation during shutdown', async () => {
+    const evidence = temporaryDirectory();
+    const signals = join(evidence, 'signals');
+    let target: number | undefined;
+    const { result, rejected } = await withFailedLivenessRead(
+      () => target,
+      () =>
+        runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          daemonEnvironment: { STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals },
+          scenarios: [
+            scenario('shutdown', ['ready'], async ({ daemonPid }) => {
+              remember(daemonPid);
+              target = daemonPid;
+              return [passed('ready')];
+            }),
+          ],
+        }),
+      'malformed',
+    );
+    expect(rejected).toBeDefined();
+    expect(rejected).toBe(target);
+    expect(result.summary.cleanup).toBe('released');
+    expect(processRunning(Number(target))).toBe(false);
+    expect(readFileSync(signals, 'utf8').trim()).toBe('SIGTERM ' + String(target));
+  });
+
+  it.each([
+    { fault: 'stale record', error: 'stendar daemon start exited 4' },
+    { fault: 'command overflow', error: 'product command output exceeded the byte limit' },
+    { fault: 'log append', error: 'EISDIR' },
+    { fault: 'startup timeout', error: 'daemon start timed out' },
+    { fault: 'failed but live', error: 'stendar daemon start exited 4', observation: 'missing' },
+    {
+      fault: 'error after start',
+      error: 'stendar daemon start exited 4',
+      observation: 'malformed',
+    },
+  ] as const)(
+    'accounts for a detached replacement after a production restart fails by $fault',
+    async (failure) => {
+      const { fault, error } = failure;
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const signals = join(evidence, 'signals');
+      const state = join(scratch, 'state');
+      const restarted = Promise.withResolvers<void>();
+      const timeout = setTimeout(restarted.resolve, 5_000);
+      let before: ReturnType<typeof readDaemonRunRecord> | undefined;
+      let afterStop = false;
+      try {
+        const input: RunVerifierInput = {
+          ...groupInput(packageRoot, evidence, scratch),
+          ...(fault === 'startup timeout'
+            ? { startupTimeoutMs: 1_500, signal: AbortSignal.timeout(5_000) }
+            : {}),
+          requiredEndStates: [],
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            STENDAR_VERIFY_FAKE_RESTART_FAILURE: fault,
+          },
+          scenarios: [
+            {
+              ...scenario('restart', ['stopped'], async () => []),
+              phases: {
+                mutation: async (context) => {
+                  before = readDaemonRunRecord(state);
+                  if (fault === 'log append') {
+                    const log = join(evidence, 'daemon.stdout.log');
+                    fs.renameSync(log, join(evidence, 'setup.log'));
+                    mkdirSync(log);
+                  }
+                  try {
+                    await context.restartDaemon();
+                  } finally {
+                    restarted.resolve();
+                  }
+                  return [];
+                },
+                afterStop: async () => {
+                  afterStop = true;
+                  return [passed('stopped')];
+                },
+              },
+            },
+            ...['one', 'two', 'three', 'queued'].map((name) =>
+              verificationScenario(name, [name], async () => {
+                await restarted.promise;
+                return [passed(name)];
+              }),
+            ),
+          ],
+        };
+        const verify = () => runVerifier(input);
+        const replacementPid = () => {
+          if (before?.kind !== 'present' || !('pid' in before.record)) return undefined;
+          const now = readDaemonRunRecord(state);
+          if (now.kind !== 'present' || !('pid' in now.record)) return undefined;
+          return now.record.pid === before.record.pid ? undefined : now.record.pid;
+        };
+        const { result, rejected } =
+          'observation' in failure
+            ? await withFailedLivenessRead(replacementPid, verify, failure.observation)
+            : { result: await verify(), rejected: undefined };
+        const production = () => readEnvironmentLog(launches).filter((row) => !row.config);
+        await expect.poll(() => production().length, { timeout: 5_000 }).toBe(2);
+        const [initial, replacement] = production().map((row) => row.pid);
+        expect(before).toMatchObject({ kind: 'present', record: { pid: initial } });
+        if ('observation' in failure) expect(rejected).toBe(replacement);
+        const stale = fault === 'stale record';
+        if (stale) expect(readDaemonRunRecord(state)).toEqual(before);
+        else
+          expect(readDaemonRunRecord(state)).toMatchObject({
+            kind: 'present',
+            record: { pid: replacement },
+          });
+        const launched = readEnvironmentLog(launches);
+        expect(launched.filter((row) => processRunning(row.pid)).map((row) => row.pid)).toEqual([
+          replacement,
+        ]);
+        expect(readFileSync(signals, 'utf8').trim().split('\n').sort()).toEqual(
+          launched
+            .filter((row) => row.pid !== replacement)
+            .map((row) => 'SIGTERM ' + String(row.pid))
+            .sort(),
+        );
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(error);
+        const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+        expect({
+          afterStop,
+          launches: launched.length,
+          cleanup: manifest.cleanup,
+          refused: manifest.refusedSignals,
+        }).toEqual({
+          afterStop: false,
+          launches: 5,
+          cleanup: stale || fault === 'failed but live' ? 'unresolved-launch' : 'refused-signal',
+          refused: stale ? [] : [replacement],
+        });
+        expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
+          'failed',
+          'passed',
+          'passed',
+          'passed',
+          'failed',
+        ]);
+        expect(result.summary.scenarios[4]?.invariants[0]?.detail).toContain(
+          'incomplete daemon cleanup',
+        );
+        for (const name of ['one', 'two', 'three'])
+          expect(readJsonRecord(join(evidence, name + '.result.json'))).toEqual({
+            name,
+            invariants: [passed(name)],
+          });
+      } finally {
+        clearTimeout(timeout);
+        for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
+  it('fails a restart that closes successfully after the deadline and releases the owned replacement', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const launches = join(evidence, 'launches');
+    const signals = join(evidence, 'signals');
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        startupTimeoutMs: 1_500,
+        signal: AbortSignal.timeout(5_000),
+        requiredEndStates: [],
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+          STENDAR_VERIFY_FAKE_RESTART_FAILURE: 'late success',
+        },
+        scenarios: [
+          scenario('restart', ['ready'], async (context) => {
+            await context.restartDaemon();
+            return [passed('ready')];
+          }),
+          verificationScenario('peer', ['peer-ready'], async () => [passed('peer-ready')]),
+        ],
+      });
+      const launched = readEnvironmentLog(launches);
+      const production = launched.filter((row) => !row.config);
+      expect(production).toHaveLength(2);
+      expect(readFileSync(join(evidence, 'daemon.stdout.log'), 'utf8')).toContain(
+        'closing successfully after SIGTERM',
+      );
+      expect(readDaemonRunRecord(join(scratch, 'state'))).toMatchObject({
+        kind: 'present',
+        record: { pid: production[1]?.pid, end: { kind: 'started' } },
+      });
+      expect(result.summary.scenarios[0]?.invariants).toEqual([
+        { id: 'ready', status: 'failed', detail: 'stendar daemon start timed out' },
+      ]);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer-ready')]);
+      expect(readJsonRecord(join(evidence, 'peer.result.json'))).toEqual({
+        name: 'peer',
+        invariants: [passed('peer-ready')],
+      });
+      expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+        cleanup: 'released',
+        refusedSignals: [],
+      });
+      expect(launched.filter((row) => processRunning(row.pid))).toEqual([]);
+      expect(readFileSync(signals, 'utf8').trim().split('\n').sort()).toEqual(
+        launched.map((row) => 'SIGTERM ' + String(row.pid)).sort(),
+      );
+    } finally {
+      for (const row of readEnvironmentLog(launches)) remember(row.pid);
+    }
+  });
+
+  it.each(['failed and exited', 'failed but live'])(
+    'distinguishes a failed restart with a fresh PID that %s before scheduling the next group',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const signals = join(evidence, 'signals');
+      const exited = fault === 'failed and exited';
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            STENDAR_VERIFY_FAKE_RESTART_FAILURE: fault,
+          },
+          scenarios: [
+            scenario('restart', ['ready'], async (context) => {
+              await context.restartDaemon();
+              return [passed('ready')];
+            }),
+            verificationScenario('next', ['next-ready'], async () => [passed('next-ready')]),
+          ],
+        });
+        const production = () => readEnvironmentLog(launches).filter((row) => !row.config);
+        await expect.poll(() => production().length, { timeout: 5_000 }).toBe(2);
+        const [original, replacement] = production().map((row) => row.pid);
+        expect(readDaemonRunRecord(join(scratch, 'state'))).toMatchObject({
+          kind: 'present',
+          record: { pid: replacement, end: { kind: 'failed_to_start' } },
+        });
+        expect(production().map((row) => processRunning(row.pid))).toEqual([false, !exited]);
+        const sent = readFileSync(signals, 'utf8').trim().split('\n');
+        expect(sent).toContain('SIGTERM ' + String(original));
+        expect(sent).not.toContain('SIGTERM ' + String(replacement));
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios[0]?.invariants).toEqual([
+          { id: 'ready', status: 'failed', detail: 'stendar daemon start exited 4' },
+        ]);
+        expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+          cleanup: exited ? 'released' : 'unresolved-launch',
+          refusedSignals: exited ? [] : [replacement],
+        });
+        expect(readEnvironmentLog(launches)).toHaveLength(exited ? 3 : 2);
+        if (exited) expect(result.summary.scenarios[1]?.invariants).toEqual([passed('next-ready')]);
+        else
+          expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+            'incomplete daemon cleanup',
+          );
+      } finally {
+        for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
+  it('retains the failed setup PID before observing liveness and drains only active peers', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const launches = join(evidence, 'launches');
+    const signals = join(evidence, 'signals');
+    const recordedPid = () => {
+      const record = readDaemonRunRecord(join(scratch, 'state'));
+      return record.kind === 'present' && 'pid' in record.record ? record.record.pid : undefined;
+    };
+    try {
+      const { result, rejected } = await withFailedLivenessRead(recordedPid, (denied) =>
+        runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            STENDAR_VERIFY_FAKE_CLI_EXIT: '4',
+          },
+          scenarios: [
+            scenario('setup', ['started'], async () => [passed('started')]),
+            ...['one', 'two', 'three', 'queued'].map((name) =>
+              verificationScenario(name, [name], async () => {
+                await Promise.race([denied, wait(5000)]);
+                return [passed(name)];
+              }),
+            ),
+          ],
+        }),
+      );
+      expect(rejected).toBeDefined();
+      await expect
+        .poll(() => readEnvironmentLog(launches).map((row) => row.pid))
+        .toContain(rejected);
+      const launched = readEnvironmentLog(launches);
+      expect(launched.find((row) => !row.config)?.pid).toBe(rejected);
+      expect(launched.filter((row) => processRunning(row.pid)).map((row) => row.pid)).toEqual([
+        rejected,
+      ]);
+      expect(readFileSync(signals, 'utf8').trim().split('\n').sort()).toEqual(
+        launched
+          .filter((row) => row.pid !== rejected)
+          .map((row) => 'SIGTERM ' + String(row.pid))
+          .sort(),
+      );
+      expect(launched).toHaveLength(4);
+      expect(result.exitCode).toBe(1);
+      expect(result.refusedSignals).toEqual([rejected]);
+      expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
+        'failed',
+        'passed',
+        'passed',
+        'passed',
+        'failed',
+      ]);
+      expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+        cleanup: 'refused-signal',
+        refusedSignals: [rejected],
+      });
+    } finally {
+      remember(recordedPid());
+      for (const row of readEnvironmentLog(launches)) remember(row.pid);
+    }
+  });
+
+  it('retains peer results, runtimes and cleanup identities when setup fails after launch', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const launches = join(evidence, 'launches');
+    const rejected = { id: 'declined', status: 'failed' as const, detail: 'rejected' };
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      requiredEndStates: [],
+      shutdownTimeoutMs: 150,
+      scenarios: [
+        scenario('setup', ['created'], async () => [passed('created')]),
+        verificationScenario('one', ['ok'], async () => [passed('ok')]),
+        verificationScenario('two', ['declined'], async () => [rejected]),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+        STENDAR_VERIFY_FAKE_CLI_EXIT: '4',
+        STENDAR_VERIFY_IGNORE_SIGTERM: '1',
+      },
+    });
+    await expect.poll(() => readEnvironmentLog(launches).length, { timeout: 5_000 }).toBe(3);
+    const launched = readEnvironmentLog(launches);
+    for (const { pid } of launched) remember(pid);
+    const setup = launched.find(({ config }) => !config);
+    expect(launched).toHaveLength(3);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios).toEqual([
+      {
+        name: 'setup',
+        invariants: [{ id: 'created', status: 'failed', detail: 'stendar setup exited 4' }],
+      },
+      { name: 'one', invariants: [passed('ok')] },
+      { name: 'two', invariants: [rejected] },
+    ]);
+    expect(result.refusedSignals).toEqual([setup?.pid]);
+    const peers = ['one', 'two'].map((name) => ({
+      scenario: name,
+      daemonPid: launched.find(({ config }) => config === join(scratch, name, 'venue.json'))?.pid,
+    }));
+    expect(result.summary.verificationRuntimes).toMatchObject(peers);
+    expect(result.summary).toMatchObject({
+      cleanup: 'left-running',
+      leftRunning: matching.arrayContaining(peers.map((peer) => peer.daemonPid)),
+    });
+    expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+      result: 'failed',
+      invariants: result.summary.scenarios.flatMap((entry) => entry.invariants),
+      verificationRuntimes: peers,
+      refusedSignals: [setup?.pid],
+      leftRunning: matching.arrayContaining(peers.map((peer) => peer.daemonPid)),
+    });
+    for (const entry of result.summary.scenarios)
+      expect(readJsonRecord(join(evidence, entry.name + '.result.json'))).toEqual(entry);
+  });
+
   it('launches no production daemon when only a verification scenario is selected', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
@@ -2003,6 +3071,73 @@ describe('verify-stendar afterStop phase', () => {
       ]);
       expect(result.exitCode).toBe(0);
       expect(existsSync(scratchRoot)).toBe(false);
+    },
+  );
+
+  it.each(['production', 'verification'])(
+    'skips afterStop when a live %s replacement could not be identified',
+    async (kind) => {
+      const evidence = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const signals = join(evidence, 'signals');
+      let initial: number | undefined;
+      let replacement: number | undefined;
+      let afterStop = false;
+      const make = kind === 'production' ? scenario : verificationScenario;
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+          },
+          readProcessStartTime: (pid) => {
+            if (initial !== undefined && pid !== initial && pid !== process.pid) {
+              replacement = pid;
+              throw new Error('replacement identity unavailable');
+            }
+            return recordProcess(pid)?.startTime;
+          },
+          scenarios: [
+            {
+              ...make('owned', ['before', 'stopped'], async () => []),
+              phases: {
+                beforeMutation: async () => [passed('before')],
+                mutation: async (context) => {
+                  initial = context.daemonPid;
+                  await context.restartDaemon();
+                  return [];
+                },
+                afterStop: async () => {
+                  afterStop = true;
+                  return [passed('stopped')];
+                },
+              },
+            },
+          ],
+        });
+        expect(replacement).toBeDefined();
+        await expect
+          .poll(() => readEnvironmentLog(launches).map((row) => row.pid))
+          .toEqual([initial, replacement]);
+        expect(readEnvironmentLog(launches).map((row) => processRunning(row.pid))).toEqual([
+          false,
+          true,
+        ]);
+        expect(readFileSync(signals, 'utf8').trim()).toBe('SIGTERM ' + String(initial));
+        expect(afterStop).toBe(false);
+        expect(result.exitCode).toBe(1);
+        expect(result.refusedSignals).toEqual([replacement]);
+        expect(readJsonRecord(join(evidence, 'owned.result.json'))).toMatchObject({
+          invariants: [
+            passed('before'),
+            { id: 'stopped', status: 'failed', detail: 'replacement identity unavailable' },
+          ],
+        });
+      } finally {
+        remember(replacement);
+        for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
     },
   );
 

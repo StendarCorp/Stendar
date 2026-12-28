@@ -19,7 +19,11 @@ import {
 import { tmpdir, homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import { readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import {
+  readDaemonRunRecord,
+  type LaunchedDaemonRunRecord,
+  type ReadDaemonRunRecord,
+} from '@stendar/client-protocol/installation';
 import { readVenueExternalRecord } from '@stendar/verification-venue';
 import {
   COINBASE_FIXTURE_CONFIGURATION_VARIABLE,
@@ -33,8 +37,10 @@ import {
   readTelegramFixtureRecord,
   type TelegramFixtureControl,
 } from '@stendar/verification-venue/telegram';
-import { Effect } from 'effect';
+import { Cause, Effect, Exit } from 'effect';
+import { isArrayNonEmpty } from 'effect/Array';
 import {
+  processMayRun,
   processRunning,
   recordProcess,
   signalProcess,
@@ -49,7 +55,7 @@ import {
   enrollThroughDescriptor,
   type DescriptorAdmission,
 } from './descriptor-enrollment.js';
-import { runProductCommand } from './product-command.js';
+import { runProductCommand, type ProductCommandResult } from './product-command.js';
 import {
   ownershipMatches,
   processCommandLine,
@@ -67,7 +73,11 @@ import {
 import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
 import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
-import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
+import {
+  openFakeCoinbaseWorld,
+  unreleasedFrontPids,
+  type FakeCoinbaseWorld,
+} from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
 import { productionScenarios } from './scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-driver.js';
@@ -221,10 +231,63 @@ function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
   };
 }
 
-interface ReleaseState {
-  refusedSignals: number[];
-  leftRunning: number[];
-  acquired: boolean;
+class ReleaseState {
+  unresolved = false;
+  readonly refusedSignals: number[] = [];
+  readonly leftRunning: number[] = [];
+  readonly parent: ReleaseState | undefined;
+
+  constructor(parent?: ReleaseState) {
+    this.parent = parent;
+  }
+
+  record(kind: 'refusedSignals' | 'leftRunning', pid: number) {
+    if (this[kind].includes(pid)) return;
+    this[kind].push(pid);
+    this.parent?.record(kind, pid);
+  }
+
+  blockLaunches() {
+    this.unresolved = true;
+    this.parent?.blockLaunches();
+  }
+}
+
+function incompleteCleanup(state: ReleaseState): string | undefined {
+  if (state.unresolved) return 'incomplete daemon cleanup after an unresolved launch';
+  const pids = [...state.refusedSignals, ...state.leftRunning];
+  return pids.length ? 'incomplete daemon cleanup for PID ' + pids.join(', ') : undefined;
+}
+
+function readCliRecord(directory: string): ReadDaemonRunRecord {
+  try {
+    return readDaemonRunRecord(directory);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+}
+
+function confirmedExit(pid: number): boolean {
+  try {
+    return !processMayRun(pid);
+  } catch {
+    return false;
+  }
+}
+
+function newCliProcess(
+  previous: ReadDaemonRunRecord,
+  current: ReadDaemonRunRecord,
+): LaunchedDaemonRunRecord | undefined {
+  if (current.kind !== 'present' || !('pid' in current.record)) return undefined;
+  if (
+    previous.kind === 'present' &&
+    'pid' in previous.record &&
+    previous.record.pid === current.record.pid &&
+    previous.record.startTimeTicks === current.record.startTimeTicks
+  )
+    return undefined;
+  return current.record;
 }
 
 interface DaemonSlot {
@@ -284,7 +347,16 @@ function reservePort(): Promise<number> {
 
 export function scenarioDeclarationFailures(registry: readonly ScenarioModule[]): string[] {
   const kinds = new Map(registry.map((scenario) => [scenario.name, scenario.daemon.kind]));
+  const names = new Set<string>();
+  const artifacts = new Set<string>();
+  const claim = (used: Set<string>, value: string, kind: string) => {
+    if (used.has(value)) return [`duplicate ${kind}: ${value}`];
+    used.add(value);
+    return [];
+  };
   return registry.flatMap((scenario) => [
+    ...claim(names, scenario.name, 'scenario'),
+    ...scenario.artifacts.flatMap((file) => claim(artifacts, file, 'evidence artifact')),
     ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
       ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
       : []),
@@ -316,7 +388,16 @@ export function scenarioDeclarationFailures(registry: readonly ScenarioModule[])
   ]);
 }
 
-export function selectScenarios(input: RunVerifierInput): {
+const privateMount = {
+  capability: hostRedirectCapability,
+  open: openFakeCoinbaseWorld,
+  launch: namespaceDaemonLaunch,
+};
+
+export function selectScenarios(
+  input: RunVerifierInput,
+  capability = hostRedirectCapability,
+): {
   readonly registry: readonly ScenarioModule[];
   readonly selected: readonly ScenarioModule[];
   readonly skipped: readonly { readonly name: string; readonly reason: string }[];
@@ -354,7 +435,7 @@ export function selectScenarios(input: RunVerifierInput): {
   const hostRedirect = selected.some(
     (scenario) => scenario.daemon.kind === 'production-entry-fake-coinbase',
   )
-    ? hostRedirectCapability({
+    ? capability({
         uid: process.getuid?.(),
         commands: [...namespaceCommands, opensslCommand],
         locate: (command) => commandOnPath(command),
@@ -438,21 +519,26 @@ async function releaseDaemon(
   signal: AbortSignal,
   readStartTime: (pid: number) => string | undefined,
 ): Promise<void> {
-  if (!processRunning(daemon.pid)) return;
-  const deadline = Date.now() + 1_000;
-  let liveness = await readOwnedLiveness(daemon, signal);
-  while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
-    await delay(20, signal);
-    liveness = await readOwnedLiveness(daemon, signal);
+  try {
+    if (!processMayRun(daemon.pid)) return;
+    const deadline = Date.now() + 1_000;
+    let liveness = await readOwnedLiveness(daemon, signal);
+    while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
+      await delay(20, signal);
+      liveness = await readOwnedLiveness(daemon, signal);
+    }
+    const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
+    if (!proved) {
+      state.record('refusedSignals', daemon.pid);
+      return;
+    }
+    if (signalProcess(daemon, 'SIGTERM') === 'sent')
+      await waitForProcessGone(daemon, shutdownTimeoutMs);
+    if (processMayRun(daemon.pid)) state.record('leftRunning', daemon.pid);
+  } catch (cause) {
+    state.record('leftRunning', daemon.pid);
+    throw cause;
   }
-  const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
-  if (!proved) {
-    state.refusedSignals.push(daemon.pid);
-    return;
-  }
-  if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
-  const exited = await waitForProcessGone(daemon, shutdownTimeoutMs);
-  if (!exited) state.leftRunning.push(daemon.pid);
 }
 
 function blankSummary(
@@ -499,7 +585,8 @@ function writeSummaryFiles(
   writeFileSync(join(evidenceRoot, 'summary.json'), `${JSON.stringify(redacted, null, 2)}\n`, {
     mode: 0o600,
   });
-  for (const [name, invariants] of scenarioResults) {
+  for (const { name, invariants } of redacted.scenarios) {
+    if (!scenarioResults.has(name)) continue;
     writeFileSync(
       join(evidenceRoot, `${name}.result.json`),
       `${JSON.stringify({ name, invariants }, null, 2)}\n`,
@@ -520,6 +607,9 @@ function writeSummaryFiles(
           startupNonce: redacted.runtime.startupNonce,
         },
         verificationRuntimes: redacted.verificationRuntimes,
+        cleanup: redacted.cleanup,
+        refusedSignals: redacted.refusedSignals,
+        leftRunning: redacted.leftRunning,
         coveredFeatures: redacted.scenarios.map((scenario) => scenario.name),
         invariants: redacted.scenarios.flatMap((scenario) => scenario.invariants),
         secrets: { includedInEvidence: false },
@@ -569,8 +659,11 @@ function finishSummary(
   return next;
 }
 
-export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierResult> {
-  const selection = selectScenarios(input);
+export async function runVerifier(
+  input: RunVerifierInput,
+  mount = privateMount,
+): Promise<RunVerifierResult> {
+  const selection = selectScenarios(input, mount.capability);
   const declarationFailures = scenarioDeclarationFailures(selection.registry);
   const entrypoints = productEntrypoints(input);
   const evidenceRoot = input.evidenceRoot ?? mkdtempSync(join(ensureEvidenceParent(), 'run-'));
@@ -583,13 +676,74 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
   chmodSync(scratchRoot, 0o700);
   const secrets = createRunSecrets();
   const secretValues = [secrets.daemonToken, secrets.passphrase, verifierUnlockPassphrase];
-  const state: ReleaseState = { refusedSignals: [], leftRunning: [], acquired: false };
+  const state = new ReleaseState();
   const controller = new AbortController();
   const abort = () => controller.abort();
   let stopping: Disposable | undefined;
   if (input.signal?.aborted === true) abort();
   else if (input.signal !== undefined) stopping = addAbortListener(input.signal, abort);
   const scenarioResults = new Map<string, InvariantResult[]>();
+  const runtimes = new Map<LaunchGroup, DaemonHandle | undefined>();
+  const collected = (failed: boolean, detail?: string): VerifierSummary => {
+    const selected = new Set(selection.selected.map(({ name }) => name));
+    const scenarios = executionScenarios(selection.selected, selection.registry).flatMap(
+      (scenario) => {
+        const recorded = scenarioResults.get(scenario.name);
+        if (!selected.has(scenario.name) && !recorded) return [];
+        const invariants = completeInvariants(scenario, recorded ?? [], detail);
+        if (invariants.every((invariant) => invariant.status === 'passed')) {
+          if (!selected.has(scenario.name)) return [];
+          const missing = scenario.artifacts.find(
+            (artifact) => !existsSync(join(evidenceRoot, artifact)),
+          );
+          if (missing !== undefined) {
+            return [
+              {
+                name: scenario.name,
+                invariants: invariants.map(
+                  ({ id }): InvariantResult => ({
+                    id,
+                    status: 'failed',
+                    detail: 'missing evidence artifact ' + missing,
+                  }),
+                ),
+              },
+            ];
+          }
+        }
+        return [{ name: scenario.name, invariants }];
+      },
+    );
+    let runtime: VerifierSummary['runtime'] = {
+      daemonPid: null,
+      startupNonce: null,
+      baseUrl: null,
+    };
+    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
+    for (const [group, daemon] of runtimes) {
+      if (!daemon) continue;
+      const identity = { daemonPid: daemon.pid, startupNonce: daemon.startupNonce };
+      if (group.kind === 'production-entry') runtime = { ...identity, baseUrl: daemon.baseUrl };
+      else verificationRuntimes.push({ scenario: group.scenarios[0].name, ...identity });
+    }
+    const passed =
+      !failed &&
+      scenarios.every(({ invariants }) =>
+        invariants.every((invariant) => invariant.status === 'passed'),
+      );
+    return {
+      schemaVersion: 1,
+      result: passed ? 'passed' : 'failed',
+      scenarios,
+      skipped: [...selection.skipped],
+      refusedSignals: [],
+      cleanup:
+        runtime.daemonPid !== null || verificationRuntimes.length ? 'released' : 'not-acquired',
+      runtime,
+      verificationRuntimes,
+      ...(detail === undefined ? {} : { detail }),
+    };
+  };
   let summary: VerifierSummary;
   try {
     if (declarationFailures.length > 0) {
@@ -615,7 +769,7 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
     } else if (entrypoints.kind === 'refused') {
       summary = { ...blankSummary(selection, entrypoints.detail), detail: entrypoints.detail };
     } else {
-      summary = await Effect.runPromise(
+      const groupFailed = await Effect.runPromise(
         runProgram(
           input,
           entrypoints,
@@ -627,23 +781,17 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
           state,
           controller.signal,
           scenarioResults,
+          runtimes,
+          mount,
         ),
         {
           signal: controller.signal,
         },
       );
+      summary = collected(groupFailed);
     }
   } catch (error) {
-    const detail = error instanceof Error ? error.message : 'verifier failed';
-    summary = blankSummary(selection, detail);
-    summary = {
-      ...summary,
-      runtime: {
-        daemonPid: state.refusedSignals[0] ?? null,
-        startupNonce: secrets.startupNonce,
-        baseUrl: summary.runtime.baseUrl,
-      },
-    };
+    summary = collected(true, error instanceof Error ? error.message : 'verifier failed');
   } finally {
     stopping?.[Symbol.dispose]();
   }
@@ -667,12 +815,17 @@ export async function runVerifier(input: RunVerifierInput): Promise<RunVerifierR
       gateFailures,
     };
   }
-  if (state.refusedSignals.length > 0 || state.leftRunning.length > 0) {
+  if (incompleteCleanup(state) !== undefined) {
     summary = {
       ...summary,
       result: 'failed',
       refusedSignals: state.refusedSignals,
-      cleanup: state.leftRunning.length > 0 ? 'left-running' : 'refused-signal',
+      leftRunning: state.leftRunning,
+      cleanup: state.unresolved
+        ? 'unresolved-launch'
+        : state.leftRunning.length > 0
+          ? 'left-running'
+          : 'refused-signal',
       runtime: {
         ...summary.runtime,
         daemonPid: summary.runtime.daemonPid ?? state.refusedSignals[0] ?? null,
@@ -748,7 +901,10 @@ const scenarioTelegram = (input: {
   };
 };
 
-type DaemonStart = 'create' | 'restart';
+interface DaemonStart {
+  readonly kind: 'create' | 'restart';
+  readonly signal: AbortSignal;
+}
 
 const releasedDaemonReapMs = 10_000;
 
@@ -766,12 +922,13 @@ interface NamespaceLaunch {
   readonly world: FakeCoinbaseWorld;
   readonly elevate: readonly string[];
   readonly launcherProgram: string;
+  readonly launch: typeof namespaceDaemonLaunch;
   readonly directory: string;
 }
 
 interface LaunchGroup {
   readonly kind: ScenarioModule['daemon']['kind'];
-  readonly scenarios: readonly ScenarioModule[];
+  readonly scenarios: readonly [ScenarioModule, ...ScenarioModule[]];
   readonly scratchRoot: string;
   readonly launch: ProductLaunch;
   readonly namespace?: NamespaceLaunch;
@@ -793,14 +950,20 @@ interface GroupRun {
   readonly secretValues: string[];
   readonly state: ReleaseState;
   readonly signal: AbortSignal;
+  readonly workspaceGate: boolean;
   readonly scenarioResults: Map<string, InvariantResult[]>;
+  readonly runtimes: Map<LaunchGroup, DaemonHandle | undefined>;
   readonly selectedNames: ReadonlySet<string>;
   readonly readStartTime: (pid: number) => string | undefined;
 }
 
 function runGroup(run: GroupRun, group: LaunchGroup) {
   return Effect.gen(function* () {
-    const outcome = yield* runGroupDaemon(run, group);
+    const blocked = incompleteCleanup(run.state);
+    if (blocked !== undefined)
+      return yield* Effect.fail(new Error('installation blocked by ' + blocked));
+    const state = new ReleaseState(run.state);
+    const outcome = yield* runGroupDaemon({ ...run, state }, group);
     const { context } = outcome;
     if (context !== undefined) {
       yield* Effect.tryPromise({
@@ -810,6 +973,7 @@ function runGroup(run: GroupRun, group: LaunchGroup) {
             run.selectedNames,
             context,
             outcome.daemon.pid,
+            state,
             run.scenarioResults,
           ),
         catch: (cause) => cause,
@@ -847,7 +1011,6 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         startupNonce: string,
         entry: string = launchedEntry(group.launch),
       ): DaemonHandle => {
-        state.acquired = true;
         return {
           pid,
           startTime,
@@ -859,6 +1022,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         };
       };
       let admission: DescriptorAdmission | undefined;
+      const startupTimeoutMs = input.startupTimeoutMs ?? 20_000;
+      let pendingPid: number | undefined;
       const launchVerificationEntry = async (
         startupNonce: string,
         start: DaemonStart,
@@ -879,13 +1044,23 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             env: {
               ...daemonEnvironment(startupNonce),
               STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
-              ...(start === 'create'
+              ...(start.kind === 'create'
                 ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
                 : {}),
             },
-            stdio: ['ignore', stdoutFd, stderrFd, 'pipe', start === 'create' ? 'pipe' : 'ignore'],
+            stdio: [
+              'ignore',
+              stdoutFd,
+              stderrFd,
+              'pipe',
+              start.kind === 'create' ? 'pipe' : 'ignore',
+            ],
             detached: true,
           });
+          if (child.pid === undefined || child.pid === 0)
+            throw new Error('daemon pid was not captured');
+          pendingPid = child.pid;
+          child.unref();
           const unlock = child.stdio[verifierUnlockDescriptor];
           if (unlock !== null && unlock !== undefined && 'end' in unlock) {
             unlock.on('error', () => undefined);
@@ -894,17 +1069,11 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             });
             unlock.end(verifierUnlockPassphrase);
           }
-          if (child.pid === undefined || child.pid === 0)
-            throw new Error('daemon pid was not captured');
-          if (start === 'create') {
+          if (start.kind === 'create') {
             admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
           }
-          child.unref();
-          const startTime = await waitForStartTime(child.pid, signal, readStartTime);
-          if (!present(startTime)) {
-            state.refusedSignals.push(child.pid);
-            throw new Error('daemon start time was not proved');
-          }
+          const startTime = await waitForStartTime(child.pid, start.signal, readStartTime);
+          if (!present(startTime)) throw new Error('daemon start time was not proved');
           return handle(child.pid, startTime, startupNonce);
         } finally {
           closeSync(stdoutFd);
@@ -925,7 +1094,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         const admissionSocketPath = join(namespace.directory, 'admit.sock');
         rmSync(pidFile, { force: true });
         rmSync(admissionSocketPath, { force: true });
-        const admissionServer = start === 'create' ? createServer() : undefined;
+        const admissionServer = start.kind === 'create' ? createServer() : undefined;
         const connected =
           admissionServer === undefined
             ? undefined
@@ -954,7 +1123,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                 unlockPassphraseFile,
                 unlockDescriptor: verifierUnlockDescriptor,
                 admission:
-                  start === 'create'
+                  start.kind === 'create'
                     ? {
                         socketPath: admissionSocketPath,
                         descriptor: verifierAdmissionDescriptor,
@@ -968,7 +1137,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                 environment: definedEnvironment({
                   ...daemonEnvironment(startupNonce),
                   STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
-                  ...(start === 'create'
+                  ...(start.kind === 'create'
                     ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
                     : {}),
                 }),
@@ -977,18 +1146,19 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             ),
             { mode: 0o600 },
           );
-          const launcher = namespaceDaemonLaunch({
+          const launcher = namespace.launch({
             elevate: namespace.elevate,
             nodeExecutable: process.execPath,
             programPath: namespace.launcherProgram,
             planPath,
           });
+          state.unresolved = true;
           const launched = await runProductCommand({
             command: launcher.command,
             args: [...launcher.args],
             cwd: input.root,
             env: inheritedProcessEnvironment(),
-            signal,
+            signal: start.signal,
           });
           appendFileSync(
             join(run.evidenceRoot, `${group.logName}.launcher.log`),
@@ -1004,14 +1174,13 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           if (!Number.isSafeInteger(pid) || pid <= 0) {
             throw new Error('the namespace launcher recorded no daemon pid');
           }
-          const startTime = await waitForStartTime(pid, signal, readStartTime);
+          pendingPid = pid;
+          const startTime = await waitForStartTime(pid, start.signal, readStartTime);
           if (!present(startTime)) {
-            state.refusedSignals.push(pid);
             throw new Error('daemon start time was not proved');
           }
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
           if (entry === undefined) {
-            state.refusedSignals.push(pid);
             throw new Error('the daemon in the mount namespace does not run the expected entry');
           }
           if (connected !== undefined) {
@@ -1027,84 +1196,169 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         startupNonce: string,
         start: DaemonStart,
       ): Promise<DaemonHandle> => {
-        const launcher = start === 'create' ? setupArguments : daemonStartArguments;
-        const result = await runProductCommand({
-          command: run.entrypoints.cli.command,
-          args: [...run.entrypoints.cli.args, ...launcher],
-          cwd: input.root,
-          env: launcherEnvironment(startupNonce),
-          ...(start === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
-          descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
-          signal,
-        });
+        const launcher = start.kind === 'create' ? setupArguments : daemonStartArguments;
+        state.unresolved = true;
+        const directory = join(group.scratchRoot, 'state');
+        const previous = readCliRecord(directory);
+        if (previous.kind === 'unreadable')
+          throw new Error('the previous daemon record is unreadable');
+        let result: ProductCommandResult;
+        let launched: LaunchedDaemonRunRecord | undefined;
+        try {
+          result = await runProductCommand({
+            command: run.entrypoints.cli.command,
+            args: [...run.entrypoints.cli.args, ...launcher],
+            cwd: input.root,
+            env: launcherEnvironment(startupNonce),
+            ...(start.kind === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
+            descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
+            signal: start.signal,
+          });
+        } finally {
+          launched = newCliProcess(previous, readCliRecord(directory));
+          pendingPid = launched?.pid;
+          state.unresolved = launched?.end.kind !== 'started';
+          if (launched?.end.kind === 'failed_to_start' && confirmedExit(launched.pid)) {
+            pendingPid = undefined;
+            state.unresolved = false;
+          }
+        }
         appendFileSync(join(run.evidenceRoot, `${group.logName}.stdout.log`), result.stdout, {
           mode: 0o600,
         });
         appendFileSync(join(run.evidenceRoot, `${group.logName}.stderr.log`), result.stderr, {
           mode: 0o600,
         });
-        const recorded = readDaemonRunRecord(join(group.scratchRoot, 'state'));
-        const launched =
-          recorded.kind === 'present' &&
-          'pid' in recorded.record &&
-          recorded.record.end.kind === 'started'
-            ? recorded.record
-            : undefined;
         if (result.status !== 0) {
-          if (launched !== undefined && processRunning(launched.pid)) {
-            state.refusedSignals.push(launched.pid);
-          }
+          if (start.kind === 'restart' && start.signal.aborted)
+            throw new Error('stendar daemon start timed out');
+          if (launched?.end.kind === 'started' && confirmedExit(launched.pid))
+            pendingPid = undefined;
           throw new Error(
-            `stendar ${start === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
+            `stendar ${start.kind === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
           );
         }
-        if (launched === undefined) throw new Error('the launcher recorded no started daemon');
+        if (launched?.end.kind !== 'started')
+          throw new Error('the launcher provided no new readable record of a started daemon');
         const startTime = readStartTime(launched.pid);
         if (startTime === undefined || startTime !== launched.startTimeTicks) {
-          state.refusedSignals.push(launched.pid);
           throw new Error('daemon start time was not proved');
         }
         const entry = commandLineEntry(launched.pid, launchedEntry(group.launch));
         if (entry === undefined) {
-          state.refusedSignals.push(launched.pid);
           throw new Error('the recorded daemon does not run the expected entry');
         }
         return handle(launched.pid, startTime, startupNonce, entry);
       };
-      const launchDaemon = ((): ((
+      const reconcileNamespace = async (directory: string, startupNonce: string) => {
+        if (pendingPid === undefined) {
+          const file = join(directory, 'daemon.pid');
+          if (!existsSync(file)) return;
+          const pid = Number(readFileSync(file, 'utf8').trim());
+          if (!Number.isSafeInteger(pid) || pid <= 0) return;
+          pendingPid = pid;
+        }
+        const pid = pendingPid;
+        if (processMayRun(pid)) {
+          const startTime = readStartTime(pid);
+          const entry = commandLineEntry(pid, launchedEntry(group.launch));
+          if (present(startTime) && entry !== undefined) {
+            const daemon = handle(pid, startTime, startupNonce, entry);
+            pendingPid = undefined;
+            await releaseDaemon(
+              daemon,
+              state,
+              input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
+              AbortSignal.timeout(2_000),
+              readStartTime,
+            );
+          } else state.record('refusedSignals', pid);
+        }
+        pendingPid = undefined;
+        state.unresolved = false;
+      };
+      const acquireDaemon = async (
         startupNonce: string,
         start: DaemonStart,
-      ) => Promise<DaemonHandle>) => {
+      ): Promise<DaemonHandle> => {
         switch (group.kind) {
           case 'production-entry':
           case 'production-entry-own-installation':
-            return launchThroughCli;
+            return launchThroughCli(startupNonce, start);
           case 'production-entry-fake-coinbase':
-            return launchInNamespace;
+            try {
+              const daemon = await launchInNamespace(startupNonce, start);
+              state.unresolved = false;
+              return daemon;
+            } catch (error) {
+              if (state.unresolved && group.namespace)
+                await reconcileNamespace(group.namespace.directory, startupNonce);
+              throw error;
+            }
           case 'verification-entry':
-            return launchVerificationEntry;
+            return launchVerificationEntry(startupNonce, start);
         }
-      })();
+      };
+      const launchDaemon = async (startupNonce: string, start: DaemonStart) => {
+        if (incompleteCleanup(state) !== undefined)
+          throw new Error('a previous daemon launch is unresolved');
+        try {
+          const daemon = await acquireDaemon(startupNonce, start);
+          pendingPid = undefined;
+          return daemon;
+        } catch (cause) {
+          if (pendingPid !== undefined) state.record('refusedSignals', pendingPid);
+          if (state.unresolved) state.blockLaunches();
+          throw cause;
+        }
+      };
+      const launchReplacement = async (slot: DaemonSlot) => {
+        const cleanup = new AbortController();
+        const stopping = addAbortListener(signal, () => {
+          void delay(daemonShutdownMilliseconds, cleanup.signal).then(() => cleanup.abort());
+        });
+        try {
+          const acquisition = AbortSignal.any([
+            AbortSignal.timeout(startupTimeoutMs),
+            cleanup.signal,
+          ]);
+          slot.current = await launchDaemon(randomUUID(), { kind: 'restart', signal: acquisition });
+          run.runtimes.set(group, slot.current);
+          if (acquisition.aborted) throw new Error('stendar daemon start timed out');
+        } finally {
+          stopping[Symbol.dispose]();
+          cleanup.abort();
+        }
+      };
+      let closing = false;
+      let restarting: Promise<void> | undefined;
       const daemon = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: async () => ({ current: await launchDaemon(group.startupNonce, 'create') }),
+          try: async () => {
+            const current = await launchDaemon(group.startupNonce, { kind: 'create', signal });
+            run.runtimes.set(group, current);
+            return { current };
+          },
           catch: (cause) => cause,
         }),
         (slot) =>
           Effect.tryPromise({
-            try: () =>
-              releaseDaemon(
+            try: async () => {
+              closing = true;
+              await restarting;
+              await releaseDaemon(
                 slot.current,
                 state,
                 input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
                 AbortSignal.timeout(2_000),
                 readStartTime,
-              ),
+              );
+            },
             catch: (cause) => cause,
           }).pipe(
             Effect.catch((cause) =>
               Effect.sync(() => {
-                state.leftRunning.push(slot.current.pid);
+                state.record('leftRunning', slot.current.pid);
                 appendFileSync(
                   join(run.evidenceRoot, `${group.logName}.cleanup.log`),
                   `daemon ${slot.current.pid} may still run: its release failed with ${cause instanceof Error ? cause.message : String(cause)}\n`,
@@ -1115,12 +1369,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       );
       const ready = yield* Effect.tryPromise({
         try: () =>
-          waitForReady(
-            daemon.current,
-            input.startupTimeoutMs ?? 20_000,
-            input.startupIntervalMs ?? 250,
-            signal,
-          ),
+          waitForReady(daemon.current, startupTimeoutMs, input.startupIntervalMs ?? 250, signal),
         catch: (cause) => cause,
       });
       if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
@@ -1136,6 +1385,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         daemonToken: run.secrets.daemonToken,
         passphrase: run.secrets.passphrase,
         signal,
+        cacheCli: run.workspaceGate,
         cli: run.entrypoints.cli,
         mcp: run.entrypoints.mcp,
         ...(run.entrypoints.installedRelease === undefined
@@ -1165,40 +1415,46 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           ) {
             throw new Error('only a scenario with its own installation can seed its state');
           }
-          const refusedBefore = state.refusedSignals.length;
-          const leftBefore = state.leftRunning.length;
-          await releaseDaemon(
-            daemon.current,
-            state,
-            input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
-            AbortSignal.timeout(2_000),
-            readStartTime,
-          );
-          if (
-            state.refusedSignals.length !== refusedBefore ||
-            state.leftRunning.length !== leftBefore ||
-            processRunning(daemon.current.pid)
-          ) {
-            throw new Error('owned daemon did not release for restart');
+          signal.throwIfAborted();
+          if (closing || restarting) throw new Error('the daemon is already stopping');
+          const complete = Promise.withResolvers<void>();
+          restarting = complete.promise;
+          try {
+            await releaseDaemon(
+              daemon.current,
+              state,
+              input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
+              AbortSignal.timeout(2_000),
+              readStartTime,
+            );
+            if (incompleteCleanup(state) !== undefined)
+              throw new Error('owned daemon did not release for restart');
+            if (
+              processMayRun(daemon.current.pid) ||
+              !(await waitForProcessGone(daemon.current, releasedDaemonReapMs))
+            ) {
+              state.record('leftRunning', daemon.current.pid);
+              throw new Error('the released daemon was not reaped before restart');
+            }
+            signal.throwIfAborted();
+            await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
+            signal.throwIfAborted();
+            const launchedAt = performance.now();
+            await launchReplacement(daemon);
+            const replacementReady = await waitForReady(
+              daemon.current,
+              startupTimeoutMs,
+              input.startupIntervalMs ?? 250,
+              signal,
+            );
+            if (!replacementReady) {
+              throw new Error('replacement daemon did not reach nonce-bound liveness');
+            }
+            return { launchToReadyMilliseconds: performance.now() - launchedAt };
+          } finally {
+            restarting = undefined;
+            complete.resolve();
           }
-          if (!(await waitForProcessGone(daemon.current, releasedDaemonReapMs))) {
-            throw new Error('the released daemon was not reaped before restart');
-          }
-          await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
-          const launchedAt = performance.now();
-          const replacement = await launchDaemon(randomUUID(), 'restart');
-          const replacementReady = await waitForReady(
-            replacement,
-            input.startupTimeoutMs ?? 20_000,
-            input.startupIntervalMs ?? 250,
-            signal,
-          );
-          if (!replacementReady) {
-            daemon.current = replacement;
-            throw new Error('replacement daemon did not reach nonce-bound liveness');
-          }
-          daemon.current = replacement;
-          return { launchToReadyMilliseconds: performance.now() - launchedAt };
         },
       });
       yield* Effect.tryPromise({
@@ -1222,16 +1478,15 @@ function runProgram(
   state: ReleaseState,
   signal: AbortSignal,
   scenarioResults: Map<string, InvariantResult[]>,
+  runtimes: GroupRun['runtimes'],
+  mount: typeof privateMount,
 ) {
   return Effect.gen(function* () {
     prepareScratchLayout(scratchRoot);
     const readStartTime =
       input.readProcessStartTime ?? ((pid: number) => recordProcess(pid)?.startTime);
     if (!present(readStartTime(process.pid))) {
-      return {
-        ...blankSummary(selection, 'this host cannot prove daemon process start time'),
-        verificationRuntimes: [],
-      };
+      throw new Error('this host cannot prove daemon process start time');
     }
     for (const scenario of selection.selected) scenarioResults.set(scenario.name, []);
     for (const scenario of selection.selected) {
@@ -1250,6 +1505,10 @@ function runProgram(
     );
     const selectedNames = new Set(selection.selected.map((scenario) => scenario.name));
     const run: GroupRun = {
+      workspaceGate:
+        input.requiredEndStates !== undefined &&
+        !input.scenarioNames &&
+        selection.build === 'workspace',
       input,
       entrypoints,
       evidenceRoot,
@@ -1258,19 +1517,16 @@ function runProgram(
       state,
       signal,
       scenarioResults,
+      runtimes,
       selectedNames,
       readStartTime,
     };
     const productionGroup = runnable.filter(
       (scenario) => scenario.daemon.kind === 'production-entry',
     );
-    let runtime: VerifierSummary['runtime'] = {
-      daemonPid: null,
-      startupNonce: null,
-      baseUrl: null,
-    };
-    if (productionGroup.length > 0) {
-      const production = yield* runGroup(run, {
+    const groups: LaunchGroup[] = [];
+    if (isArrayNonEmpty(productionGroup)) {
+      groups.push({
         kind: 'production-entry',
         scenarios: productionGroup,
         scratchRoot,
@@ -1280,19 +1536,7 @@ function runProgram(
         startupNonce: secrets.startupNonce,
         environment: {},
       });
-      if (!production.ready) {
-        return {
-          ...blankSummary(selection, 'startup nonce did not match the captured daemon'),
-          verificationRuntimes: [],
-        };
-      }
-      runtime = {
-        daemonPid: production.daemon.pid,
-        startupNonce: production.daemon.startupNonce,
-        baseUrl: production.baseUrl,
-      };
     }
-    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
     for (const scenario of runnable) {
       if (scenario.daemon.kind !== 'verification-entry') continue;
       const scenarioScratch = join(scratchRoot, scenario.name);
@@ -1319,7 +1563,7 @@ function runProgram(
           { mode: 0o600 },
         );
       }
-      const verification = yield* runGroup(run, {
+      groups.push({
         kind: 'verification-entry',
         scenarios: [scenario],
         scratchRoot: scenarioScratch,
@@ -1347,26 +1591,13 @@ function runProgram(
             }),
         ...(telegram === undefined ? {} : { telegram: telegram.context }),
       });
-      verificationRuntimes.push({
-        scenario: scenario.name,
-        daemonPid: verification.daemon.pid,
-        startupNonce: verification.daemon.startupNonce,
-      });
-      if (!verification.ready) {
-        failScenario(
-          scenario,
-          'verification daemon did not reach nonce-bound liveness',
-          scenarioResults,
-          true,
-        );
-      }
     }
     for (const scenario of runnable) {
       if (scenario.daemon.kind !== 'production-entry-own-installation') continue;
       const scenarioScratch = join(scratchRoot, scenario.name);
       mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
       prepareScratchLayout(scenarioScratch);
-      const owned = yield* runGroup(run, {
+      groups.push({
         kind: 'production-entry-own-installation',
         scenarios: [scenario],
         scratchRoot: scenarioScratch,
@@ -1376,23 +1607,52 @@ function runProgram(
         startupNonce: randomUUID(),
         environment: {},
       });
-      verificationRuntimes.push({
-        scenario: scenario.name,
-        daemonPid: owned.daemon.pid,
-        startupNonce: owned.daemon.startupNonce,
-      });
-      if (!owned.ready) {
-        failScenario(
-          scenario,
-          'the daemon in its own installation did not reach nonce-bound liveness',
-          scenarioResults,
-          true,
-        );
-      }
     }
+    for (const group of groups) runtimes.set(group, undefined);
+    const results = yield* Effect.forEach(
+      groups,
+      (group) => Effect.map(Effect.exit(runGroup(run, group)), (result) => ({ group, result })),
+      { concurrency: run.workspaceGate ? 4 : 1 },
+    );
+    let groupFailed = false;
+    const recordGroup = (
+      group: LaunchGroup,
+      result: Exit.Exit<Effect.Success<ReturnType<typeof runGroup>>, unknown>,
+    ) => {
+      const fail = (detail: string) => {
+        groupFailed = true;
+        for (const scenario of group.scenarios)
+          failScenario(scenario, detail, scenarioResults, true);
+      };
+      if (Exit.isFailure(result)) {
+        fail(causeMessage(Cause.squash(result.cause)));
+        return;
+      }
+      if (result.value.ready) return;
+      switch (group.kind) {
+        case 'production-entry':
+          fail('startup nonce did not match the captured daemon');
+          break;
+        case 'verification-entry':
+          fail('verification daemon did not reach nonce-bound liveness');
+          break;
+        case 'production-entry-own-installation':
+          fail('the daemon in its own installation did not reach nonce-bound liveness');
+          break;
+        case 'production-entry-fake-coinbase':
+          fail('the daemon in the fake Coinbase namespace did not reach nonce-bound liveness');
+          break;
+      }
+    };
+    for (const { group, result } of results) recordGroup(group, result);
     for (const scenario of runnable) {
       const daemon = scenario.daemon;
       if (daemon.kind !== 'production-entry-fake-coinbase') continue;
+      const blocked = incompleteCleanup(state);
+      if (blocked !== undefined) {
+        failScenario(scenario, 'private mount blocked by ' + blocked, scenarioResults, true);
+        continue;
+      }
       if (selection.hostRedirect.kind === 'unavailable') {
         failScenario(scenario, selection.hostRedirect.detail, scenarioResults, true);
         continue;
@@ -1403,100 +1663,74 @@ function runProgram(
       prepareScratchLayout(scenarioScratch);
       const worldDirectory = join(scenarioScratch, 'coinbase');
       mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
-      const opened = yield* defectOnRejection(
-        async (): Promise<
-          | { readonly kind: 'open'; readonly world: FakeCoinbaseWorld }
-          | { readonly kind: 'refused'; readonly detail: string }
-        > => {
+      const unresolvedFront = (pids: readonly number[]) => {
+        state.unresolved = true;
+        for (const pid of pids) state.record('leftRunning', pid);
+      };
+      yield* Effect.acquireUseRelease(
+        defectOnRejection(async () => {
           try {
-            return {
-              kind: 'open',
-              world: await openFakeCoinbaseWorld({
-                directory: worldDirectory,
-                exchangeConfiguration: daemon.coinbaseConfiguration,
-                elevate,
-                uid: process.getuid?.() ?? 0,
-                gid: process.getgid?.() ?? 0,
-                logPath: join(evidenceRoot, `${scenario.name}.coinbase.log`),
-                programPath: resolve(input.root, builtFakeCoinbaseFront),
-                signal,
-              }),
-            };
+            return await mount.open({
+              directory: worldDirectory,
+              exchangeConfiguration: daemon.coinbaseConfiguration,
+              elevate,
+              uid: process.getuid?.() ?? 0,
+              gid: process.getgid?.() ?? 0,
+              logPath: join(evidenceRoot, `${scenario.name}.coinbase.log`),
+              programPath: resolve(input.root, builtFakeCoinbaseFront),
+              signal,
+            });
           } catch (cause) {
-            return { kind: 'refused', detail: causeMessage(cause) };
+            const pids = unreleasedFrontPids(cause);
+            if (pids) unresolvedFront(pids);
+            failScenario(
+              scenario,
+              'the fake Coinbase exchange did not open: ' + causeMessage(cause),
+              scenarioResults,
+              true,
+            );
+            return undefined;
           }
+        }),
+        (world) => {
+          if (!world) return Effect.void;
+          const group: LaunchGroup = {
+            kind: 'production-entry-fake-coinbase',
+            scenarios: [scenario],
+            scratchRoot: scenarioScratch,
+            launch: entrypoints.daemon,
+            namespace: {
+              world,
+              elevate,
+              launcherProgram: resolve(input.root, builtNamespaceDaemonLauncher),
+              launch: mount.launch,
+              directory: worldDirectory,
+            },
+            protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
+            logName: `${scenario.name}.daemon`,
+            startupNonce: randomUUID(),
+            environment: { NODE_EXTRA_CA_CERTS: world.caCertificatePath },
+            readCoinbaseRecord: () =>
+              Effect.runPromise(readCoinbaseFixtureRecord(world.stateDirectory)),
+            readCoinbaseOrders: () =>
+              Effect.runPromise(readCoinbaseFixtureOrders(world.stateDirectory)),
+          };
+          return Effect.map(Effect.exit(runGroup(run, group)), (result) =>
+            recordGroup(group, result),
+          );
         },
+        (world) =>
+          defectOnRejection(async () => {
+            try {
+              await world?.close();
+            } catch (cause) {
+              unresolvedFront(unreleasedFrontPids(cause) ?? []);
+              throw cause;
+            }
+          }),
       );
-      if (opened.kind === 'refused') {
-        failScenario(
-          scenario,
-          `the fake Coinbase exchange did not open: ${opened.detail}`,
-          scenarioResults,
-          true,
-        );
-        continue;
-      }
-      const world = opened.world;
-      const redirected = yield* runGroup(run, {
-        kind: 'production-entry-fake-coinbase',
-        scenarios: [scenario],
-        scratchRoot: scenarioScratch,
-        launch: entrypoints.daemon,
-        namespace: {
-          world,
-          elevate,
-          launcherProgram: resolve(input.root, builtNamespaceDaemonLauncher),
-          directory: worldDirectory,
-        },
-        protocol: input.daemonEntry === undefined ? 'composed-ipc' : 'test-http',
-        logName: `${scenario.name}.daemon`,
-        startupNonce: randomUUID(),
-        environment: { NODE_EXTRA_CA_CERTS: world.caCertificatePath },
-        readCoinbaseRecord: () =>
-          Effect.runPromise(readCoinbaseFixtureRecord(world.stateDirectory)),
-        readCoinbaseOrders: () =>
-          Effect.runPromise(readCoinbaseFixtureOrders(world.stateDirectory)),
-      }).pipe(Effect.ensuring(defectOnRejection(() => world.close())));
-      verificationRuntimes.push({
-        scenario: scenario.name,
-        daemonPid: redirected.daemon.pid,
-        startupNonce: redirected.daemon.startupNonce,
-      });
-      if (!redirected.ready) {
-        failScenario(
-          scenario,
-          'the daemon in the fake Coinbase namespace did not reach nonce-bound liveness',
-          scenarioResults,
-          true,
-        );
-      }
     }
-    const scenarios = executing.flatMap((scenario) => {
-      const selected = selectedNames.has(scenario.name);
-      const recorded = scenarioResults.get(scenario.name);
-      if (!selected && !recorded) return [];
-      const invariants = completeInvariants(scenario, recorded ?? []);
-      if (!selected && invariants.every((invariant) => invariant.status === 'passed')) return [];
-      return [{ name: scenario.name, invariants }];
-    });
-    for (const scenario of scenarios) {
-      if (scenario.invariants.every((invariant) => invariant.status === 'passed')) {
-        assertArtifacts(scenario.name, selection.registry, evidenceRoot);
-      }
-    }
-    const passed = scenarios.every((scenario) =>
-      scenario.invariants.every((invariant) => invariant.status === 'passed'),
-    );
-    return {
-      schemaVersion: 1 as const,
-      result: passed ? ('passed' as const) : ('failed' as const),
-      scenarios,
-      skipped: [...selection.skipped],
-      refusedSignals: [],
-      cleanup: 'released' as const,
-      runtime,
-      verificationRuntimes,
-    };
+    return groupFailed;
   });
 }
 
@@ -1606,15 +1840,19 @@ async function runAfterStop(
   selectedNames: ReadonlySet<string>,
   context: ScenarioContext,
   daemonPid: number,
+  state: ReleaseState,
   scenarioResults: Map<string, InvariantResult[]>,
 ): Promise<void> {
+  const blocked = incompleteCleanup(state);
   for (const scenario of scenarios) {
     const run = scenario.phases.afterStop;
     if (!run || !selectedNames.has(scenario.name)) continue;
-    if (processRunning(daemonPid)) {
+    if (blocked !== undefined || processMayRun(daemonPid)) {
       failScenario(
         scenario,
-        'the scenario daemon was still running when afterStop was due',
+        blocked !== undefined && !state.leftRunning.includes(daemonPid)
+          ? 'afterStop blocked by ' + blocked
+          : 'the scenario daemon was still running when afterStop was due',
         scenarioResults,
         true,
       );
@@ -1667,23 +1905,8 @@ function failDependents(
 function completeInvariants(
   scenario: ScenarioModule,
   results: readonly InvariantResult[],
+  detail = 'invariant was not proved',
 ): InvariantResult[] {
   const byId = new Map(results.map((result) => [result.id, result]));
-  return scenario.invariantIds.map(
-    (id) => byId.get(id) ?? { id, status: 'failed', detail: 'invariant was not proved' },
-  );
-}
-
-function assertArtifacts(
-  name: string,
-  registry: readonly ScenarioModule[],
-  evidenceRoot: string,
-): void {
-  const scenario = registry.find((entry) => entry.name === name);
-  if (!scenario) return;
-  for (const artifact of scenario.artifacts) {
-    if (!existsSync(join(evidenceRoot, artifact))) {
-      throw new Error(`missing evidence artifact ${artifact}`);
-    }
-  }
+  return scenario.invariantIds.map((id) => byId.get(id) ?? { id, status: 'failed', detail });
 }

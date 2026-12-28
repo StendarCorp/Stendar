@@ -195,7 +195,14 @@ export const summarySchema = z.object({
     }),
   ),
   refusedSignals: z.array(z.number().int().nonnegative()),
-  cleanup: z.enum(['released', 'refused-signal', 'left-running', 'not-acquired']),
+  leftRunning: z.array(z.number().int().positive()).optional(),
+  cleanup: z.enum([
+    'released',
+    'refused-signal',
+    'left-running',
+    'unresolved-launch',
+    'not-acquired',
+  ]),
   runtime: z.object({
     daemonPid: z.number().int().positive().nullable(),
     startupNonce: z.string().nullable(),

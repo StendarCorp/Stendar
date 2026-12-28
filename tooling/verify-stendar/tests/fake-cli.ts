@@ -8,6 +8,8 @@ import {
   writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.ts';
+
 const launcher = process.argv.slice(2);
 const launchLog = process.env.STENDAR_VERIFY_FAKE_CLI_LOG;
 const exitStatus = Number(process.env.STENDAR_VERIFY_FAKE_CLI_EXIT ?? '0');
@@ -28,8 +30,17 @@ const launch = (directory: string): number => {
   const script = ['.js', '.mjs', '.cjs', '.ts'].some((extension) =>
     daemonEntry.endsWith(extension),
   );
+  const fault = restarts ? process.env.STENDAR_VERIFY_FAKE_RESTART_FAILURE : undefined;
+  const exited = fault === 'failed and exited';
+  const failed = exited || fault === 'failed but live';
   const child = spawn(script ? process.execPath : daemonEntry, script ? [daemonEntry] : [], {
-    env: process.env,
+    env: exited
+      ? {
+          ...isolatedChildEnvironment(),
+          STENDAR_VERIFY_DAEMON_ENV_LOG: process.env.STENDAR_VERIFY_DAEMON_ENV_LOG,
+          STENDAR_LOCAL_RUNTIME_PORT: '-1',
+        }
+      : process.env,
     stdio: 'ignore',
     detached: true,
   });
@@ -41,15 +52,27 @@ const launch = (directory: string): number => {
     process.stderr.write('fake cli could not read the daemon start time\n');
     return 1;
   }
+  if (fault === 'stale record') return 4;
   writeDaemonRunRecord(directory, {
     version: 'daemon-process.v1',
     boot: readHostBootIdentity(),
     pid: daemonPid,
     startTimeTicks,
     startedAt: new Date().toISOString(),
-    end: { kind: 'started' },
+    end: failed ? { kind: 'failed_to_start', reason: 'untyped' } : { kind: 'started' },
   });
+  if (exited) child.ref();
+  if (failed || fault === 'error after start') return 4;
+  if (fault === 'late success') {
+    child.ref();
+    process.once('SIGTERM', () => {
+      process.stdout.write('closing successfully after SIGTERM\n');
+      child.unref();
+    });
+  }
+  if (fault === 'command overflow') process.stdout.write('x'.repeat(1_048_577));
   process.stdout.write(`fake ${launcher.slice(0, 2).join(' ')} started ${child.pid}\n`);
+  if (fault === 'startup timeout') child.ref();
   return exitStatus;
 };
 

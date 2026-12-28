@@ -182,12 +182,28 @@ const probeTls = (input: {
     });
   });
 
-const unopenedWorld = (cause: unknown, unstopped: unknown): AggregateError =>
-  new AggregateError(
-    [cause, unstopped],
-    'the fake Coinbase exchange did not open, and this run could not end it',
-    { cause },
+const unreleased = new WeakMap<AggregateError, readonly number[]>();
+
+export const unreleasedFrontPids = (cause: unknown) =>
+  cause instanceof AggregateError ? unreleased.get(cause) : undefined;
+
+function unreleasedFront(
+  front: ChildProcess,
+  announced: ListeningFront | undefined,
+  errors: readonly unknown[],
+) {
+  const failure = new AggregateError(
+    errors,
+    errors.length > 1
+      ? 'the fake Coinbase exchange did not open, and this run could not end it'
+      : 'this run could not end the fake Coinbase exchange',
+    { cause: errors[0] },
   );
+  unreleased.set(failure, [
+    ...new Set([front.pid, announced?.pid].filter((pid) => pid !== undefined)),
+  ]);
+  return failure;
+}
 
 export const openFakeCoinbaseWorld = async (input: {
   readonly directory: string;
@@ -284,14 +300,20 @@ export const openFakeCoinbaseWorld = async (input: {
       hostsFile,
       stateDirectory,
       loopbackHosts: fakeCoinbaseLiveHosts,
-      close: stop,
+      close: async () => {
+        try {
+          await stop();
+        } catch (error) {
+          throw unreleasedFront(front, announced, [error]);
+        }
+      },
     };
   } catch (cause) {
-    const unstopped: unknown = await stop().then(
-      () => undefined,
-      (failure: unknown) => failure,
-    );
-    if (unstopped !== undefined) throw unopenedWorld(cause, unstopped);
+    try {
+      await stop();
+    } catch (unstopped) {
+      throw unreleasedFront(front, announced, [cause, unstopped]);
+    }
     throw cause;
   }
 };
