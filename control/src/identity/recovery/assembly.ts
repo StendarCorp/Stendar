@@ -12,6 +12,7 @@ import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
   StorageTransactionError,
+  type StoredRow,
   type PassphraseDerivationResource,
   type PassphraseProfileId,
   type TransactionContext,
@@ -370,8 +371,10 @@ const blob = (value: unknown, length: number): Uint8Array | undefined => {
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.byteLength === right.byteLength && timingSafeEqual(left, right);
 
+const countOfRow = (row: StoredRow) => row.decode('count', ({ count }) => Number(count));
+
 const changesCount = (context: TransactionContext, access: IdentityPersistenceAccess): number => {
-  const count = Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
+  const count = countOfRow(access.queryRows(context, 'SELECT changes() AS count').only);
   if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid changes count');
   return count;
 };
@@ -475,6 +478,20 @@ interface StoredRecoveryCode {
   readonly consumed: boolean;
 }
 
+const activeSetOfRow = (row: StoredRow) =>
+  row.decode('user', (row): ActiveRecoverySet => {
+    const version = integerColumn(row.version);
+    if (
+      typeof row.id !== 'string' ||
+      version === undefined ||
+      version < 1 ||
+      typeof row.created_at !== 'string'
+    ) {
+      throw new TypeError('invalid recovery-code set');
+    }
+    return { setId: recoveryCodeSetId(row.id), version, createdAt: row.created_at };
+  });
+
 const readActiveSet = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
@@ -486,19 +503,25 @@ const readActiveSet = (
     [id],
   );
   if (rows.length > 1) throw new TypeError('multiple active recovery-code sets');
-  const row = rows[0];
-  if (row === undefined) return undefined;
-  const version = integerColumn(row.version);
-  if (
-    typeof row.id !== 'string' ||
-    version === undefined ||
-    version < 1 ||
-    typeof row.created_at !== 'string'
-  ) {
-    throw new TypeError('invalid recovery-code set');
-  }
-  return { setId: recoveryCodeSetId(row.id), version, createdAt: row.created_at };
+  const row = rows.first;
+  return row === undefined ? undefined : activeSetOfRow(row);
 };
+
+const recoveryCodeAt = (row: StoredRow, position: number) =>
+  row.decode('user', (row): StoredRecoveryCode => {
+    const ordinal = integerColumn(row.ordinal);
+    const salt = blob(row.salt, recoveryCodeSaltBytes);
+    const verifier = blob(row.verifier, 32);
+    if (
+      ordinal !== position ||
+      salt === undefined ||
+      verifier === undefined ||
+      (row.consumed !== 0 && row.consumed !== 1)
+    ) {
+      throw new TypeError('invalid stored recovery code');
+    }
+    return { ordinal, salt, verifier, consumed: row.consumed === 1 };
+  });
 
 const readStoredCodes = (
   context: TransactionContext,
@@ -511,33 +534,37 @@ const readStoredCodes = (
     [setId],
   );
   if (rows.length !== recoveryCodeCount) throw new TypeError('recovery-code set is incomplete');
-  return rows.map((row, index) => {
-    const ordinal = integerColumn(row.ordinal);
-    const salt = blob(row.salt, recoveryCodeSaltBytes);
-    const verifier = blob(row.verifier, 32);
-    if (
-      ordinal !== index ||
-      salt === undefined ||
-      verifier === undefined ||
-      (row.consumed !== 0 && row.consumed !== 1)
-    ) {
-      throw new TypeError('invalid stored recovery code');
-    }
-    return { ordinal, salt, verifier, consumed: row.consumed === 1 };
-  });
+  return rows.map((row, position) => recoveryCodeAt(row, position));
 };
+
+const integerCountOfRow = (row: StoredRow) =>
+  row.decode('count', ({ count }) => integerColumn(count));
+
+const newestVersionOfRow = (row: StoredRow) =>
+  row.decode('count', ({ version }) => integerColumn(version));
+
+const attemptRowOfRow = (row: StoredRow) =>
+  row.decode('count', ({ attempt_row }) => integerColumn(attempt_row));
+
+const latestAttemptOfRow = (row: StoredRow) =>
+  row.decode('user', ({ latest }): number | null => {
+    if (latest === null || latest === undefined) return null;
+    const latestAt = integerColumn(latest);
+    if (latestAt === undefined) throw new TypeError('invalid recovery admission time');
+    return latestAt;
+  });
 
 const countRemaining = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   id: HumanId,
 ): number => {
-  const count = integerColumn(
+  const count = integerCountOfRow(
     access.queryRows(
       context,
       'SELECT COUNT(*) AS count FROM stendar_identity_recovery_codes AS codes JOIN stendar_identity_recovery_code_sets AS sets ON sets.id = codes.set_id WHERE sets.human_id = ? AND sets.invalidated = 0 AND codes.consumed = 0',
       [id],
-    )[0]?.count,
+    ).only,
   );
   if (count === undefined) throw new TypeError('invalid recovery-code count');
   return count;
@@ -549,14 +576,14 @@ const admissionWindow = (
   id: HumanId,
   now: number,
 ): { readonly start: number; readonly end: number } => {
-  const latest = access.queryRows(
-    context,
-    'SELECT MAX(attempted_at) AS latest FROM stendar_identity_recovery_admission WHERE human_id = ?',
-    [id],
-  )[0]?.latest;
-  const latestAt = latest === null || latest === undefined ? now : integerColumn(latest);
-  if (latestAt === undefined) throw new TypeError('invalid recovery admission time');
-  const end = Math.max(now, latestAt);
+  const latest = latestAttemptOfRow(
+    access.queryRows(
+      context,
+      'SELECT MAX(attempted_at) AS latest FROM stendar_identity_recovery_admission WHERE human_id = ?',
+      [id],
+    ).only,
+  );
+  const end = Math.max(now, latest ?? now);
   return { start: end - recoveryAdmissionWindowMilliseconds, end };
 };
 
@@ -567,12 +594,12 @@ const recoveryAttemptCount = (
   now: number,
 ): { readonly count: number; readonly end: number } => {
   const window = admissionWindow(context, access, id, now);
-  const count = integerColumn(
+  const count = integerCountOfRow(
     access.queryRows(
       context,
       'SELECT COUNT(*) AS count FROM stendar_identity_recovery_admission WHERE human_id = ? AND attempted_at > ? AND attempted_at <= ?',
       [id, window.start, window.end],
-    )[0]?.count,
+    ).only,
   );
   if (count === undefined) throw new TypeError('invalid recovery admission count');
   return { count, end: window.end };
@@ -597,8 +624,8 @@ const recordRecoveryAttempt = (
     'INSERT INTO stendar_identity_recovery_admission (human_id, attempted_at) VALUES (?, ?)',
     [id, admission.end],
   );
-  const attemptRow = integerColumn(
-    access.queryRows(context, 'SELECT last_insert_rowid() AS attempt_row')[0]?.attempt_row,
+  const attemptRow = attemptRowOfRow(
+    access.queryRows(context, 'SELECT last_insert_rowid() AS attempt_row').only,
   );
   if (attemptRow === undefined) throw new TypeError('invalid recovery admission row');
   return { kind: 'admitted', attemptRow };
@@ -637,33 +664,39 @@ const compareAbsentSet = (compact: string): boolean => {
   return matched;
 };
 
+type AuthenticatorVersions =
+  | { readonly credentialVersion: number; readonly revocationVersion: number }
+  | 'inactive'
+  | 'missing';
+
+const authenticatorVersionsOfRow = (row: StoredRow) =>
+  row.decode('user', (row): AuthenticatorVersions => {
+    if (row.authority_state === 'inactive') return 'inactive';
+    const credentialVersion = integerColumn(row.credential_version);
+    const revocationVersion = integerColumn(row.revocation_version);
+    if (
+      row.authority_state !== 'active' ||
+      credentialVersion === undefined ||
+      credentialVersion < 1 ||
+      revocationVersion === undefined ||
+      revocationVersion < 0
+    ) {
+      return 'missing';
+    }
+    return { credentialVersion, revocationVersion };
+  });
+
 const readAuthenticatorVersions = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   id: HumanId,
-):
-  | { readonly credentialVersion: number; readonly revocationVersion: number }
-  | 'inactive'
-  | 'missing' => {
+): AuthenticatorVersions => {
   const row = access.queryRows(
     context,
     'SELECT h.authority_state, a.credential_version, a.revocation_version FROM stendar_identity_humans AS h LEFT JOIN stendar_identity_passphrase_authenticators AS a ON a.human_id = h.id WHERE h.id = ?',
     [id],
-  )[0];
-  if (row === undefined) return 'missing';
-  if (row.authority_state === 'inactive') return 'inactive';
-  const credentialVersion = integerColumn(row.credential_version);
-  const revocationVersion = integerColumn(row.revocation_version);
-  if (
-    row.authority_state !== 'active' ||
-    credentialVersion === undefined ||
-    credentialVersion < 1 ||
-    revocationVersion === undefined ||
-    revocationVersion < 0
-  ) {
-    return 'missing';
-  }
-  return { credentialVersion, revocationVersion };
+  ).first;
+  return row === undefined ? 'missing' : authenticatorVersionsOfRow(row);
 };
 
 const rejected = (reason: RecoveryRejectionReason): RecoveryWriteRejected =>
@@ -729,12 +762,12 @@ export const replaceRecoveryCodeSet = (
     );
     if (changesCount(context, input.access) !== 1) throw rejected('stale-version');
   }
-  const latest = integerColumn(
+  const latest = newestVersionOfRow(
     input.access.queryRows(
       context,
       'SELECT MAX(version) AS version FROM stendar_identity_recovery_code_sets WHERE human_id = ?',
       [input.humanId],
-    )[0]?.version,
+    ).only,
   );
   const version = (latest ?? 0) + 1;
   input.access.execute(
@@ -901,78 +934,82 @@ const parseRevokedIds = (value: unknown): readonly string[] | undefined => {
   return parsed.filter((entry): entry is string => typeof entry === 'string');
 };
 
+type StoredRecoveryReceipt = AuthenticatorRecoveryReceipt & {
+  readonly clientPublicKey: Uint8Array;
+  readonly consumedOrdinal: number;
+  readonly replacementProfileId: string;
+  readonly replacementSalt: Uint8Array;
+  readonly replacementVerifier: Uint8Array;
+  readonly boundCredentialVersion: number;
+  readonly boundRevocationVersion: number;
+};
+
+const receiptOfRow = (row: StoredRow) =>
+  row.decode('user', (row): StoredRecoveryReceipt => {
+    const clientPublicKey = blob(row.client_public_key, 32);
+    const setVersion = integerColumn(row.set_version);
+    const remainingCodeCount = integerColumn(row.remaining_code_count);
+    const credentialVersion = integerColumn(row.credential_version);
+    const revocationVersion = integerColumn(row.revocation_version);
+    const boundCredentialVersion = integerColumn(row.bound_credential_version);
+    const boundRevocationVersion = integerColumn(row.bound_revocation_version);
+    const consumedOrdinal = integerColumn(row.consumed_ordinal);
+    const replacementSalt = bufferBytes(row.replacement_salt);
+    const replacementVerifier = bufferBytes(row.replacement_verifier);
+    const revokedAuthenticatorIds = parseRevokedIds(row.revoked_authenticator_ids_json);
+    if (
+      typeof row.attempt_id !== 'string' ||
+      typeof row.human_id !== 'string' ||
+      clientPublicKey === undefined ||
+      typeof row.set_id !== 'string' ||
+      setVersion === undefined ||
+      remainingCodeCount === undefined ||
+      typeof row.named_authenticator_id !== 'string' ||
+      revokedAuthenticatorIds === undefined ||
+      credentialVersion === undefined ||
+      revocationVersion === undefined ||
+      typeof row.recorded_at !== 'string' ||
+      consumedOrdinal === undefined ||
+      typeof row.replacement_profile_id !== 'string' ||
+      replacementSalt === undefined ||
+      replacementVerifier === undefined ||
+      boundCredentialVersion === undefined ||
+      boundRevocationVersion === undefined
+    ) {
+      throw new TypeError('invalid recovery receipt');
+    }
+    return {
+      attemptId: row.attempt_id,
+      humanId: humanId(row.human_id),
+      clientPublicKey,
+      setId: recoveryCodeSetId(row.set_id),
+      setVersion,
+      remainingCodeCount,
+      namedAuthenticatorId: row.named_authenticator_id,
+      revokedAuthenticatorIds,
+      credentialVersion,
+      revocationVersion,
+      recordedAt: row.recorded_at,
+      consumedOrdinal,
+      replacementProfileId: row.replacement_profile_id,
+      replacementSalt,
+      replacementVerifier,
+      boundCredentialVersion,
+      boundRevocationVersion,
+    };
+  });
+
 const readReceipt = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   attemptId: string,
-):
-  | (AuthenticatorRecoveryReceipt & {
-      readonly clientPublicKey: Uint8Array;
-      readonly consumedOrdinal: number;
-      readonly replacementProfileId: string;
-      readonly replacementSalt: Uint8Array;
-      readonly replacementVerifier: Uint8Array;
-      readonly boundCredentialVersion: number;
-      readonly boundRevocationVersion: number;
-    })
-  | undefined => {
+): StoredRecoveryReceipt | undefined => {
   const row = access.queryRows(
     context,
     'SELECT attempt_id, human_id, client_public_key, set_id, set_version, remaining_code_count, named_authenticator_id, revoked_authenticator_ids_json, credential_version, revocation_version, recorded_at, consumed_ordinal, replacement_profile_id, replacement_salt, replacement_verifier, bound_credential_version, bound_revocation_version FROM stendar_identity_recovery_receipts WHERE attempt_id = ?',
     [attemptId],
-  )[0];
-  if (row === undefined) return undefined;
-  const clientPublicKey = blob(row.client_public_key, 32);
-  const setVersion = integerColumn(row.set_version);
-  const remainingCodeCount = integerColumn(row.remaining_code_count);
-  const credentialVersion = integerColumn(row.credential_version);
-  const revocationVersion = integerColumn(row.revocation_version);
-  const boundCredentialVersion = integerColumn(row.bound_credential_version);
-  const boundRevocationVersion = integerColumn(row.bound_revocation_version);
-  const consumedOrdinal = integerColumn(row.consumed_ordinal);
-  const replacementSalt = bufferBytes(row.replacement_salt);
-  const replacementVerifier = bufferBytes(row.replacement_verifier);
-  const revokedAuthenticatorIds = parseRevokedIds(row.revoked_authenticator_ids_json);
-  if (
-    typeof row.attempt_id !== 'string' ||
-    typeof row.human_id !== 'string' ||
-    clientPublicKey === undefined ||
-    typeof row.set_id !== 'string' ||
-    setVersion === undefined ||
-    remainingCodeCount === undefined ||
-    typeof row.named_authenticator_id !== 'string' ||
-    revokedAuthenticatorIds === undefined ||
-    credentialVersion === undefined ||
-    revocationVersion === undefined ||
-    typeof row.recorded_at !== 'string' ||
-    consumedOrdinal === undefined ||
-    typeof row.replacement_profile_id !== 'string' ||
-    replacementSalt === undefined ||
-    replacementVerifier === undefined ||
-    boundCredentialVersion === undefined ||
-    boundRevocationVersion === undefined
-  ) {
-    throw new TypeError('invalid recovery receipt');
-  }
-  return {
-    attemptId: row.attempt_id,
-    humanId: humanId(row.human_id),
-    clientPublicKey,
-    setId: recoveryCodeSetId(row.set_id),
-    setVersion,
-    remainingCodeCount,
-    namedAuthenticatorId: row.named_authenticator_id,
-    revokedAuthenticatorIds,
-    credentialVersion,
-    revocationVersion,
-    recordedAt: row.recorded_at,
-    consumedOrdinal,
-    replacementProfileId: row.replacement_profile_id,
-    replacementSalt,
-    replacementVerifier,
-    boundCredentialVersion,
-    boundRevocationVersion,
-  };
+  ).first;
+  return row === undefined ? undefined : receiptOfRow(row);
 };
 
 const sameRecoveryRequest = (
