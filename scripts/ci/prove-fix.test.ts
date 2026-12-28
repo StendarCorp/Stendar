@@ -326,57 +326,67 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
     30_000,
   );
 
-  it('reclaims the checkout when Linux refuses supervision before starting a workspace', () => {
-    const repo = divergedRepository();
-    const launched = join(repo.evidenceParent, 'launched');
-    repo.write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
-    repo.write(
-      'package.json',
-      JSON.stringify({
-        name: 'fixture',
-        private: true,
-        packageManager,
-        scripts: {
-          'test:integration': 'node launch.mjs',
-        },
-      }),
-    );
-    repo.write(
-      'launch.mjs',
-      `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(launched)},'started');`,
-    );
-    const head = repo.commit();
-    const result = verifyChange({
-      ...repo,
-      head,
-      authoredFilesRunner: authoredFilesRunner(passingScan),
-      runner: ({ cwd }) =>
-        spawnSync(
-          process.execPath,
-          [
-            join(workspaceRoot, 'scripts/ci/test-runs.ts'),
-            join(dirname(cwd), 'proof'),
-            'tests/integration/total.test.ts',
-          ],
-          {
-            cwd,
-            encoding: 'utf8',
-            env: {
-              ...isolatedChildEnvironment(),
-              PATH: process.env.PATH,
-              NODE_OPTIONS: '--no-experimental-ffi',
-            },
+  it.each(['node:ffi', 'EEXIST'])(
+    'reclaims a refused workspace on %s',
+    async (failure) => {
+      const previous = String((await exitedProcess()).pid);
+      const repo = divergedRepository();
+      const launched = join(repo.evidenceParent, 'launched');
+      repo.write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
+      repo.write(
+        'package.json',
+        JSON.stringify({
+          name: 'fixture',
+          private: true,
+          packageManager,
+          scripts: {
+            'test:integration': 'node launch.mjs',
           },
-        ),
-    });
-    const directory = dirname(evidencePath(result.evidence.summary));
-    expect(result.reason).toBe('verifier-failed');
-    expect(result.reviewFixProof).toBeNull();
-    expect(readFileSync(join(directory, 'verifier.stderr.log'), 'utf8')).toContain('node:ffi');
-    expect(existsSync(launched)).toBe(false);
-    expect(existsSync(join(directory, 'merged'))).toBe(false);
-    expect(repo.git('worktree', 'list', '--porcelain')).not.toContain(directory);
-  }, 30_000);
+        }),
+      );
+      repo.write(
+        'launch.mjs',
+        `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(launched)},'started');`,
+      );
+      const head = repo.commit();
+      const result = verifyChange({
+        ...repo,
+        head,
+        authoredFilesRunner: authoredFilesRunner(passingScan),
+        runner: ({ cwd }) => {
+          if (failure === 'EEXIST')
+            writeFileSync(join(dirname(cwd), 'active-group-proof-0'), previous);
+          return spawnSync(
+            process.execPath,
+            [
+              join(workspaceRoot, 'scripts/ci/test-runs.ts'),
+              join(dirname(cwd), 'proof'),
+              'tests/integration/total.test.ts',
+            ],
+            {
+              cwd,
+              encoding: 'utf8',
+              env: {
+                ...isolatedChildEnvironment(),
+                PATH: process.env.PATH,
+                NODE_OPTIONS: failure === 'node:ffi' ? '--no-experimental-ffi' : '',
+              },
+            },
+          );
+        },
+      });
+      const directory = dirname(evidencePath(result.evidence.summary));
+      expect(result.reason).toBe('verifier-failed');
+      expect(result.reviewFixProof).toBeNull();
+      expect(readFileSync(join(directory, 'verifier.stderr.log'), 'utf8')).toContain(failure);
+      if (failure === 'EEXIST')
+        expect(readFileSync(join(directory, 'active-group-proof-0'), 'utf8')).toBe(previous);
+      expect(existsSync(launched)).toBe(false);
+      expect(existsSync(join(directory, 'merged'))).toBe(false);
+      expect(repo.git('worktree', 'list', '--porcelain')).not.toContain(directory);
+    },
+    30_000,
+  );
 
   it('overlaps two owning workspaces and reports a failed candidate and both passing peers in order', () => {
     const repo = repository();
