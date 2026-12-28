@@ -934,6 +934,7 @@ function runGroup(run: GroupRun, group: LaunchGroup) {
             run.selectedNames,
             context,
             outcome.daemon.pid,
+            state,
             run.scenarioResults,
           ),
         catch: (cause) => cause,
@@ -1133,6 +1134,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           if (!Number.isSafeInteger(pid) || pid <= 0) {
             throw new Error('the namespace launcher recorded no daemon pid');
           }
+          pendingPid = pid;
           const startTime = await waitForStartTime(pid, acquisitionSignal(start), readStartTime);
           if (!present(startTime)) {
             throw new Error('daemon start time was not proved');
@@ -1178,17 +1180,15 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           recorded.record.end.kind === 'started'
             ? recorded.record
             : undefined;
+        pendingPid = launched?.pid;
         state.unresolved = launched === undefined;
         if (result.status !== 0) {
-          if (launched !== undefined && processRunning(launched.pid)) {
-            state.record('refusedSignals', launched.pid);
-          }
+          if (pendingPid !== undefined && !processRunning(pendingPid)) pendingPid = undefined;
           throw new Error(
             `stendar ${start === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
           );
         }
         if (launched === undefined) throw new Error('the launcher recorded no started daemon');
-        pendingPid = launched.pid;
         const startTime = readStartTime(launched.pid);
         if (startTime === undefined || startTime !== launched.startTimeTicks) {
           throw new Error('daemon start time was not proved');
@@ -1200,18 +1200,22 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         return handle(launched.pid, startTime, startupNonce, entry);
       };
       const reconcileNamespace = async (directory: string, startupNonce: string) => {
-        const file = join(directory, 'daemon.pid');
-        if (!existsSync(file)) return;
-        const pid = Number(readFileSync(file, 'utf8').trim());
-        if (!Number.isSafeInteger(pid) || pid <= 0) return;
-        if (processRunning(pid)) {
+        if (pendingPid === undefined) {
+          const file = join(directory, 'daemon.pid');
+          if (!existsSync(file)) return;
+          const pid = Number(readFileSync(file, 'utf8').trim());
+          if (!Number.isSafeInteger(pid) || pid <= 0) return;
           pendingPid = pid;
+        }
+        const pid = pendingPid;
+        if (processRunning(pid)) {
           const startTime = readStartTime(pid);
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
-          pendingPid = undefined;
           if (present(startTime) && entry !== undefined) {
+            const daemon = handle(pid, startTime, startupNonce, entry);
+            pendingPid = undefined;
             await releaseDaemon(
-              handle(pid, startTime, startupNonce, entry),
+              daemon,
               state,
               input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
               AbortSignal.timeout(2_000),
@@ -1219,6 +1223,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             );
           } else state.record('refusedSignals', pid);
         }
+        pendingPid = undefined;
         state.unresolved = false;
       };
       const acquireDaemon = async (
@@ -1772,15 +1777,19 @@ async function runAfterStop(
   selectedNames: ReadonlySet<string>,
   context: ScenarioContext,
   daemonPid: number,
+  state: ReleaseState,
   scenarioResults: Map<string, InvariantResult[]>,
 ): Promise<void> {
+  const blocked = incompleteCleanup(state);
   for (const scenario of scenarios) {
     const run = scenario.phases.afterStop;
     if (!run || !selectedNames.has(scenario.name)) continue;
-    if (processRunning(daemonPid)) {
+    if (blocked !== undefined || processRunning(daemonPid)) {
       failScenario(
         scenario,
-        'the scenario daemon was still running when afterStop was due',
+        blocked !== undefined && !state.leftRunning.includes(daemonPid)
+          ? 'afterStop blocked by ' + blocked
+          : 'the scenario daemon was still running when afterStop was due',
         scenarioResults,
         true,
       );

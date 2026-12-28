@@ -227,6 +227,14 @@ const keyOf = (entry: Pick<TestEntry, 'file' | 'test'>): string =>
 
 const failing = (outcome: TestOutcome): boolean => outcome !== 'passed' && outcome !== 'skipped';
 
+const sameAssertions = (original: readonly TestEntry[], replay: readonly TestEntry[]): boolean => {
+  const names = new Set(replay.flatMap((row) => (row.test === null ? [] : [row.test])));
+  return (
+    names.size === original.length &&
+    original.every((row) => row.test !== null && names.has(row.test))
+  );
+};
+
 export function judgeFixProof({
   head: candidate,
   base: replays,
@@ -277,13 +285,8 @@ export function judgeFixProof({
       const rows = byFile.get(file);
       const original = candidateFiles.get(file);
       if (!rows || !original || rows.some((row) => row.outcome === 'not-run')) return file;
-      const names = new Set(rows.flatMap((row) => (row.test === null ? [] : [row.test])));
-      if (!names.size && rows.every((row) => row.outcome === 'error')) continue;
-      if (
-        names.size !== original.length ||
-        original.some((row) => row.test === null || !names.has(row.test))
-      )
-        return file;
+      if (rows.every((row) => row.test === null && row.outcome === 'error')) continue;
+      if (!sameAssertions(original, rows)) return file;
     }
     return undefined;
   };
@@ -468,7 +471,22 @@ export function proveFix({
         (file) => !isDeepStrictEqual(fresh.get(file), byFile.get(file)),
       );
       if (confirm.length) {
-        const checked = onHead(confirm, 'fix-proof-confirm');
+        const checked = checkedAssertions(onHead(confirm, 'fix-proof-confirm'));
+        const confirmed = Map.groupBy(checked, ({ file }) => file);
+        const changed = confirm.filter(
+          (file) => !sameAssertions(fresh.get(file) ?? [], confirmed.get(file) ?? []),
+        );
+        if (changed.length) {
+          const errors = changed.map(
+            (file): TestEntry => ({
+              file,
+              test: null,
+              outcome: 'error',
+              message: 'the confirmation did not match the script suite assertion names',
+            }),
+          );
+          return outcome(judgeFixProof({ head: [...headRun, ...errors], base: [first] }));
+        }
         headRun = [...headRun.filter((entry) => !confirm.includes(entry.file)), ...checked];
         if (checked.some((entry) => failing(entry.outcome)))
           return outcome(judgeFixProof({ head: headRun, base: [first] }));
