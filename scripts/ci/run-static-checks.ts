@@ -5,7 +5,6 @@ import { addAbortListener } from 'node:events';
 import {
   existsSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -18,8 +17,8 @@ import process from 'node:process';
 import { load } from 'js-yaml';
 
 import {
-  processRunning,
-  processStat,
+  processGroupState,
+  processMayRun,
   recordProcess,
   stopChild,
 } from '../../control/src/resources/process-signal.ts';
@@ -175,14 +174,23 @@ const deadOwner = (path: string): boolean => {
   const { owner } = read;
   const pid = field(owner, 'pid');
   const startTime = field(owner, 'startTime');
-  return (
-    typeof pid === 'number' &&
-    Number.isSafeInteger(pid) &&
-    pid > 0 &&
-    field(owner, 'host') === hostname() &&
-    field(owner, 'space') === processSpace() &&
-    !processRunning(typeof startTime === 'string' ? { pid, startTime } : pid)
-  );
+  if (
+    typeof pid !== 'number' ||
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    field(owner, 'host') !== hostname() ||
+    field(owner, 'space') !== processSpace()
+  )
+    return false;
+  try {
+    if (!processMayRun(pid)) return true;
+    const current = recordProcess(pid);
+    return (
+      current !== undefined && typeof startTime === 'string' && current.startTime !== startTime
+    );
+  } catch {
+    return false;
+  }
 };
 
 const removeWorktree = (cwd: string, directory: string, ...force: string[]): void => {
@@ -218,13 +226,12 @@ const staticCheckout = (directory: string): boolean =>
 const activeGroupFile = (directory: string) => join(dirname(directory), 'active-group');
 
 const groupInUse = (path: string): boolean => {
-  if (!existsSync(path)) return false;
-  const group = Number(readFileSync(path, 'utf8'));
-  if (!Number.isSafeInteger(group) || group <= 0 || process.platform !== 'linux') return true;
-  return readdirSync('/proc').some((entry) => {
-    const member = processStat(Number(entry));
-    return member?.processGroup === group && processRunning(member);
-  });
+  try {
+    const marker = readFileSync(path, 'utf8');
+    return !/^[1-9]\d*$/u.test(marker) || processGroupState(Number(marker)) !== 'exited';
+  } catch (cause) {
+    return !(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT');
+  }
 };
 
 export const proofLanes = ['proof-0', 'proof-1'] as const;

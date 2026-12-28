@@ -115,6 +115,33 @@ export const processMayRun = (pid: number): boolean => {
   return stat === undefined || !exitedStates.has(stat.state);
 };
 
+export const processGroupState = (groupId: number): 'running' | 'exited' | 'unknown' => {
+  if (!validPid(groupId) || groupId === 1 || process.platform !== 'linux') return 'unknown';
+  try {
+    process.kill(-groupId, 0);
+  } catch (cause) {
+    return errorCode(cause) === 'ESRCH' ? 'exited' : 'unknown';
+  }
+  let foundExitedMember = false;
+  try {
+    for (const entry of readdirSync('/proc')) {
+      if (!digits.test(entry)) continue;
+      const pid = Number(entry);
+      const member = processStat(pid);
+      if (member === undefined || !Number.isSafeInteger(member.processGroup)) {
+        if (processMayRun(pid)) return 'unknown';
+        continue;
+      }
+      if (member.processGroup !== groupId) continue;
+      if (!exitedStates.has(member.state)) return 'running';
+      foundExitedMember = true;
+    }
+  } catch {
+    return 'unknown';
+  }
+  return foundExitedMember ? 'exited' : 'unknown';
+};
+
 export const recordProcess = (pid: number): RecordedProcess | undefined => {
   const stat = processStat(pid);
   return live(stat) ? { pid, startTime: stat.startTime } : undefined;
