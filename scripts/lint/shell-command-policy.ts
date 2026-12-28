@@ -1,6 +1,6 @@
 import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
 import { firstOption, type Node, type NodeOf, type Plugin, type SourceCode } from './plugin-api.ts';
-import { calleeName, unwrapped } from './scope-binding.ts';
+import { calleeName, decodingCall, unwrapped } from './scope-binding.ts';
 
 const helperModule = '@stendar/control/contracts/shell-words';
 const helperCalls: ReadonlySet<string> = new Set([
@@ -133,7 +133,9 @@ const functionName = (node: Node): string | undefined => {
     return parent.id.name;
   }
   if (parent?.type === 'Property') return keyName(parent.key);
-  return undefined;
+  const decoding = decodingCall(node);
+  const running = decoding && enclosingFunction(decoding);
+  return running && functionName(running);
 };
 
 const enclosingFunction = (node: Node): Node | undefined => {
