@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Effect, Exit, Fiber, Scheduler, type Scope } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, Scheduler, type Scope } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { TransactionContext } from '@stendar/control/resources';
 import type { SqliteTestDatabase } from './sqlite-test-database.js';
@@ -90,9 +90,8 @@ export const describeTransactionPromises = (
     afterEach(removeDatabases);
 
     const withStored = <A>(
-      databasePath: string,
       use: (resource: SqliteTestDatabase) => Effect.Effect<A, unknown>,
-    ): Promise<A> => Effect.runPromise(Effect.scoped(Effect.flatMap(open(databasePath), use)));
+    ): Promise<A> => Effect.runPromise(Effect.scoped(Effect.flatMap(open(newDatabasePath()), use)));
 
     it.each([
       ['write', [store('first'), store('second')], ['first', 'second']],
@@ -100,19 +99,23 @@ export const describeTransactionPromises = (
     ] as const)(
       'ends a %s that is interrupted at any step, stores all of it or nothing, and lets the next write begin',
       async (mode, steps, complete) => {
-        await withStored(newDatabasePath(), (resource) =>
+        await withStored((resource) =>
           Effect.gen(function* () {
             yield* batchOf(resource, [createValues]);
-            const { taken } = yield* runInterrupted(batchOf(resource, steps, mode), 0);
-            expect(taken).toBeGreaterThan(steps.length);
+            const whole = yield* runInterrupted(batchOf(resource, steps, mode), 0);
+            expect(Exit.isSuccess(whole.exit)).toBe(true);
+            expect(whole.taken).toBeGreaterThan(steps.length);
             let interruptions = 0;
-            for (let step = 1; step <= taken; step += 1) {
+            for (let step = 1; step <= whole.taken; step += 1) {
               yield* batchOf(resource, [
                 (_resource, context) =>
                   resource.writeTransaction(context).execute('DELETE FROM promised_values'),
               ]);
               const { exit } = yield* runInterrupted(batchOf(resource, steps, mode), step);
-              if (Exit.hasInterrupts(exit)) interruptions += 1;
+              if (Exit.isFailure(exit)) {
+                expect(Cause.hasInterruptsOnly(exit.cause), `step ${String(step)}`).toBe(true);
+                interruptions += 1;
+              }
               const next = yield* Effect.exit(batchOf(resource, [store('next')]));
               expect(Exit.isSuccess(next), `step ${String(step)}`).toBe(true);
               const all = [...complete, 'next'].sort();
@@ -126,10 +129,50 @@ export const describeTransactionPromises = (
       },
     );
 
+    it.each([
+      ['write', store('first'), store('second')],
+      ['read', look, look],
+    ] as const)(
+      'interrupts a %s between two of its statements, keeps nothing of it, and lets the next write begin',
+      async (mode, first, second) => {
+        await withStored((resource) =>
+          Effect.gen(function* () {
+            yield* batchOf(resource, [createValues]);
+            const between = yield* Deferred.make<void>();
+            const proceed = yield* Deferred.make<void>();
+            const ran: string[] = [];
+            const running = yield* Effect.forkChild(
+              resource[mode]((context) =>
+                Effect.gen(function* () {
+                  first(resource, context);
+                  ran.push('first');
+                  yield* Deferred.succeed(between, undefined);
+                  yield* Deferred.await(proceed);
+                  second(resource, context);
+                  ran.push('second');
+                }),
+              ),
+            );
+            yield* Deferred.await(between);
+            running.interruptUnsafe();
+            yield* Deferred.succeed(proceed, undefined);
+            const exit = yield* Fiber.await(running);
+            const next = yield* Effect.exit(batchOf(resource, [store('next')]));
+            expect({
+              ran,
+              interrupted: Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause),
+              nextStored: Exit.isSuccess(next),
+            }).toEqual({ ran: ['first'], interrupted: true, nextStored: true });
+            expect(yield* valuesIn(resource)).toEqual(['next']);
+          }),
+        );
+      },
+    );
+
     it.each(['write', 'read'] as const)(
       'ends a %s whose operation throws before it gives back an Effect, and lets the next write begin',
       async (mode) => {
-        await withStored(newDatabasePath(), (resource) =>
+        await withStored((resource) =>
           Effect.gen(function* () {
             yield* batchOf(resource, [createValues]);
             const exit = yield* Effect.exit(
@@ -153,7 +196,7 @@ export const describeTransactionPromises = (
     ])(
       'stores nothing of a batch that %s between two of its statements, and stores the next one',
       async (_ending, between) => {
-        const outcome = await withStored(newDatabasePath(), (resource) =>
+        const outcome = await withStored((resource) =>
           Effect.gen(function* () {
             yield* batchOf(resource, [createValues]);
             const exit = yield* Effect.exit(

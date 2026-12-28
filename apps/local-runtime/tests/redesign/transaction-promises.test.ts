@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { Effect } from 'effect';
 import { assert } from 'vitest';
 import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
@@ -11,9 +10,7 @@ import {
 describeTransactionPromises({
   'the database that Stendar ships': (databasePath) =>
     Effect.gen(function* () {
-      if (!fs.existsSync(databasePath)) {
-        yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-      }
+      yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
       const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
       assert(resource.kind === 'healthy');
       return resource;
