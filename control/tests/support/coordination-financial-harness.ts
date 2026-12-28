@@ -77,6 +77,7 @@ import {
 import { commitEnrolledPassphrase } from './enrolled-passphrase.js';
 import { recordFixtureOwner } from './owner-decision.js';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './sqlite-test-database.js';
+import { columnsOf } from './stored-columns.js';
 
 export const financialStart = Date.UTC(2026, 9, 8, 12);
 export const financialEpoch = 'financial-coordination-epoch';
@@ -220,7 +221,9 @@ const withDatabaseAt = <A>(
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
           }),

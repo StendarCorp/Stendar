@@ -26,7 +26,11 @@ import {
   type SessionRejection,
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
-import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import type {
+  ProductDatabaseResource,
+  TransactionContext,
+  StoredRow,
+} from '../../resources/index.js';
 import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
 import {
@@ -415,6 +419,12 @@ export const recordAuthorityDecision = (
 
 const sqlValuePresent = (value: unknown): boolean => value !== null && value !== undefined;
 
+const versionOfRow = (row: StoredRow) =>
+  row.decode('authorization', ({ version }) => Number(version));
+
+const revokedOfRow = (row: StoredRow) =>
+  row.decode('authorization', ({ revoked_at }) => sqlValuePresent(revoked_at));
+
 const actionVersionMatches = (
   context: TransactionContext,
   access: AuthorityPersistenceAccess,
@@ -427,21 +437,19 @@ const actionVersionMatches = (
       context,
       'SELECT version, revoked_at FROM stendar_identity_credentials WHERE id = ?',
       [proposal.credentialId],
-    )[0];
-    return (
-      row !== undefined &&
-      !sqlValuePresent(row.revoked_at) &&
-      Number(row.version) === proposal.expectedCredentialVersion
-    );
+    ).first;
+    if (row === undefined) return false;
+    return !revokedOfRow(row) && versionOfRow(row) === proposal.expectedCredentialVersion;
   }
   if (proposal.kind !== 'change_route_management_grant') return true;
   const row = access.queryRows(
     context,
     "SELECT version, revoked_at FROM stendar_authority_grants WHERE human_id = ? AND permission = 'approval_routing:manage' AND scope = 'global'",
     [proposal.targetHumanId],
-  )[0];
-  if (row === undefined || Number(row.version) !== proposal.expectedGrantVersion) return false;
-  const grantRevoked = sqlValuePresent(row.revoked_at);
+  ).first;
+  if (row === undefined) return false;
+  if (versionOfRow(row) !== proposal.expectedGrantVersion) return false;
+  const grantRevoked = revokedOfRow(row);
   return proposal.change === 'revoke' ? !grantRevoked : grantRevoked;
 };
 
