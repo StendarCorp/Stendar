@@ -16,6 +16,7 @@ const sectionBlocks = (heading: string): readonly string[] => {
 const [installBlock = ''] = sectionBlocks('Install and set up');
 const accountBlocks = sectionBlocks('Give each agent its own account');
 const [newAccountBlock = '', existingAccountBlock = ''] = accountBlocks;
+const [sshBlock = ''] = sectionBlocks('Approve from a computer you watch, over SSH');
 
 const documented = [
   {
@@ -42,6 +43,24 @@ const documented = [
     values: { agent_account: 'agent-two', client: 'codex' },
     calls: [['stendar', 'mcp', 'setup', 'codex', '--for-user', 'agent-two']],
   },
+  {
+    block: sshBlock,
+    calls: [
+      [
+        'stendar',
+        'mcp',
+        'setup',
+        'claude-code',
+        '--for-user',
+        'agent-three',
+        '--watched',
+        '--ssh',
+        'agent-three@server.example',
+      ],
+    ],
+    title: 'set up a watched client over SSH',
+    values: { agent_account: 'agent-three', host: 'server.example' },
+  },
 ] as const;
 
 const blanks = documented.flatMap((given) =>
@@ -50,7 +69,7 @@ const blanks = documented.flatMap((given) =>
 const leftover = Object.fromEntries(blanks.map(({ name }) => [name, 'leftover']));
 
 const assignment = /^[a-z_]+=[\w.-]*$/u;
-const quoted = String.raw`"(?:[\w./-]|\$\{[a-z_]+:\?\})+"`;
+const quoted = String.raw`"(?:[\w./@-]|\$\{[a-z_]+:\?\})+"`;
 const sudoStep = new RegExp(
   String.raw`^sudo (?:[\w./=-]+|${quoted})(?: (?:[\w./=-]+|${quoted}))*$`,
   'u',

@@ -97,9 +97,9 @@ For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/r
 An app on your computer can start the MCP server over SSH. A supported app can then show approval cards. Anyone who can use the same SSH key can also answer them. For a client you watch, enter the agent account and server name below.
 
 ```sh
-agent_account=
-host=
-sudo stendar mcp setup claude-code --for-user "${agent_account:?}" --watched --ssh "${agent_account:?}@${host:?}"
+agent_account= &&
+  host= &&
+  sudo stendar mcp setup claude-code --for-user "${agent_account:?}" --watched --ssh "${agent_account:?}@${host:?}"
 ```
 
 It prints the client entries for your computer, which run `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, and one line for `authorized_keys`:
