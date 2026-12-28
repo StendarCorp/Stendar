@@ -25,7 +25,6 @@ import {
   resolveCancellationRequest,
   setRestartHold,
   storePlan,
-  transitionAction,
   type ActionInitialState,
   type ActionRow,
   type ActionsPersistenceAccess,
@@ -50,6 +49,7 @@ import { runtimeInstanceId, type TransactionContext } from '@stendar/control/res
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
+import { checkNotStopped, createStopTables, moveAfterStopCheck } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -164,6 +164,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -254,6 +255,10 @@ const submitted = async (
     claimAction(context, {
       access: database.access,
       actionId: action.record.id,
+      notStopped: checkNotStopped(context, {
+        access: database.access,
+        actionId: action.record.id,
+      }),
       admissionEpoch: fence.admissionEpoch,
       executionGeneration: fence.executionGeneration,
       instanceId: 'instance-1',
@@ -266,7 +271,11 @@ const submitted = async (
       access: database.access,
       actionId: action.record.id,
       claim: claimed.claim,
-      authorization: mintSubmissionAuthorization(context, action.record.id),
+      authorization: mintSubmissionAuthorization(
+        context,
+        checkNotStopped(context, { access: database.access, actionId: action.record.id }),
+        action.record.id,
+      ),
       recordedAt: at(3),
     }),
   );
@@ -278,7 +287,7 @@ const submitted = async (
 
 const move = (database: Database, action: ActionRow, state: 'executing' | 'succeeded') =>
   write(database, (context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: database.access,
       actionId: action.record.id,
       expectedVersion: action.record.version,
