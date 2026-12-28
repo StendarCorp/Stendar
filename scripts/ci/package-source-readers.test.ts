@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -56,6 +56,21 @@ const loadersOutsideWorkspaceSource = [
   "interfaces/cli/tests/pty-driver.ts: createRequire(join(tsxDirectory, 'package.json'))('esbuild')",
 ];
 
+const gitIgnored = (files: readonly string[]): ReadonlySet<string> => {
+  const { status, stdout, stderr } = spawnSync('git', ['check-ignore', '-z', '--stdin'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    input: files.join('\0'),
+  });
+  if (status !== 0 && status !== 1) throw new Error(`git check-ignore failed: ${stderr}`);
+  return new Set(stdout.split('\0').filter(Boolean));
+};
+
+const relativeTarget = (file: string, edge: ImportEdge): string | undefined =>
+  edge.kind !== 'path-literal' && !('expression' in edge) && /^\.\.?\//u.test(edge.specifier)
+    ? path.posix.join(path.posix.dirname(file), edge.specifier)
+    : undefined;
+
 const describeUnfollowed = (file: string, edge: ImportEdge): string =>
   `${file}: ${'expression' in edge ? edge.expression : edge.specifier}`;
 
@@ -70,7 +85,14 @@ describe('CI selection for a package that imports another one without declaring 
       const importsOf = (file: string): readonly string[] => {
         const known = followed.get(file);
         if (known !== undefined) return known;
-        const files = resolver.resolve(file).flatMap((edge) => {
+        const edges = resolver.resolve(file);
+        const buildOutput = gitIgnored(edges.flatMap((edge) => relativeTarget(file, edge) ?? []));
+        const files = edges.flatMap((edge) => {
+          const target = relativeTarget(file, edge);
+          if (target !== undefined && buildOutput.has(target)) {
+            followed.set(target, []);
+            return [target];
+          }
           if (edge.kind === 'repository') return [edge.resolvedFile, ...edge.reExportChain];
           if (edge.kind !== 'external' && edge.kind !== 'path-literal')
             unfollowed.add(describeUnfollowed(file, edge));
