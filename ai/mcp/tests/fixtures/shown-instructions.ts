@@ -9,4 +9,4 @@ export const lineCodexShows = (instructions = ''): string => {
 };
 
 export const HOW_TO_STOP =
-  /to stop trading or everything, call stendar_emergency_stop\b.*say stopped only for the scope it answers stopped\b.*principal user runs stendar emergency stop --scope global\.$/iu;
+  /to stop trading or everything, call stendar_emergency_stop for your own work \(self\)\..*say stopped only for the scope it answers stopped\b.*a user with emergency stop authority at global scope runs stendar emergency stop --scope global\.$/iu;

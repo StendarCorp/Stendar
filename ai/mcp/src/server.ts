@@ -107,6 +107,7 @@ import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js'
 import {
   EMERGENCY_STOP_EFFECT,
   EMERGENCY_STOP_TOOL,
+  GLOBAL_STOP_FROM_A_TERMINAL,
   SENT_WORK_MAY_FINISH,
   serverIdentity,
   serverOptions,
@@ -140,7 +141,7 @@ export interface MCPServerConfig {
 }
 
 const SERVER_INSTRUCTIONS = [
-  'To stop trading or everything, call stendar_emergency_stop. Say stopped only for the scope it answers stopped, usually your own work (self scope from stendar_capabilities). To stop more, the principal user runs stendar emergency stop --scope global.',
+  `To stop trading or everything, call ${EMERGENCY_STOP_TOOL} for your own work (self). Say stopped only for the scope it answers stopped. To stop more, ${GLOBAL_STOP_FROM_A_TERMINAL}.`,
   'Plan before proposing.',
   'Plans are inert.',
   'A proposal may execute at once.',

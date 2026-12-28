@@ -80,7 +80,7 @@ const LINUX_KERNEL = '6.8.0-45-generic';
 const WSL_KERNEL = '5.15.153.1-microsoft-standard-WSL2';
 
 const INSTRUCTIONS = [
-  'To stop trading or everything, call stendar_emergency_stop. Say stopped only for the scope it answers stopped, usually your own work (self scope from stendar_capabilities). To stop more, the principal user runs stendar emergency stop --scope global.',
+  'To stop trading or everything, call stendar_emergency_stop for your own work (self). Say stopped only for the scope it answers stopped. To stop more, a user with emergency stop authority at global scope runs stendar emergency stop --scope global.',
   'Plan before proposing.',
   'Plans are inert.',
   'A proposal may execute at once.',
