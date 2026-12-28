@@ -191,6 +191,12 @@ const releaseActiveClaim = (
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt: start.recordedAt });
 };
 
+export const endingEvidence = ({ state, terminalCause, blocker }: ExecutionEnding) => ({
+  state,
+  terminalCause,
+  ...(terminalCause === 'approval_expired' && blocker !== undefined ? { blocker } : {}),
+});
+
 export const endAction = (
   context: TransactionContext,
   start: EndingStep,
@@ -215,8 +221,7 @@ export const endAction = (
   releaseActiveClaim(context, start, actionId);
   executionAudit(start, context, FINANCIAL_AUDIT_EVENTS.executionEnded, {
     actionId,
-    state: action.record.state,
-    terminalCause: action.record.terminalCause,
+    ...endingEvidence(ending),
   });
   return { kind: 'ended', action };
 };
@@ -451,6 +456,42 @@ export const blockExecution = (
   return { kind: 'blocked', action };
 };
 
+const approvalExpired: ExecutionEnding = {
+  state: 'cancelled',
+  terminalCause: 'approval_expired',
+};
+
+const approvalUnproven: ExecutionEnding = {
+  ...approvalExpired,
+  blocker: {
+    code: 'APPROVAL_VALIDITY_MISSING',
+    message: 'the approval of this order has no recorded validity, so the order was not sent',
+  },
+};
+
+export const approvalEnding = (
+  facts: {
+    readonly coverageKind: ActionCoverage['kind'];
+    readonly approvalValidity: ActionRow['approvalValidity'];
+  },
+  nowMilliseconds: number,
+): ExecutionEnding | null => {
+  if (facts.coverageKind !== 'human_approval') return null;
+  const validity = facts.approvalValidity;
+  switch (validity.kind) {
+    case 'no_expiry':
+      return null;
+    case 'expires':
+      return Date.parse(validity.validUntil) <= nowMilliseconds ? approvalExpired : null;
+    case 'none':
+      return approvalUnproven;
+    default: {
+      const unreachable: never = validity;
+      throw new TypeError(`unknown approval validity ${String(unreachable)}`);
+    }
+  }
+};
+
 export const deadlineOrStopEnding = (
   context: TransactionContext,
   start: StartContext<FinancialCoordinationDependencies>,
@@ -459,13 +500,11 @@ export const deadlineOrStopEnding = (
   if (Date.parse(plan.validUntil) <= nowMilliseconds) {
     return { state: 'plan_stale', terminalCause: 'plan_expired' };
   }
-  if (
-    action.record.coverage.kind === 'human_approval' &&
-    action.approvalValidity.kind === 'expires' &&
-    Date.parse(action.approvalValidity.validUntil) <= nowMilliseconds
-  ) {
-    return { state: 'cancelled', terminalCause: 'approval_expired' };
-  }
+  const approval = approvalEnding(
+    { coverageKind: action.record.coverage.kind, approvalValidity: action.approvalValidity },
+    nowMilliseconds,
+  );
+  if (approval !== null) return approval;
   const stops = activeRestrictionsForAction(context, {
     access: start.dependencies.access,
     workspaceId: action.workspaceId,
