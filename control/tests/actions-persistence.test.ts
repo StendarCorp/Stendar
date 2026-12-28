@@ -11,6 +11,7 @@ import {
 } from '@stendar/control/actions/assembly';
 import { ActionsReadInputError } from '@stendar/control/actions';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 type Context = Parameters<ActionsPersistenceAccess['execute']>[0];
 type Columns = Readonly<Record<string, unknown>>;
@@ -200,7 +201,9 @@ const count = (
 ): Promise<unknown> =>
   Effect.runPromise(
     resource.read((context) =>
-      Effect.sync(() => access.queryRows(context, `SELECT count(*) AS total FROM ${table}`)[0]),
+      Effect.sync(
+        () => columnsOf(access.queryRows(context, `SELECT count(*) AS total FROM ${table}`))[0],
+      ),
     ),
   );
 
@@ -238,12 +241,12 @@ describe('actions persistence definitions', () => {
       return Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access
-              .queryRows(
+            columnsOf(
+              access.queryRows(
                 context,
                 "SELECT type, name FROM sqlite_master WHERE name LIKE 'stendar_actions_%' ORDER BY type, name",
-              )
-              .map((row) => `${String(row.type)}:${String(row.name)}`),
+              ),
+            ).map((row) => `${String(row.type)}:${String(row.name)}`),
           ),
         ),
       );
@@ -974,9 +977,11 @@ describe('actions persistence definitions', () => {
       const rows = await Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access.queryRows(
-              context,
-              'SELECT id, action_id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY id',
+            columnsOf(
+              access.queryRows(
+                context,
+                'SELECT id, action_id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY id',
+              ),
             ),
           ),
         ),
@@ -1087,9 +1092,11 @@ describe('actions persistence definitions', () => {
       const rows = await Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access.queryRows(
-              context,
-              'SELECT id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY id',
+            columnsOf(
+              access.queryRows(
+                context,
+                'SELECT id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY id',
+              ),
             ),
           ),
         ),

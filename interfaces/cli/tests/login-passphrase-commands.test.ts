@@ -757,7 +757,7 @@ describe('every command that reads the login passphrase follows the terminal rul
         const stdin = new CountedInput(overLimit);
         const result = await run({
           argv: withChannel(command, 'stdin'),
-          env: envFor(command),
+          env: envFor(command, { WSL_DISTRO_NAME: 'Ubuntu' }),
           channel: { stdin, stdinIsTTY: false, descriptor: false },
           descriptors,
         });

@@ -14,6 +14,7 @@ import {
 import { writeTrustedClockCheckpoint } from '../src/lifecycle/trusted-clock-checkpoint.js';
 import {
   monotonicEpoch,
+  StoredRows,
   type TransactionContext,
   type TrustedClockCheckpoint,
 } from '../src/resources/index.js';
@@ -55,7 +56,7 @@ const inCheckpointWrite = (
         statementIn(candidate, sql).run(...sqliteParameters(parameters));
       },
       queryRows: (candidate, sql, parameters = []) =>
-        statementIn(candidate, sql).all(...sqliteParameters(parameters)),
+        new StoredRows(statementIn(candidate, sql).all(...sqliteParameters(parameters))),
     };
     const previous = readTrustedClockCheckpoint(context, { access });
     test((checkpoint) => writeTrustedClockCheckpoint(context, { access, checkpoint, previous }));

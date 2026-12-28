@@ -48,6 +48,7 @@ import {
 import { systemClockReadings, type ClockReadings } from '../../src/adapters/trusted-clock.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import { matching } from '../../../../tests/matchers.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const statusPrincipal = VerifiedPrincipalContextSchema.parse({
   kind: 'human-session',
@@ -453,9 +454,11 @@ const withCheckpointDatabase = async <A>(
                   opened.read((context) =>
                     Effect.sync(
                       () =>
-                        access.queryRows(
-                          context,
-                          'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+                        columnsOf(
+                          access.queryRows(
+                            context,
+                            'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+                          ),
                         )[0],
                     ),
                   ),
