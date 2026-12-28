@@ -492,7 +492,7 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
         carriedFrom: [{ credentialId: oldId, version: 3 }],
       },
     ]);
-    expect(revokeInputs(added.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(added.daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
     expect(added.result).toMatchObject({
       previousCredential: { kind: 'none' },
       replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
@@ -520,8 +520,8 @@ describe('stendar mcp remote add card approvals over a credential it replaces', 
     expect(added.exitCode, added.stderr).toBe(0);
     expect(cardSets(added.daemon)).toEqual([]);
     expect(revokeInputs(added.daemon)).toEqual([
-      { credentialId: oldId },
-      { credentialId: otherId },
+      { credentialId: oldId, replacedBy: newId },
+      { credentialId: otherId, replacedBy: newId },
     ]);
     expect(added.stderr).toContain(
       'Card approvals stay off for grok-bot, as they were for a credential this one replaces.',
@@ -696,7 +696,7 @@ describe('stendar mcp remote add over the credentials the daemon lists under the
       expect(revokeInputs(added.daemon)).toEqual([]);
       expect(cardSets(added.daemon)).toEqual([]);
       expect(added.stderr).toContain(
-        'Stendar could not list the credentials under the name grok-bot, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>',
+        `Stendar could not list the credentials under the name grok-bot, so it may have left some of them unrevoked. Check them with: stendar credential list. If it lists one that this credential replaces, run stendar mcp remote add grok-bot ${lookup.scopes === 'card' ? '--allow-card-approvals --card-cap 50' : `--scope ${withoutCardScope.join(' ')}`} again.`,
       );
       if (lookup.scopes === 'card') {
         expect(added.stderr).toContain(

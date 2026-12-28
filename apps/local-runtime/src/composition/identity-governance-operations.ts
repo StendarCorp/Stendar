@@ -64,6 +64,7 @@ import {
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
   closedCredentialScopes,
   createCredentialOwner,
   credentialId,
@@ -119,6 +120,7 @@ export const identityGovernancePersistenceStatements = [
   ...OWNER_PERSISTENCE_DEFINITIONS.map(statement),
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS.map(statement),
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS.map(statement),
+  statement(CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION),
 ];
 
 const scopeAssemblyService = (): AuditService => {

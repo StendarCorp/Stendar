@@ -30,6 +30,9 @@ const everyAdvice = {
   'raw-operation': [{ kind: 'raw-operation', operationId: 'fixture.account.change' }],
   'unnamed-state': [{ kind: 'unnamed-state' }],
   'revoke-if-listed': [{ kind: 'revoke-if-listed', credentialId: 'cred_fixture' }],
+  'replace-if-listed': [
+    { kind: 'replace-if-listed', credentialId: 'cred_fixture', rerun: 'stendar mcp setup codex' },
+  ],
   'association-offer': [{ kind: 'association-offer', credentialId: 'cred_fixture' }],
   'issued-credential': [{ kind: 'issued-credential', credentialId: 'cred_fixture' }],
   'agent-credential': [
@@ -72,6 +75,7 @@ const repeatedByDesign: ReadonlySet<LostAnswerAdvice['kind']> = new Set([
   'repeat',
   'setup',
   'recovery-attempt',
+  'replace-if-listed',
 ]);
 
 const lost = (recoverable: boolean) =>

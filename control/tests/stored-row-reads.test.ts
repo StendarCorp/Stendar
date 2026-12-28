@@ -32,6 +32,7 @@ import {
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
   createCredentialOwner,
   credentialId,
   decisionReference,
@@ -122,6 +123,7 @@ const withStorage = <A>(run: (resource: SqliteTestDatabase) => Promise<A>): Prom
               ...IDENTITY_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+              CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
               ...RECOVERY_CODE_PERSISTENCE_DEFINITIONS,
               AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
               AUTHENTICATION_THROTTLE_PERSISTENCE_DEFINITION,
@@ -312,6 +314,7 @@ const onceEach: readonly {
           ownerOver(resource, [[changedRows, count]]).revokeCredential(context, {
             credentialId: issued,
             actor: { kind: 'human', humanId: member },
+            reason: { kind: 'cut-off' },
             revokedAt: recordedAt,
           }).kind,
       );
@@ -525,6 +528,7 @@ describe('the order in which stored rows are read', () => {
         }).revokeCredential(context, {
           credentialId: issued,
           actor: { kind: 'human', humanId: member },
+          reason: { kind: 'cut-off' },
           revokedAt: recordedAt,
         }),
       );

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
+import { CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION } from '@stendar/control/identity/credentials/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
@@ -79,7 +80,8 @@ const ownerAndLaterUnits = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
-] as const;
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
+];
 
 const ownerSchemaObjects = [
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS.map(
@@ -145,6 +147,9 @@ const seedBeforeOwners =
         database
           .prepare('DELETE FROM stendar_lifecycle_migration_history WHERE ordinal >= ?')
           .run(firstOrdinal);
+        database.exec(
+          `ALTER TABLE ${CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION.tableName} DROP COLUMN replaced_by`,
+        );
         for (const [kind, name] of ownerSchemaObjects) database.exec(`DROP ${kind} ${name}`);
         for (const edit of edits) edit(database);
         database.exec('COMMIT');

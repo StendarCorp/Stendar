@@ -323,6 +323,7 @@ describe('proposer credential currency', () => {
         }).revokeCredential(context, {
           credentialId: issued,
           actor: { kind: 'human', humanId: enrolledHuman },
+          reason: { kind: 'cut-off' },
           revokedAt: iso(financialStart + 1_000),
         });
         if (revoked.kind !== 'revoked') throw new Error(`expected revocation ${revoked.kind}`);

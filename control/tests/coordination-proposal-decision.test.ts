@@ -619,6 +619,7 @@ const revokeProposerCredential = (harness: DecisionHarness) =>
     }).revokeCredential(context, {
       credentialId: credentialId(harness.agent.credentialId),
       actor: { kind: 'human', humanId: enrolledHuman },
+      reason: { kind: 'cut-off' },
       revokedAt: iso(financialStart + 1_000),
     });
     if (revoked.kind !== 'revoked') throw new Error(`expected revocation ${revoked.kind}`);

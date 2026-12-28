@@ -217,7 +217,8 @@ export const fakeDaemon = (
       const answer = options.revoke?.(id) ?? {
         kind: 'revoked',
         credentialId: id,
-        revocationVersion: 1,
+        revocationVersion: 2,
+        replacedBy: text(record(input)?.replacedBy) ?? null,
       };
       if (record(answer)?.kind === 'revoked') revoked.add(id);
       return answer;

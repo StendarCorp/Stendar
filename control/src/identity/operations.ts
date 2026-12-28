@@ -178,13 +178,19 @@ export const identityCredentialsListContract = contractFor(
 export const identityCredentialRevokeContract = contractFor(
   IDENTITY_CREDENTIAL_REVOKE_OPERATION,
   'Revoke one credential directly',
-  z.object({ credentialId: z.string().regex(credentialIdPattern) }).strict(),
+  z
+    .object({
+      credentialId: z.string().regex(credentialIdPattern),
+      replacedBy: z.string().regex(credentialIdPattern).optional(),
+    })
+    .strict(),
   z.discriminatedUnion('kind', [
     z
       .object({
         kind: z.literal('revoked'),
         credentialId: z.string().regex(credentialIdPattern),
         revocationVersion: z.number().int().positive(),
+        replacedBy: z.string().regex(credentialIdPattern).nullable(),
       })
       .strict(),
     z
@@ -570,6 +576,10 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
           const result = dependencies.credentials.revokeCredential(transaction, {
             credentialId: credentialId(input.credentialId),
             revokedAt,
+            reason:
+              input.replacedBy === undefined
+                ? { kind: 'cut-off' }
+                : { kind: 'replaced', by: credentialId(input.replacedBy) },
             actor:
               principal.kind === 'human-session'
                 ? { kind: 'human', humanId: humanId(principal.humanId) }
@@ -588,17 +598,11 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
               evidence: {
                 credentialId: result.credentialId,
                 revocationVersion: result.revocationVersion,
+                replacedBy: result.replacedBy,
               },
             });
           }
-          if (result.kind === 'already-revoked') {
-            return {
-              kind: 'revoked' as const,
-              credentialId: result.credentialId,
-              revocationVersion: result.revocationVersion,
-            };
-          }
-          return result;
+          return result.kind === 'rejected' ? result : { ...result, kind: 'revoked' as const };
         });
       },
     }),

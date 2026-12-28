@@ -13,6 +13,7 @@ import {
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
   CREDENTIAL_SECRET_PREFIX,
   ListedCredentialSchema,
   ListedCredentialsSchema,
@@ -26,7 +27,9 @@ import {
   decisionReference,
   principalId,
   revokeCredential,
+  type CredentialId,
   type CredentialOwner,
+  type CredentialRevoker,
   type CredentialVerification,
   type RevealedCredentialSecret,
 } from '@stendar/control/identity/credentials/assembly';
@@ -72,6 +75,7 @@ const withCredentials = async <A>(
               ...IDENTITY_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+              CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
             }
@@ -231,6 +235,7 @@ describe('identity non-human credentials', () => {
         owner.revokeCredential(context, {
           credentialId: credentialId(issued.credential.id),
           actor: humanReader,
+          reason: { kind: 'cut-off' },
           revokedAt: issuedAt,
         }),
       );
@@ -437,6 +442,7 @@ describe('identity non-human credentials', () => {
         owner.revokeCredential(context, {
           credentialId: credentialId(issued.credential.id),
           actor: humanReader,
+          reason: { kind: 'cut-off' },
           revokedAt: issuedAt,
         }),
       );
@@ -444,12 +450,14 @@ describe('identity non-human credentials', () => {
         kind: 'revoked',
         credentialId: issued.credential.id,
         revocationVersion: 2,
+        replacedBy: null,
       });
       expect(
         await write(resource, (context) =>
           owner.revokeCredential(context, {
             credentialId: credentialId(issued.credential.id),
             actor: humanReader,
+            reason: { kind: 'cut-off' },
             revokedAt: iso(Date.parse(issuedAt) + dayMilliseconds),
           }),
         ),
@@ -457,6 +465,7 @@ describe('identity non-human credentials', () => {
         kind: 'already-revoked',
         credentialId: issued.credential.id,
         revocationVersion: 2,
+        replacedBy: null,
       });
       expect(
         await read(resource, (context) =>
@@ -490,6 +499,7 @@ describe('identity non-human credentials', () => {
           owner.revokeCredential(context, {
             credentialId: credentialId(first.credential.id),
             actor: { kind: 'principal', principalId: principalId(second.principal.id) },
+            reason: { kind: 'cut-off' },
             revokedAt: issuedAt,
           }),
         ),
@@ -499,6 +509,7 @@ describe('identity non-human credentials', () => {
           owner.revokeCredential(context, {
             credentialId: credentialId(`ncr_${'cd'.repeat(16)}`),
             actor: { kind: 'principal', principalId: principalId(second.principal.id) },
+            reason: { kind: 'cut-off' },
             revokedAt: issuedAt,
           }),
         ),
@@ -514,6 +525,7 @@ describe('identity non-human credentials', () => {
           owner.revokeCredential(context, {
             credentialId: credentialId(first.credential.id),
             actor: { kind: 'principal', principalId: principalId(first.principal.id) },
+            reason: { kind: 'cut-off' },
             revokedAt: issuedAt,
           }),
         ),
@@ -521,6 +533,7 @@ describe('identity non-human credentials', () => {
         kind: 'revoked',
         credentialId: first.credential.id,
         revocationVersion: 2,
+        replacedBy: null,
       });
       expect(
         await read(resource, (context) =>
@@ -626,6 +639,7 @@ describe('identity non-human credentials', () => {
         owner.revokeCredential(context, {
           credentialId: credentialId(revoked),
           actor: humanReader,
+          reason: { kind: 'cut-off' },
           revokedAt: issuedAt,
         }),
       );
@@ -761,6 +775,7 @@ describe('identity non-human credentials', () => {
             request: {
               credentialId: credentialId(credential.id),
               actor: { kind: 'principal', principalId: principalId(`nhp_${'ef'.repeat(16)}`) },
+              reason: { kind: 'cut-off' },
               revokedAt: issuedAt,
             },
           }),
@@ -831,6 +846,7 @@ describe('identity non-human credentials', () => {
                 ...IDENTITY_PERSISTENCE_DEFINITIONS,
                 ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
                 ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+                CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
               ]) {
                 access.execute(context, definition.createStatement);
               }
@@ -890,6 +906,7 @@ describe('identity non-human credentials', () => {
                 owner.revokeCredential(context, {
                   credentialId: credentialId(issued.credential.id),
                   actor: humanReader,
+                  reason: { kind: 'cut-off' },
                   revokedAt: issuedAt,
                 }),
               ),
@@ -899,6 +916,7 @@ describe('identity non-human credentials', () => {
                 owner.revokeCredential(context, {
                   credentialId: credentialId(issued.credential.id),
                   actor: { kind: 'principal', principalId: principalId(issued.principal.id) },
+                  reason: { kind: 'cut-off' },
                   revokedAt: issuedAt,
                 }),
               ),
@@ -908,9 +926,174 @@ describe('identity non-human credentials', () => {
         ),
       );
       expect([...results].sort((left, right) => left.kind.localeCompare(right.kind))).toEqual([
-        { kind: 'already-revoked', credentialId: issued.credential.id, revocationVersion: 2 },
-        { kind: 'revoked', credentialId: issued.credential.id, revocationVersion: 2 },
+        {
+          kind: 'already-revoked',
+          credentialId: issued.credential.id,
+          revocationVersion: 2,
+          replacedBy: null,
+        },
+        {
+          kind: 'revoked',
+          credentialId: issued.credential.id,
+          revocationVersion: 2,
+          replacedBy: null,
+        },
       ]);
+    });
+  });
+
+  describe('revoking a credential that another one replaces', () => {
+    type CredentialFixture = Parameters<Parameters<typeof withCredentials>[0]>[0];
+    const account = { osAccount: { uid: 1001, name: 'agent-one' } };
+    const issue = async (
+      { resource, owner }: CredentialFixture,
+      overrides: Partial<Parameters<CredentialFixture['owner']['issueCredential']>[1]> = {},
+    ) => {
+      const issued = await write(resource, (context) =>
+        owner.issueCredential(context, { ...issueInput, ...overrides }),
+      );
+      if (issued.kind !== 'issued') throw new Error('expected issuance');
+      return {
+        credential: credentialId(issued.credential.id),
+        principal: principalId(issued.principal.id),
+      };
+    };
+    const revoke = (
+      { resource, owner }: CredentialFixture,
+      request: {
+        readonly credential: CredentialId;
+        readonly by?: CredentialId;
+        readonly actor?: CredentialRevoker;
+      },
+    ) =>
+      write(resource, (context) =>
+        owner.revokeCredential(context, {
+          credentialId: request.credential,
+          actor: request.actor ?? humanReader,
+          reason:
+            request.by === undefined ? { kind: 'cut-off' } : { kind: 'replaced', by: request.by },
+          revokedAt: issuedAt,
+        }),
+      );
+
+    it('records the replacement', async () => {
+      await withCredentials(async (fixture) => {
+        const old = await issue(fixture);
+        const renewed = await issue(fixture);
+
+        expect(
+          await revoke(fixture, { credential: old.credential, by: renewed.credential }),
+        ).toEqual({
+          kind: 'revoked',
+          credentialId: old.credential,
+          revocationVersion: 2,
+          replacedBy: renewed.credential,
+        });
+      });
+    });
+
+    it.each([
+      {
+        named: 'the credential itself',
+        replacement: async (_fixture: CredentialFixture, old: CredentialId) => old,
+      },
+      {
+        named: 'a credential that does not exist',
+        replacement: async () => credentialId(`ncr_${'cd'.repeat(16)}`),
+      },
+      {
+        named: 'a credential that is revoked already',
+        replacement: async (fixture: CredentialFixture) => {
+          const { credential } = await issue(fixture, account);
+          await revoke(fixture, { credential });
+          return credential;
+        },
+      },
+      {
+        named: 'the credential of another agent',
+        replacement: async (fixture: CredentialFixture) =>
+          (await issue(fixture, { ...account, displayName: 'Other agent' })).credential,
+      },
+      {
+        named: 'the credential of an automation with the same name',
+        replacement: async (fixture: CredentialFixture) =>
+          (await issue(fixture, { ...account, kind: 'automation' })).credential,
+      },
+      {
+        named: 'the credential of an agent with the same name under another OS account',
+        replacement: async (fixture: CredentialFixture) =>
+          (await issue(fixture, { osAccount: { uid: 1002, name: 'agent-two' } })).credential,
+      },
+    ])(
+      'revokes the credential as a cut-off when the named replacement is $named',
+      async ({ replacement }) => {
+        await withCredentials(async (fixture) => {
+          const old = await issue(fixture, account);
+          const by = await replacement(fixture, old.credential);
+
+          expect(await revoke(fixture, { credential: old.credential, by })).toEqual({
+            kind: 'revoked',
+            credentialId: old.credential,
+            revocationVersion: 2,
+            replacedBy: null,
+          });
+        });
+      },
+    );
+
+    it('counts as a cut-off when the caller may revoke only the replaced credential', async () => {
+      await withCredentials(async (fixture) => {
+        const old = await issue(fixture);
+        const renewed = await issue(fixture);
+
+        expect(
+          await revoke(fixture, {
+            credential: old.credential,
+            by: renewed.credential,
+            actor: { kind: 'principal', principalId: old.principal },
+          }),
+        ).toMatchObject({ kind: 'revoked', replacedBy: null });
+      });
+    });
+
+    it('drops the replacement when the replaced credential is cut off afterwards', async () => {
+      await withCredentials(async (fixture) => {
+        const old = await issue(fixture);
+        const renewed = await issue(fixture);
+        await revoke(fixture, { credential: old.credential, by: renewed.credential });
+
+        const cutOff = {
+          credentialId: old.credential,
+          revocationVersion: 3,
+          replacedBy: null,
+        };
+        expect(await revoke(fixture, { credential: old.credential })).toEqual({
+          kind: 'revoked',
+          ...cutOff,
+        });
+        expect(await revoke(fixture, { credential: old.credential })).toEqual({
+          kind: 'already-revoked',
+          ...cutOff,
+        });
+      });
+    });
+
+    it('never turns a cut-off into a renewal, nor one renewal into another', async () => {
+      await withCredentials(async (fixture) => {
+        const cutOff = await issue(fixture);
+        const replaced = await issue(fixture);
+        const renewed = await issue(fixture);
+        const later = await issue(fixture);
+        await revoke(fixture, { credential: cutOff.credential });
+        await revoke(fixture, { credential: replaced.credential, by: renewed.credential });
+
+        expect(
+          await revoke(fixture, { credential: cutOff.credential, by: renewed.credential }),
+        ).toMatchObject({ kind: 'already-revoked', replacedBy: null });
+        expect(
+          await revoke(fixture, { credential: replaced.credential, by: later.credential }),
+        ).toMatchObject({ kind: 'already-revoked', replacedBy: renewed.credential });
+      });
     });
   });
 

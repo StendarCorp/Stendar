@@ -264,6 +264,7 @@ describe('identity operation contracts', () => {
           kind: 'revoked',
           credentialId: credentialId(id),
           revocationVersion: 2,
+          replacedBy: null,
         }),
       },
       write: async (run) => run({} as TransactionContext),
@@ -289,6 +290,51 @@ describe('identity operation contracts', () => {
     ]);
   });
 
+  it('hands the named replacement to the credential owner and records the one that was accepted', async () => {
+    const dependencies = unusedDependencies();
+    const records: unknown[] = [];
+    const reasons: unknown[] = [];
+    const id = `ncr_${'ab'.repeat(16)}`;
+    const replacement = `ncr_${'cd'.repeat(16)}`;
+    const operations = createIdentityOperations({
+      ...dependencies,
+      credentials: {
+        ...dependencies.credentials,
+        revokeCredential: (_context, request) => {
+          reasons.push(request.reason);
+          return {
+            kind: 'revoked',
+            credentialId: credentialId(id),
+            revocationVersion: 2,
+            replacedBy: request.reason.kind === 'replaced' ? request.reason.by : null,
+          };
+        },
+      },
+      write: async (run) => run({} as TransactionContext),
+      now: () => '2026-09-27T00:00:00.000Z',
+      appendAudit: (_context, record) => {
+        records.push(record);
+      },
+    });
+    const revoke: OperationDefinition | undefined = operations.find(
+      (operation) => operation.contract.operationId === 'identity.credential.revoke',
+    );
+    if (revoke === undefined) throw new Error('missing credential revoke');
+    await expect(
+      revoke.handler({ credentialId: id, replacedBy: replacement }, humanPrincipal),
+    ).resolves.toMatchObject({ kind: 'revoked', replacedBy: replacement });
+    await revoke.handler({ credentialId: id }, humanPrincipal);
+    expect(reasons).toEqual([{ kind: 'replaced', by: replacement }, { kind: 'cut-off' }]);
+    expect(records).toEqual([
+      matching.objectContaining({
+        evidence: { credentialId: id, revocationVersion: 2, replacedBy: replacement },
+      }),
+      matching.objectContaining({
+        evidence: { credentialId: id, revocationVersion: 2, replacedBy: null },
+      }),
+    ]);
+  });
+
   it('returns revoked without appending audit when the credential is already revoked', async () => {
     const dependencies = unusedDependencies();
     const records: unknown[] = [];
@@ -301,6 +347,7 @@ describe('identity operation contracts', () => {
           kind: 'already-revoked',
           credentialId: credentialId(id),
           revocationVersion: 2,
+          replacedBy: null,
         }),
       },
       write: async (run) => run({} as TransactionContext),
@@ -317,6 +364,7 @@ describe('identity operation contracts', () => {
       kind: 'revoked',
       credentialId: id,
       revocationVersion: 2,
+      replacedBy: null,
     });
     expect(records).toEqual([]);
   });
