@@ -16,28 +16,50 @@ const sectionBlocks = (heading: string): readonly string[] => {
 const [installBlock = ''] = sectionBlocks('Install and set up');
 const accountBlocks = sectionBlocks('Give each agent its own account');
 const [newAccountBlock = '', existingAccountBlock = ''] = accountBlocks;
+const [sshBlock = ''] = sectionBlocks('Approve from a computer you watch, over SSH');
 
 const documented = [
   {
     title: 'install and set up',
     block: installBlock,
     values: { version: '1.2.3' },
-    calls: ['./stendar-1.2.3/bin/stendar install --system', 'stendar setup --system'],
+    calls: [
+      ['./stendar-1.2.3/bin/stendar', 'install', '--system'],
+      ['stendar', 'setup', '--system'],
+    ],
   },
   {
     title: 'create an agent account and set up its client',
     block: newAccountBlock,
     values: { agent_account: 'agent-one' },
     calls: [
-      'useradd --create-home --shell /bin/bash agent-one',
-      'stendar mcp setup claude-code --for-user agent-one',
+      ['useradd', '--create-home', '--shell', '/bin/bash', 'agent-one'],
+      ['stendar', 'mcp', 'setup', 'claude-code', '--for-user', 'agent-one'],
     ],
   },
   {
     title: 'set up a client for an account that already exists',
     block: existingAccountBlock,
     values: { agent_account: 'agent-two', client: 'codex' },
-    calls: ['stendar mcp setup codex --for-user agent-two'],
+    calls: [['stendar', 'mcp', 'setup', 'codex', '--for-user', 'agent-two']],
+  },
+  {
+    block: sshBlock,
+    calls: [
+      [
+        'stendar',
+        'mcp',
+        'setup',
+        'claude-code',
+        '--for-user',
+        'agent-three',
+        '--watched',
+        '--ssh',
+        'agent-three@server.example',
+      ],
+    ],
+    title: 'set up a watched client over SSH',
+    values: { agent_account: 'agent-three', host: 'server.example' },
   },
 ] as const;
 
@@ -47,7 +69,7 @@ const blanks = documented.flatMap((given) =>
 const leftover = Object.fromEntries(blanks.map(({ name }) => [name, 'leftover']));
 
 const assignment = /^[a-z_]+=[\w.-]*$/u;
-const quoted = String.raw`"(?:[\w./-]|\$\{[a-z_]+:\?\})+"`;
+const quoted = String.raw`"(?:[\w./@-]|\$\{[a-z_]+:\?\})+"`;
 const sudoStep = new RegExp(
   String.raw`^sudo (?:[\w./=-]+|${quoted})(?: (?:[\w./=-]+|${quoted}))*$`,
   'u',
@@ -61,7 +83,8 @@ const steps = (block: string): readonly string[] =>
 
 const filledIn = (block: string, values: Readonly<Record<string, string>>): string =>
   Object.entries(values).reduce(
-    (text, [name, value]) => text.replace(new RegExp(`^${name}=$`, 'mu'), `${name}=${value}`),
+    (text, [name, value]) =>
+      text.replace(new RegExp(`^ *${name}=(?= &&$|$)`, 'mu'), `${name}=${value}`),
     block,
   );
 
@@ -71,9 +94,9 @@ afterEach(() => {
   for (const root of scratchRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const run = (shell: string, block: string, failingStep = 0) => {
+const run = (shell: string, block: string, failingStep = 0, readOnly?: string) => {
   expect(steps(block).filter((step) => !assignment.test(step) && !sudoStep.test(step))).toEqual([]);
-  const root = mkdtempSync(join(tmpdir(), 'stendar-headless-'));
+  const root = mkdtempSync(join(tmpdir(), "stendar-headless-'-"));
   scratchRoots.push(root);
   const calls = join(root, 'calls');
   writeFileSync(calls, '');
@@ -81,15 +104,17 @@ const run = (shell: string, block: string, failingStep = 0) => {
     join(root, 'sudo'),
     [
       '#!/bin/sh',
-      `printf '%s\\n' "$*" >> '${calls}'`,
+      `printf '%s\\000' "$@" >> calls`,
+      `printf '\\n' >> calls`,
       'count=0',
-      `while read -r _; do count=$((count + 1)); done < '${calls}'`,
+      'while read -r _; do count=$((count + 1)); done < calls',
       `[ "$count" != '${String(failingStep)}' ]`,
       '',
     ].join('\n'),
   );
   chmodSync(join(root, 'sudo'), 0o755);
-  const result = spawnSync(`/bin/${shell}`, ['-c', block], {
+  const script = readOnly ? `readonly ${readOnly}\n${block}` : block;
+  const result = spawnSync(`/bin/${shell}`, ['-c', script], {
     encoding: 'utf8',
     cwd: root,
     env: { ...leftover, HOME: root, PATH: root },
@@ -97,7 +122,10 @@ const run = (shell: string, block: string, failingStep = 0) => {
   return {
     status: result.status,
     stderr: result.stderr,
-    calls: readFileSync(calls, 'utf8').split('\n').slice(0, -1),
+    calls: readFileSync(calls, 'utf8')
+      .split('\n')
+      .slice(0, -1)
+      .map((line) => line.split('\0').slice(0, -1)),
   };
 };
 
@@ -107,6 +135,17 @@ describe.each(['bash', 'sh'])('the headless server setup steps in %s', (shell) =
     ({ block, values, name }) => {
       const others = Object.fromEntries(Object.entries(values).filter(([other]) => other !== name));
       const result = run(shell, filledIn(block, others));
+
+      expect(result.calls).toEqual([]);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(name);
+    },
+  );
+
+  it.each(blanks)(
+    'stop before trying to $title when $name is read-only',
+    ({ block, values, name }) => {
+      const result = run(shell, filledIn(block, values), 0, name);
 
       expect(result.calls).toEqual([]);
       expect(result.status).not.toBe(0);
