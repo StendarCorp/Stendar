@@ -265,7 +265,7 @@ stendar emergency stop --scope global
 
 The stop cancels every action in its scope that has no submission attempt. The answer names up to 100 of them in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the stop cancelled more actions than the list shows.
 
-Each run of the command records a new stop, and its answer covers only the actions that this run cancelled. Both fields are `null` only when an agent repeats a stop with the same `idempotencyKey` and Stendar returns the recorded stop with `replayed: true`. See [how agents retry](/guides/mcp/#lost-answers).
+Each successful run of the CLI command sends a fresh key and records a new stop. Its answer covers only the actions that run cancelled. When Stendar returns a recorded stop for the same `idempotencyKey` with `replayed: true`, both fields are `null`.
 
 The audit log holds one `action.execution.ended` record for each cancelled action. `stendar audit read` lists these records without their evidence. To see which stop cancelled an action, log in and run `stendar audit export`. In the exported file, the record's evidence holds the `actionId` and the stop's `restrictionId`.
 
