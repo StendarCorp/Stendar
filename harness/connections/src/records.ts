@@ -200,6 +200,12 @@ const disconnectedState = 'disconnected' satisfies ConnectionRecord['state'];
 
 export type ReferencingConnectionId = ConnectionId | 'unreadable';
 
+const referencingConnectionIdOfRow = (row: StoredRow) =>
+  row.decode('connection', ({ connection_id: id }): ReferencingConnectionId => {
+    const connectionId = ConnectionIdSchema.safeParse(id);
+    return connectionId.success ? connectionId.data : 'unreadable';
+  });
+
 export const listConnectionsUsingHandle = (
   context: TransactionContext,
   input: {
@@ -213,10 +219,7 @@ export const listConnectionsUsingHandle = (
       `SELECT connection_id FROM ${CONNECTIONS_TABLES.records} WHERE credential_handle = ? AND state <> ? ORDER BY created_at, connection_id`,
       [input.credentialHandle, disconnectedState],
     )
-    .map((row) => {
-      const connectionId = ConnectionIdSchema.safeParse(row.connection_id);
-      return connectionId.success ? connectionId.data : 'unreadable';
-    });
+    .map((row) => referencingConnectionIdOfRow(row));
 
 export type NewConnection = Omit<
   ConnectionRecord,
