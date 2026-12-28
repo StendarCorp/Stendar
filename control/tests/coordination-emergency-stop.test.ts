@@ -37,6 +37,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import {
   iso,
@@ -759,6 +760,55 @@ describe('emergency stop transition', () => {
           state: 'cancelled',
           terminal_cause: 'emergency_stop',
         });
+      });
+    },
+  );
+
+  it.each([
+    { lift: 'first', name: 'the number 0', sequence: 0, answer: 'a new stop' },
+    { lift: 'first', name: 'a negative number', sequence: -5, answer: 'a new stop' },
+    { lift: 'first', name: 'a text', sequence: 'x', answer: 'an error' },
+    { lift: 'first', name: 'a number that is too large', sequence: 2 ** 60, answer: 'an error' },
+    { lift: 'last', name: 'the number 0', sequence: 0, answer: 'an error' },
+    { lift: 'last', name: 'a negative number', sequence: -5, answer: 'an error' },
+    { lift: 'last', name: 'a text', sequence: 'x', answer: 'an error' },
+    { lift: 'last', name: 'a number that is too large', sequence: 2 ** 60, answer: 'an error' },
+  ] as const)(
+    'a used key beside a $lift resume with $name gets $answer',
+    async ({ lift, sequence, answer }) => {
+      await withFinancialDatabase(async (harness) => {
+        await grantHumanStop(harness, globalScope);
+        const input = stopInput(human, globalScope, 'stop-key-1');
+        await stop(harness, input);
+        await resume(harness, globalScope, 'resume-key-1');
+        await stop(harness, input);
+        const lastLift = await resumeAnswer(harness, globalScope, 'resume-key-2');
+        expect(lastLift.kind).toBe('resumed');
+        const waiting = await pendingAction(harness);
+        await damageStopFacts(
+          harness,
+          `UPDATE ${restrictionsTable} SET sequence = ? WHERE sequence = ?`,
+          [sequence, lift === 'first' ? 2 : 4],
+        );
+        const before = await durableState(harness);
+
+        const again = await attemptStop(harness, input);
+        const atOtherScope = await attemptStop(
+          harness,
+          stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-1'),
+        );
+
+        expect(atOtherScope._tag).toBe('Failure');
+        if (answer === 'an error') {
+          expect(again._tag).toBe('Failure');
+          expect(await durableState(harness)).toStrictEqual(before);
+          return;
+        }
+        expect(again).toMatchObject({
+          _tag: 'Success',
+          success: { kind: 'stopped', replayed: false, cancelledActionIds: [waiting.record.id] },
+        });
+        expect(await restrictionRows(harness)).toHaveLength(before.restrictions.length + 1);
       });
     },
   );

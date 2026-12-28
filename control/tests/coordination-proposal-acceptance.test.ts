@@ -1144,33 +1144,24 @@ describe('proposal acceptance coordinated transition', () => {
     ['a standing authorization', (harness: FinancialHarness) => createAgentGrant(harness, '1')],
     ['a person who could approve it', () => Promise.resolve()],
   ])(
-    'denies a proposal under a stop with an unreadable event beside %s, and holds no budget and asks nobody for it',
+    'fails a proposal under a stop with an unreadable event beside %s, and stores no action, budget or question for it',
     async (_, prepare) => {
       await withFinancialDatabase(async (harness) => {
         await installGlobalRoute(harness);
         await prepare(harness);
-        const stop = await stopAgentSelf(harness);
+        await stopAgentSelf(harness);
         await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET event = 'x'`, []);
         const plan = await storedPlan(harness, agent);
 
-        const result = await accepted(harness, agent, proposalBody(plan));
-
-        expect(result.action).toMatchObject({
-          record: {
-            state: 'denied',
-            terminalCause: 'emergency_stop',
-            pendingReason: null,
-            coverage: { kind: 'pending_selection' },
-          },
-          blocker: { code: 'EMERGENCY_STOP', details: { restrictionId: stop.id } },
+        expect(await attemptAcceptance(harness, agent, proposalBody(plan))).toMatchObject({
+          _tag: 'Failure',
+          failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
         });
+
+        expect(await harness.query('SELECT id FROM stendar_actions_records')).toStrictEqual([]);
         expect(await reservationRows(harness)).toStrictEqual([]);
         expect(await assignmentRows(harness)).toStrictEqual([]);
-        expect(auditEvidence((await acceptanceAudits(harness))[0])).toMatchObject({
-          state: 'denied',
-          coverageKind: 'pending_selection',
-          assignmentVersion: null,
-        });
+        expect(await acceptanceAudits(harness)).toStrictEqual([]);
       });
     },
   );

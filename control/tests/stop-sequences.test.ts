@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,6 +20,7 @@ import {
 import { canonicalJsonStringify } from '@stendar/control/contracts';
 import type { ProposalDecisionProof } from '@stendar/control/authority/proposals';
 import {
+  EmergencyStoredFactError,
   recordStopEvent,
   resolveStopAuthority,
   stopHolding,
@@ -42,7 +45,7 @@ import {
   createCredentialOwner,
   decisionReference,
 } from '@stendar/control/identity/credentials/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import { StorageTransactionError, type TransactionContext } from '@stendar/control/resources';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import {
   enrolledHuman,
@@ -101,20 +104,18 @@ type Step =
   | { readonly step: 'approve' | 'start' | 'send'; readonly pick: number }
   | {
       readonly step: 'damage';
-      readonly fact: 'a lost number' | 'an unreadable number';
+      readonly fact: 'the number of an action';
       readonly pick: number;
+      readonly stored: number | string | null;
     }
   | {
       readonly step: 'damage';
-      readonly fact: 'an unreadable event' | 'an event without its number';
+      readonly fact: 'an event';
       readonly pick: number;
-    }
-  | {
-      readonly step: 'damage';
-      readonly fact: 'an unclear scope';
-      readonly pick: number;
-      readonly stored: Partial<StoredScope>;
+      readonly stored: StoredEvent;
     };
+
+type StoredEvent = Readonly<Record<string, string | number | Uint8Array>>;
 
 interface StoredScope {
   readonly scope_kind: string;
@@ -123,25 +124,22 @@ interface StoredScope {
 }
 
 interface ExpectedEvent {
-  event: 'stop' | 'resume';
-  scope: EmergencyScope;
-  sound: boolean;
-  numbered: boolean;
-  readable: boolean;
+  readonly event: 'stop' | 'resume';
+  readonly scope: EmergencyScope;
   readonly id: string;
+  readable: boolean;
 }
 
 interface ExpectedAction {
   readonly id: string;
   readonly agent: Agent;
   readonly venue: Venue;
-  eventsBefore: number;
+  readonly eventsBefore: number;
+  numbered: boolean;
   state: 'awaiting_approval' | 'scheduled' | 'executing' | 'cancelled' | 'denied';
   attempts: number;
   claim: ActionClaim | null;
 }
-
-const clear = { sound: true, numbered: true, readable: true };
 
 const covers = (
   scope: EmergencyScope,
@@ -163,25 +161,14 @@ const inForce = (events: readonly ExpectedEvent[], position: number): boolean =>
   const event = events[position];
   if (event?.event !== 'stop') return false;
   const key = emergencyScopeKey(event.scope);
-  return (
-    !event.sound ||
-    !event.numbered ||
-    !events
-      .slice(position + 1)
-      .some((later) => later.sound && later.numbered && emergencyScopeKey(later.scope) === key)
-  );
+  return !events.slice(position + 1).some((later) => emergencyScopeKey(later.scope) === key);
 };
 
 const expectedHold = (
   events: readonly ExpectedEvent[],
   action: ExpectedAction,
 ): ExpectedEvent | undefined =>
-  events.find(
-    (event, position) => event.numbered && covers(event.scope, action) && inForce(events, position),
-  ) ??
-  events.find(
-    (event) => !event.numbered && event.event === 'stop' && covers(event.scope, action),
-  ) ??
+  events.find((event, position) => covers(event.scope, action) && inForce(events, position)) ??
   events.find(
     (event, position) =>
       event.event === 'stop' && covers(event.scope, action) && position >= action.eventsBefore,
@@ -341,13 +328,30 @@ const readyAgents = async (harness: FinancialHarness) => {
   };
 };
 
-const unlessDamaged = async <A>(
-  events: readonly ExpectedEvent[],
-  step: () => Promise<A>,
-): Promise<A | null> => {
-  if (events.every(({ readable }) => readable)) return step();
-  return step().catch(() => null);
+const failure = (step: () => Promise<unknown>): Promise<unknown> =>
+  step().then(
+    (answer) => {
+      throw new Error(`expected a failure, not ${JSON.stringify(answer)}`);
+    },
+    (error: unknown) => error,
+  );
+
+const reasonOf = (error: unknown): unknown =>
+  error instanceof StorageTransactionError ? reasonOf(error.cause) : error;
+
+const unreadable = async (
+  fact: 'restriction' | 'accepted_action',
+  step: () => Promise<unknown>,
+): Promise<void> => {
+  const reason = reasonOf(await failure(step));
+  expect(reason).toBeInstanceOf(EmergencyStoredFactError);
+  expect(reason).toMatchObject({ fact });
 };
+
+const storedEvents = (harness: FinancialHarness) =>
+  harness.query(`SELECT * FROM ${restrictions} ORDER BY rowid`);
+
+const waiting: readonly ActionState[] = ['awaiting_approval', 'scheduled'];
 
 const runSequence = (steps: readonly Step[]) =>
   withFinancialDatabase(async (harness) => {
@@ -364,128 +368,132 @@ const runSequence = (steps: readonly Step[]) =>
 
     for (const [index, step] of steps.entries()) {
       const key = `step-${String(index)}`;
+      const readable = events.every((event) => event.readable);
       if (step.step === 'stop') {
         const { scope } = step;
-        if (step.cancels) {
+        const before = await storedEvents(harness);
+        const cancelled = step.cancels
+          ? actions.filter((action) => covers(scope, action) && waiting.includes(action.state))
+          : [];
+        const record = async () => {
+          if (!step.cancels) return stopWithoutCancelling(harness, scope, key);
           const stopped = await stop(harness, stopInput(human, scope, key));
           if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
-          const cancelled = actions.filter(
-            (action) =>
-              covers(scope, action) && ['awaiting_approval', 'scheduled'].includes(action.state),
-          );
+          expect(stopped.cancelledActionIds).toEqual(cancelled.map(({ id }) => id).toSorted());
+          return stopped.restriction.id;
+        };
+        const id = readable ? await record() : await record().catch(reasonOf);
+        if (typeof id === 'string') {
+          expect(await storedEvents(harness)).toMatchObject([...before, { id, event: 'stop' }]);
           for (const action of cancelled)
             Object.assign(action, { state: 'cancelled', claim: null });
-          expect(stopped.cancelledActionIds).toEqual(cancelled.map(({ id }) => id).toSorted());
-          events.push({ event: 'stop', scope, ...clear, id: stopped.restriction.id });
+          events.push({ event: 'stop', scope, readable: true, id });
         } else {
-          const id = await stopWithoutCancelling(harness, scope, key);
-          events.push({ event: 'stop', scope, ...clear, id });
+          expect(id).toBeInstanceOf(Error);
+          expect(await storedEvents(harness)).toEqual(before);
         }
       } else if (step.step === 'resume') {
+        const resumed = () => resumeAnswer(harness, step.scope, key);
+        if (!readable) {
+          await unreadable('restriction', resumed);
+          continue;
+        }
         const stopped = events.some(
-          ({ scope, sound }, position) =>
-            sound &&
-            emergencyScopeKey(scope) === emergencyScopeKey(step.scope) &&
-            inForce(events, position),
+          ({ scope }, position) =>
+            emergencyScopeKey(scope) === emergencyScopeKey(step.scope) && inForce(events, position),
         );
-        const answer = await unlessDamaged(events, () => resumeAnswer(harness, step.scope, key));
-        if (answer === null) continue;
+        const answer = await resumed();
         expect(answer.kind).toBe(stopped ? 'resumed' : 'not_stopped');
         if (answer.kind === 'resumed') {
-          events.push({
-            event: 'resume',
-            scope: step.scope,
-            ...clear,
-            id: answer.restriction.id,
-          });
+          const { id } = answer.restriction;
+          events.push({ event: 'resume', scope: step.scope, readable: true, id });
         }
       } else if (step.step === 'propose') {
-        const action = await unlessDamaged(events, () =>
-          propose(harness, principals[step.agent], key, step.venue),
-        );
-        if (action === null) continue;
-        const { record } = action;
-        const proposed: ExpectedAction = {
+        const proposed = () => propose(harness, principals[step.agent], key, step.venue);
+        if (!readable) {
+          await unreadable('restriction', proposed);
+          continue;
+        }
+        const { record } = await proposed();
+        const action: ExpectedAction = {
           id: record.id,
           agent: step.agent,
           venue: step.venue,
           eventsBefore: events.length,
+          numbered: true,
           state: 'awaiting_approval',
           attempts: 0,
           claim: null,
         };
-        if (expectedHold(events, proposed) !== undefined) proposed.state = 'denied';
-        actions.push(proposed);
-      } else if (
-        step.step === 'damage' &&
-        (step.fact === 'an unreadable event' || step.fact === 'an event without its number')
-      ) {
-        const position = step.pick % Math.max(events.length, 1);
-        const event = events[position];
-        if (event?.readable !== true) continue;
-        const [column, value] =
-          step.fact === 'an unreadable event'
-            ? (['event', 'x'] as const)
-            : (['sequence', `x${String(position).padStart(2, '0')}`] as const);
-        await damageStopFacts(harness, `UPDATE ${restrictions} SET ${column} = ? WHERE id = ?`, [
-          value,
-          event.id,
-        ]);
-        Object.assign(event, column === 'event' ? { event: 'stop' } : { numbered: false }, {
-          readable: false,
-        });
-      } else if (step.step === 'damage' && step.fact === 'an unclear scope') {
+        if (expectedHold(events, action) !== undefined) action.state = 'denied';
+        actions.push(action);
+      } else if (step.step === 'damage' && step.fact === 'an event') {
         const event = events[step.pick % Math.max(events.length, 1)];
-        if (event?.readable !== true || step.stored.scope_key === emergencyScopeKey(event.scope)) {
-          continue;
-        }
+        if (event === undefined) continue;
+        const before = await storedEvents(harness);
         const columns = Object.keys(step.stored).map((column) => `${column} = ?`);
         await damageStopFacts(
           harness,
-          `UPDATE ${restrictions} SET ${columns.join(', ')} WHERE id = ?`,
+          `UPDATE OR IGNORE ${restrictions} SET ${columns.join(', ')} WHERE id = ?`,
           [...Object.values(step.stored), event.id],
         );
-        Object.assign(event, { scope: globalScope, sound: false, readable: false });
+        event.readable &&= isDeepStrictEqual(await storedEvents(harness), before);
       } else {
         const action = actions[step.pick % Math.max(actions.length, 1)];
         if (action === undefined) continue;
-        const hold = expectedHold(events, action);
         if (step.step === 'damage') {
           await damageStopFacts(
             harness,
-            step.fact === 'a lost number'
+            step.stored === null
               ? `DELETE FROM ${numbers} WHERE action_id = ?`
-              : `UPDATE ${numbers} SET accepted_after = 'x' WHERE action_id = ?`,
-            [action.id],
+              : `UPDATE ${numbers} SET accepted_after = ? WHERE action_id = ?`,
+            step.stored === null ? [action.id] : [step.stored, action.id],
           );
-          action.eventsBefore = 0;
-        } else if (step.step === 'approve' && action.state === 'awaiting_approval') {
-          expect(await approve(harness, action.id)).toMatchObject(
+          action.numbered = false;
+          continue;
+        }
+        const { claim } = action;
+        const runs = {
+          approve: () => approve(harness, action.id),
+          start: () =>
+            Effect.runPromise(
+              executionStart.startExecution({
+                actionId: action.id,
+                admissionEpoch: fence.admissionEpoch,
+                executionGeneration: fence.executionGeneration,
+                instanceId: 'worker-instance-1',
+              }),
+            ),
+          send: () => {
+            if (claim === null) throw new Error('expected a claimed action');
+            return Effect.runPromise(
+              commitment.commitAttempt({ actionId: action.id, claim, bindingId: action.venue }),
+            );
+          },
+        };
+        const possible = {
+          approve: action.state === 'awaiting_approval',
+          start: action.state === 'scheduled' && claim === null,
+          send: claim !== null,
+        };
+        if (!possible[step.step]) continue;
+        const hold = expectedHold(events, action);
+        if (!readable || !action.numbered) {
+          await unreadable(readable ? 'accepted_action' : 'restriction', runs[step.step]);
+        } else if (step.step === 'approve') {
+          expect(await runs.approve()).toMatchObject(
             hold === undefined
               ? { kind: 'approved' }
               : { kind: 'emergency_stop', restrictionId: hold.id },
           );
           if (hold === undefined) action.state = 'scheduled';
-        } else if (step.step === 'start' && action.state === 'scheduled' && action.claim === null) {
-          const started = await Effect.runPromise(
-            executionStart.startExecution({
-              actionId: action.id,
-              admissionEpoch: fence.admissionEpoch,
-              executionGeneration: fence.executionGeneration,
-              instanceId: 'worker-instance-1',
-            }),
-          );
+        } else if (step.step === 'start') {
+          const started = await runs.start();
           expect(started.kind).toBe(hold === undefined ? 'reserved' : 'ended');
           if (hold !== undefined) action.state = 'cancelled';
           if (started.kind === 'reserved') action.claim = started.claim;
-        } else if (step.step === 'send' && action.claim !== null) {
-          const sent = await Effect.runPromise(
-            commitment.commitAttempt({
-              actionId: action.id,
-              claim: action.claim,
-              bindingId: action.venue,
-            }),
-          );
+        } else {
+          const sent = await runs.send();
           expect(sent.kind).toBe(hold === undefined ? 'committed' : 'ended');
           Object.assign(action, {
             state: hold === undefined ? 'executing' : 'cancelled',
@@ -523,142 +531,70 @@ const liftedStops = scopes
     })),
   );
 
-const damagedFacts = (
-  [
-    'a lost number',
-    'an unreadable number',
-    'an unreadable event',
-    'an event without its number',
-  ] as const
-).flatMap((fact) =>
+const otherWorkspace: EmergencyScope = { kind: 'workspace', workspaceId: 'other' };
+
+const unreadableNumbers = [
+  { name: 'missing', stored: null },
+  { name: 'a text', stored: 'x' },
+  { name: 'negative', stored: -1 },
+  { name: 'a fraction', stored: 1.5 },
+  { name: 'larger than the count of stops and resumes', stored: 3 },
+] as const;
+
+const unnumberedActions = unreadableNumbers.flatMap(({ name, stored }) =>
   later.map((next, reached) => ({
-    fact,
+    name,
     next: next.step,
     steps: [
       { step: 'stop', scope: globalScope, cancels: true },
       { step: 'resume', scope: globalScope },
       { step: 'propose', ...order },
       ...later.slice(0, reached),
-      { step: 'damage', fact, pick: fact.includes('event') ? 1 : 0 },
+      { step: 'damage', fact: 'the number of an action', pick: 0, stored },
       next,
     ] as readonly Step[],
   })),
 );
 
-const otherConnector: EmergencyScope = { kind: 'connector', bindingId: venueB };
-const otherWorkspace: EmergencyScope = { kind: 'workspace', workspaceId: 'other' };
-
-const unclearScopes: readonly {
-  readonly name: string;
-  readonly scope: EmergencyScope;
-  readonly stored: Partial<StoredScope>;
-}[] = [
-  { name: 'a misspelt key', scope: globalScope, stored: { scope_key: 'globaX' } },
-  { name: 'a key in capitals', scope: globalScope, stored: { scope_key: 'Global' } },
-  {
-    name: 'the key of another workspace',
-    scope: { kind: 'workspace', workspaceId: 'default' },
-    stored: { scope_key: 'workspace:other' },
-  },
-  {
-    name: 'a key stored as bytes',
-    scope: otherWorkspace,
-    stored: { scope_key: new TextEncoder().encode('workspace:other') },
-  },
-  {
-    name: 'a zero byte in its ID',
-    scope: otherWorkspace,
-    stored: {
-      scope_key: 'workspace:a\0b',
-      scope_json: '{"kind":"workspace","workspaceId":"a"}',
-    },
-  },
-  { name: 'unreadable JSON', scope: otherConnector, stored: { scope_json: '{' } },
-  {
-    name: 'the JSON of another kind',
-    scope: otherConnector,
-    stored: { scope_json: '{"kind":"global"}' },
-  },
-  {
-    name: 'another kind in its JSON',
-    scope: otherConnector,
-    stored: { scope_json: `{"bindingId":"${venueB}","kind":"self"}` },
-  },
-  { name: 'another kind', scope: selfScope('agent-2'), stored: { scope_kind: 'workspace' } },
-  {
-    name: 'a number as its ID',
-    scope: { kind: 'workspace', workspaceId: '7' },
-    stored: { scope_json: '{"kind":"workspace","workspaceId":7}' },
-  },
-  {
-    name: 'an unknown kind of agent',
-    scope: selfScope('agent-2'),
-    stored: {
-      scope_key: 'self:robot:agent-2',
-      scope_json: '{"kind":"self","principalId":"agent-2","principalKind":"robot"}',
-    },
-  },
-  {
-    name: 'a field of another kind',
-    scope: otherWorkspace,
-    stored: { scope_json: '{"bindingId":"venue-a","kind":"workspace","workspaceId":"other"}' },
-  },
-  {
-    name: 'a repeated field',
-    scope: otherWorkspace,
-    stored: { scope_json: '{"kind":"workspace","workspaceId":"other","workspaceId":"default"}' },
-  },
-  {
-    name: 'an empty ID',
-    scope: otherWorkspace,
-    stored: { scope_key: 'workspace:', scope_json: '{"kind":"workspace","workspaceId":""}' },
-  },
+const unreadableEvents: readonly { readonly name: string; readonly stored: StoredEvent }[] = [
+  { name: 'a text as its number', stored: { sequence: 'x' } },
+  { name: 'the number 0', stored: { sequence: 0 } },
+  { name: 'a negative number', stored: { sequence: -5 } },
+  { name: 'a fraction as its number', stored: { sequence: 2.5 } },
+  { name: 'a number that skips one', stored: { sequence: 9 } },
+  { name: 'a number that is too large', stored: { sequence: 2 ** 60 } },
+  { name: 'an unknown event', stored: { event: 'x' } },
+  { name: 'a misspelt key', stored: { scope_key: 'globaX' } },
+  { name: 'the key of another scope', stored: { scope_key: 'workspace:other' } },
+  { name: 'a key stored as bytes', stored: { scope_key: new TextEncoder().encode('global') } },
+  { name: 'another kind of scope', stored: { scope_kind: 'workspace' } },
+  { name: 'a scope that is cut off', stored: { scope_json: '{' } },
+  { name: 'the scope of another key', stored: { scope_json: '{"kind":"self"}' } },
+  { name: 'an unknown actor', stored: { actor_kind: 'x' } },
 ];
 
-const heldByUnclearScopes = unclearScopes.flatMap(({ name, scope, stored }) =>
-  later.map((next, reached) => ({
+const besideUnreadableEvents = unreadableEvents.flatMap(({ name, stored }) =>
+  (['stop', 'resume'] as const).map((event, pick) => ({
     name,
-    next: next.step,
+    event,
     steps: [
-      { step: 'propose', ...order },
-      ...later.slice(0, reached),
-      { step: 'stop', scope, cancels: false },
-      { step: 'damage', fact: 'an unclear scope', pick: 0, stored },
-      next,
-    ] as readonly Step[],
-  })),
-);
-
-const unclearLifts: readonly { readonly name: string; readonly steps: readonly Step[] }[] = [
-  {
-    name: 'a resume whose scope is unclear',
-    steps: [
-      { step: 'stop', scope: otherWorkspace, cancels: false },
       { step: 'stop', scope: globalScope, cancels: false },
       { step: 'resume', scope: globalScope },
-      {
-        step: 'damage',
-        fact: 'an unclear scope',
-        pick: 2,
-        stored: { scope_json: '{"kind":"workspace","workspaceId":"default"}' },
-      },
-    ],
-  },
-  {
-    name: 'a resume at the damaged key of a wider stop',
-    steps: [
-      { step: 'stop', scope: globalScope, cancels: false },
-      {
-        step: 'damage',
-        fact: 'an unclear scope',
-        pick: 0,
-        stored: { scope_key: 'workspace:other' },
-      },
-      { step: 'stop', scope: otherWorkspace, cancels: false },
-      { step: 'resume', scope: otherWorkspace },
-    ],
-  },
-];
+      { step: 'propose', ...order },
+      { step: 'propose', ...order },
+      { step: 'approve', pick: 1 },
+      { step: 'propose', ...order },
+      { step: 'approve', pick: 2 },
+      { step: 'start', pick: 2 },
+      { step: 'damage', fact: 'an event', pick, stored },
+      { step: 'propose', ...order },
+      { step: 'approve', pick: 0 },
+      { step: 'start', pick: 1 },
+      { step: 'send', pick: 2 },
+      { step: 'resume', scope: globalScope },
+    ] as readonly Step[],
+  })),
+);
 
 const unrelatedStops = scopes
   .filter((scope) => !covers(scope, order))
@@ -679,10 +615,7 @@ const strictScope = (stored: StoredScope): EmergencyScope | null => {
     return null;
   }
   const { success, data } = EmergencyScopeSchema.safeParse(json);
-  return success &&
-    data.kind === stored.scope_kind &&
-    emergencyScopeKey(data) === stored.scope_key &&
-    canonicalJsonStringify(data) === stored.scope_json
+  return success && data.kind === stored.scope_kind && emergencyScopeKey(data) === stored.scope_key
     ? data
     : null;
 };
@@ -744,32 +677,24 @@ const stepOf: fc.Arbitrary<Step> = fc.oneof(
     weight: 1,
     arbitrary: fc.record({
       step: fc.constant('damage'),
-      fact: fc.constantFrom('a lost number', 'an unreadable number'),
+      fact: fc.constant('the number of an action'),
       pick: fc.nat({ max: 7 }),
+      stored: fc.constantFrom(null, 'x', -1, 1.5, 1000),
     }),
   },
 );
-const stepOrUnclearEvent: fc.Arbitrary<Step> = fc.oneof(
+const stepOrUnreadableEvent: fc.Arbitrary<Step> = fc.oneof(
   { weight: 17, arbitrary: stepOf },
   {
     weight: 1,
     arbitrary: fc.record({
       step: fc.constant('damage'),
-      fact: fc.constantFrom('an unreadable event', 'an event without its number'),
+      fact: fc.constant('an event'),
       pick: fc.nat({ max: 7 }),
-    }),
-  },
-  {
-    weight: 1,
-    arbitrary: fc.record({
-      step: fc.constant('damage'),
-      fact: fc.constant('an unclear scope'),
-      pick: fc.nat({ max: 7 }),
-      stored: fc.constantFrom<Partial<StoredScope>>(
-        { scope_key: 'workspace:other' },
-        { scope_key: 'globaX' },
-        { scope_json: '{' },
-        { scope_kind: 'x' },
+      stored: fc.constantFrom(
+        ...unreadableEvents
+          .map(({ stored }) => stored)
+          .filter((stored) => !('scope_key' in stored)),
       ),
     }),
   },
@@ -786,20 +711,24 @@ describe('stops, resumes and actions in any order', () => {
     },
   );
 
-  it.each(damagedFacts)(
-    'an action with $fact behind a lifted stop does not pass $next',
-    async ({ steps }) => {
-      const { stored, expected } = await runSequence(steps);
-      expect(stored).toEqual(expected);
-    },
-  );
-
-  it.each(heldByUnclearScopes)(
-    'a stop with $name holds every action before $next',
+  it.each(unnumberedActions)(
+    'an action whose number is $name does not pass $next',
     async ({ steps }) => {
       const { stored, expected } = await runSequence(steps);
       expect(stored).toEqual(expected);
       expect(stored).toMatchObject([{ attempts: 0 }]);
+    },
+  );
+
+  it.each(besideUnreadableEvents)(
+    'nothing is accepted, approved, started, sent or resumed beside a $event with $name',
+    async ({ steps }) => {
+      const { stored } = await runSequence(steps);
+      expect(stored).toMatchObject([
+        { state: 'awaiting_approval', attempts: 0 },
+        { state: 'scheduled', attempts: 0 },
+        { state: 'scheduled', attempts: 0 },
+      ]);
     },
   );
 
@@ -814,7 +743,7 @@ describe('stops, resumes and actions in any order', () => {
 
   it.each([
     ['every step', stepOf],
-    ['every step beside an unclear stop or resume', stepOrUnclearEvent],
+    ['every step beside an unreadable stop or resume', stepOrUnreadableEvent],
   ])(
     '%s answers as the reference does',
     async (_, steps) => {
@@ -829,47 +758,7 @@ describe('stops, resumes and actions in any order', () => {
     120_000,
   );
 
-  it.each(unclearLifts)('$name lifts nothing, and a new action is denied', async ({ steps }) => {
-    const { stored, expected } = await runSequence([...steps, { step: 'propose', ...order }]);
-    expect(stored).toEqual(expected);
-    expect(stored).toMatchObject([{ state: 'denied', attempts: 0 }]);
-  });
-
-  it('a stop recorded after another lost its number still holds the actions accepted before it', async () => {
-    const { stored, expected } = await runSequence([
-      { step: 'stop', scope: otherWorkspace, cancels: false },
-      { step: 'propose', ...order },
-      { step: 'damage', fact: 'an event without its number', pick: 0 },
-      { step: 'stop', scope: globalScope, cancels: false },
-      { step: 'resume', scope: globalScope },
-      ...later,
-    ]);
-    expect(stored).toEqual(expected);
-    expect(stored).toMatchObject([{ state: 'awaiting_approval', attempts: 0 }]);
-  });
-
-  it.each([
-    { fact: 'an unclear scope', stored: { scope_json: '{' } },
-    { fact: 'an unreadable event' },
-  ] as const)(
-    'a scope whose latest resume has $fact can be stopped and resumed again',
-    async (damage) => {
-      const { stored, expected } = await runSequence([
-        { step: 'stop', scope: globalScope, cancels: false },
-        { step: 'resume', scope: globalScope },
-        { step: 'damage', pick: 1, ...damage },
-        { step: 'propose', ...order },
-        { step: 'stop', scope: globalScope, cancels: true },
-        { step: 'resume', scope: globalScope },
-        { step: 'propose', ...order },
-        ...later.map((step) => ({ ...step, pick: 1 })),
-      ]);
-      expect(stored).toEqual(expected);
-      expect(stored.at(-1)).toMatchObject({ state: 'executing', attempts: 1 });
-    },
-  );
-
-  it('a stop counts as another scope only if the strict reader accepts it', async () => {
+  it('a stop is read as its scope only if its key, kind and scope agree', async () => {
     await withFinancialDatabase(async (harness) => {
       const { access } = harness;
       const { record } = await pendingAction(harness);
@@ -882,11 +771,11 @@ describe('stops, resumes and actions in any order', () => {
             `UPDATE ${restrictions} SET scope_kind = ?, scope_key = ?, scope_json = ? WHERE id = ?`,
             [stored.scope_kind, stored.scope_key, stored.scope_json, id],
           );
-          const { kind } = await harness.write((context) =>
-            stopHolding(context, { access, actionId: record.id }),
-          );
+          const asked = () =>
+            harness.write((context) => stopHolding(context, { access, actionId: record.id }));
           const scope = strictScope(stored);
-          expect(kind).toBe(scope === null || covers(scope, order) ? 'held' : 'free');
+          if (scope === null) await unreadable('restriction', asked);
+          else expect((await asked()).kind).toBe(covers(scope, order) ? 'held' : 'free');
         }),
         propertyRunParameters(process.env.STENDAR_PROPERTY_SEED),
       );
@@ -894,30 +783,23 @@ describe('stops, resumes and actions in any order', () => {
   }, 120_000);
 
   it.each([
-    ['names its connector twice', `"bindingId":"${venueB}","bindingId":"${venueA}"`],
-    [
-      'names its connector twice in two spellings',
-      `"binding\\u0049d":"${venueA}","bindingId":"${venueB}"`,
-    ],
     ['names a number as its connector', '"bindingId":7'],
+    ['names null as its connector', '"bindingId":null'],
+    ['names no connector', '"other":"x"'],
     ['is cut off', `"bindingId":"${venueB}`],
-  ])('a plan that %s is held by a stop at any connector', async (_, facts) => {
+  ])('an action whose plan %s fails the stop check', async (_, facts) => {
     await withFinancialDatabase(async (harness) => {
       const { access } = harness;
       const { record } = await pendingAction(harness, { bindingId: venueB });
-      await grantHumanStop(harness, globalScope);
-      await stopWithoutCancelling(harness, { kind: 'connector', bindingId: venueA }, 'connector');
-      const held = () =>
-        harness.write(
-          (context) => stopHolding(context, { access, actionId: record.id }).kind === 'held',
-        );
-      expect(await held()).toBe(false);
+      const asked = () =>
+        harness.write((context) => stopHolding(context, { access, actionId: record.id }));
+      expect((await asked()).kind).toBe('free');
       await damageStopFacts(
         harness,
         'UPDATE stendar_actions_plans SET effect_facts_json = replace(effect_facts_json, ?, ?)',
         [`"bindingId":"${venueB}"`, facts],
       );
-      expect(await held()).toBe(true);
+      await unreadable('accepted_action', asked);
     });
   });
 

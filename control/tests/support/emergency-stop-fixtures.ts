@@ -218,18 +218,23 @@ const storedAction = async (
   );
 };
 
-export const pendingAction = (
+export const pendingAction = async (
   harness: FinancialHarness,
   input: {
     readonly principal?: NonHumanCredentialPrincipalContext;
     readonly bindingId?: string;
   } = {},
-) =>
-  storedAction(harness, {
+) => {
+  const action = await storedAction(harness, {
     ...input,
     state: 'awaiting_approval',
     coverage: { kind: 'human_approval' },
   });
+  if (action.record.state !== 'awaiting_approval') {
+    throw new Error(`expected a waiting action ${action.record.state}`);
+  }
+  return action;
+};
 
 export const installGlobalRoute = (harness: FinancialHarness) =>
   harness.write((context) =>

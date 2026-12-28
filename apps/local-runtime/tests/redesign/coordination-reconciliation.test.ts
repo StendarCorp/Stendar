@@ -719,6 +719,20 @@ const makeTimeTrusted = (harness: FinancialHarness) => {
   harness.readings.monotonicMilliseconds = financialStart;
 };
 
+const unreadableStops = [
+  { name: 'a misspelt key', change: "scope_key = 'globaX'" },
+  { name: 'the number 0', change: 'sequence = 0' },
+  { name: 'a text as its number', change: "sequence = 'x'" },
+  { name: 'an unknown event', change: "event = 'x'" },
+];
+
+const recordUnreadableStop = async (harness: FinancialHarness, change: string) => {
+  await grantHumanStop(harness, globalScope);
+  const stopped = await stop(harness, stopInput(human, globalScope, 'unreadable-stop'));
+  expect(stopped.kind).toBe('stopped');
+  await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET ${change}`, []);
+};
+
 const requestCancellation = async (
   harness: FinancialHarness,
   actionId: string,
@@ -1026,27 +1040,55 @@ describe('reconciliation after a submission attempt', () => {
     });
   });
 
-  it('an order that was sent before a stop is settled although the stop has an unclear scope', async () => {
-    await withWorld(async (world) => {
-      const { harness, venue } = world;
-      const actionId = await uncertainAfterSubmit(world, 'caller-unclear-stop');
-      await grantHumanStop(harness, globalScope);
-      const stopped = await stop(harness, stopInput(human, globalScope, 'unclear-stop'));
-      expect(stopped.kind).toBe('stopped');
-      await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET scope_key = 'globaX'`, []);
-      venue.queueLookup({ kind: 'found', evidence: sixOfTenTerminal(actionId) });
+  it.each(unreadableStops)(
+    'an order that was sent before a stop is settled although the stop has $name',
+    async ({ change }) => {
+      await withWorld(async (world) => {
+        const { harness, venue } = world;
+        const actionId = await uncertainAfterSubmit(world, 'caller-unreadable-stop');
+        await recordUnreadableStop(harness, change);
+        venue.queueLookup({ kind: 'found', evidence: sixOfTenTerminal(actionId) });
 
-      expect(await reconcileOnce(world)).toEqual({
-        lookups: 1,
-        recorded: 1,
-        refused: 0,
-        skipped: 0,
+        expect(await reconcileOnce(world)).toEqual({
+          lookups: 1,
+          recorded: 1,
+          refused: 0,
+          skipped: 0,
+        });
+        expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+        expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+        expect(venue.submits).toHaveLength(1);
       });
-      expect(await actionState(harness, actionId)).toBe('partially_succeeded');
-      expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
-      expect(venue.submits).toHaveLength(1);
-    });
-  });
+    },
+  );
+
+  it.each(unreadableStops)(
+    'an order that was sent before a stop can be cancelled at the venue although the stop has $name',
+    async ({ change }) => {
+      await withWorld(async (world) => {
+        const { harness, venue } = world;
+        const actionId = await executingAfterSubmit(world, 'caller-cancel-beside-stop');
+        await recordUnreadableStop(harness, change);
+        await requestCancellation(harness, actionId);
+        venue.queueCancel(Effect.succeed([item('cancellation_pending', 3, {})]));
+        await runWorkerPass(world);
+        expect(await cancellationRequests(harness, actionId)).toMatchObject([{ state: 'pending' }]);
+        venue.queueLookup(
+          { kind: 'unavailable' },
+          { kind: 'found', evidence: sixOfTenCancelled(actionId) },
+        );
+
+        await reconcileOnce(world);
+
+        expect(await cancellationRequests(harness, actionId)).toMatchObject([
+          { state: 'confirmed' },
+        ]);
+        expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+        expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+        expect(venue.submits).toHaveLength(1);
+      });
+    },
+  );
 
   it(`replays the model's human-approved walk (seed ${interruptedWalk.seed}) that restarts with its submit outstanding: the restarted worker sends nothing, the original attempt is looked up after the restart, an unconfirmed lookup keeps the budget reserved, the six-of-ten terminal fill is charged once, and stale evidence and a second pass change nothing`, async () => {
     await withWorld(async (initial) => {

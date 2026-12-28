@@ -2,8 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
-import { holdingStopId } from '@stendar/control/authority/emergency/assembly';
+import { actionId } from '@stendar/control/actions';
+import {
+  stopHolding,
+  type EmergencyPersistenceAccess,
+} from '@stendar/control/authority/emergency/assembly';
+import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
 import { PRODUCTION_PERSISTENCE_DEFINITIONS } from '../../src/composition/daemon.js';
 import { activateBuild } from '../fixtures/redesign/m2-lineage.js';
 
@@ -157,12 +163,35 @@ const upgraded = async (seed: (database: Database.Database) => void): Promise<st
   return productDatabasePath;
 };
 
-const numbersAndStops = (database: Database.Database): readonly unknown[] =>
-  database
-    .prepare(
-      `SELECT number.accepted_after AS number, ${holdingStopId({ action: 'action', plan: 'plan' })} AS stop FROM stendar_actions_records AS action LEFT JOIN stendar_actions_plans AS plan ON plan.id = action.plan_id LEFT JOIN ${numbersTable} AS number ON number.action_id = action.id ORDER BY action.id`,
-    )
-    .all();
+const numbersAndStops = (databasePath: string): Promise<readonly unknown[]> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
+        const access: EmergencyPersistenceAccess = {
+          queryRows: (context, sql, parameters) =>
+            resource.readTransaction(context).queryRows(sql, parameters),
+          execute: (context, sql, parameters) =>
+            resource.writeTransaction(context).execute(sql, parameters),
+        };
+        return yield* resource.read((context) =>
+          Effect.sync(() =>
+            access
+              .queryRows(
+                context,
+                `SELECT action_id AS id, accepted_after AS number FROM ${numbersTable} ORDER BY action_id`,
+              )
+              .map((row) =>
+                row.decode('number', ({ id, number }) => {
+                  const hold = stopHolding(context, { access, actionId: actionId(String(id)) });
+                  return { number, stop: hold.kind === 'held' ? hold.stop.id : null };
+                }),
+              ),
+          ),
+        );
+      }),
+    ),
+  );
 
 const refusal = (write: () => unknown): string => {
   try {
@@ -188,23 +217,23 @@ describe('the number of an accepted action', () => {
         events.forEach((event, index) => insertEvent(database, index + 1, event));
       });
 
-      withDatabase(databasePath, (database) => {
-        expect(numbersAndStops(database)).toEqual([
-          { number: 0, stop: held ? generatedId('emr', 1) : null },
-          { number: 0, stop: null },
-        ]);
+      expect(await numbersAndStops(databasePath)).toEqual([
+        { number: 0, stop: held ? generatedId('emr', 1) : null },
+        { number: 0, stop: null },
+      ]);
 
-        const later = events.length + 1;
+      const later = events.length + 1;
+      withDatabase(databasePath, (database) => {
         insertEvent(database, later, 'stop');
         insertEvent(database, later + 1, 'resume');
         insertAction(database, 3, 'agent-1');
-
-        expect(numbersAndStops(database)).toEqual([
-          { number: 0, stop: generatedId('emr', 1) },
-          { number: 0, stop: null },
-          { number: later + 1, stop: null },
-        ]);
       });
+
+      expect(await numbersAndStops(databasePath)).toEqual([
+        { number: 0, stop: generatedId('emr', 1) },
+        { number: 0, stop: null },
+        { number: later + 1, stop: null },
+      ]);
     },
   );
 
@@ -234,41 +263,24 @@ describe('the number of an accepted action', () => {
         'the number of an accepted action never changes',
         'a recorded stop or resume never changes',
       ]);
-      expect(numbersAndStops(database)).toEqual([{ number: 0, stop: generatedId('emr', 1) }]);
     });
+    expect(await numbersAndStops(databasePath)).toEqual([
+      { number: 0, stop: generatedId('emr', 1) },
+    ]);
   });
 
-  it.each([
-    { plan: 'no connector', change: `UPDATE stendar_actions_plans SET effect_facts_json = '{}'` },
-    {
-      plan: 'a connector that is null',
-      change: `UPDATE stendar_actions_plans SET effect_facts_json = '{"bindingId":null}'`,
-    },
-    {
-      plan: 'a connector that is not text',
-      change: `UPDATE stendar_actions_plans SET effect_facts_json = '{"bindingId":["venue-a"]}'`,
-    },
-    {
-      plan: 'facts that are not JSON',
-      change: `UPDATE stendar_actions_plans SET effect_facts_json = '{'`,
-    },
-    { plan: 'no record', change: 'DELETE FROM stendar_actions_plans' },
-  ])('an action whose plan has $plan is held by a stop of any connector', async ({ change }) => {
+  it('an action whose plan is gone fails the stop check', async () => {
     const databasePath = await upgraded((database) => insertAction(database, 1, 'agent-1'));
+    expect(await numbersAndStops(databasePath)).toEqual([{ number: 0, stop: null }]);
 
     withDatabase(databasePath, (database) => {
       database.pragma('foreign_keys = OFF');
-      database.pragma('ignore_check_constraints = ON');
-      insertEvent(database, 1, 'stop', {
-        scope_kind: 'connector',
-        scope_key: 'connector:venue-b',
-        scope_json: '{"bindingId":"venue-b","kind":"connector"}',
-      });
-      expect(numbersAndStops(database)).toEqual([{ number: 0, stop: null }]);
+      database.prepare('DELETE FROM stendar_actions_plans').run();
+    });
 
-      database.prepare(change).run();
-
-      expect(numbersAndStops(database)).toEqual([{ number: 0, stop: generatedId('emr', 1) }]);
+    await expect(numbersAndStops(databasePath)).rejects.toMatchObject({
+      _tag: 'EmergencyStoredFactError',
+      fact: 'accepted_action',
     });
   });
 });

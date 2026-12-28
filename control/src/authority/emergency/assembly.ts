@@ -9,6 +9,7 @@ import {
 import { generatedIdCheck, safeTokenCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../../identity/index.js';
 import type { StoredRow, StoredRows, TransactionContext } from '../../resources/index.js';
+import type { ActionId } from '../../actions/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { readPairedPhoneChannel } from '../messaging/assembly.js';
@@ -31,23 +32,6 @@ import {
   type EmergencyScope,
   type EmergencySelfScope,
 } from './index.js';
-import {
-  EmergencyStoredFactError,
-  restrictionsTable,
-  type EmergencyPersistenceAccess,
-} from './stop-holding.js';
-
-export {
-  EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
-  EmergencyStoredFactError,
-  holdingStopId,
-  requireNotStopped,
-  stopHolding,
-  type EmergencyPersistenceAccess,
-  type HoldingStop,
-  type NotStopped,
-  type StopHold,
-} from './stop-holding.js';
 
 export const EMERGENCY_FACT_IDS = {
   restrictions: 'authority.emergency-restrictions',
@@ -71,6 +55,23 @@ export interface EmergencyPersistenceDefinition {
   readonly createStatement: string;
 }
 
+export interface EmergencyPersistenceAccess {
+  readonly queryRows: (
+    context: TransactionContext,
+    sql: string,
+    parameters?: readonly unknown[],
+  ) => StoredRows;
+  readonly execute: (
+    context: TransactionContext,
+    sql: string,
+    parameters?: readonly unknown[],
+  ) => void;
+}
+
+const restrictionsTable = 'stendar_authority_emergency_restrictions';
+const actionNumbersTable = 'stendar_authority_emergency_action_numbers';
+const actionsTable = 'stendar_actions_records';
+const plansTable = 'stendar_actions_plans';
 const grantsTable = 'stendar_authority_emergency_grants';
 const selfStopSettingsTable = 'stendar_authority_self_stop_settings';
 
@@ -172,6 +173,46 @@ export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDef
     ]),
   },
 ];
+
+const neverChanges = (
+  table: string,
+  message: string,
+  keys: readonly (readonly string[])[],
+): readonly string[] => {
+  const refuse = `BEGIN SELECT RAISE(ABORT, '${message}'); END`;
+  const recorded = keys
+    .map((columns) => `(${columns.map((column) => `${column} = NEW.${column}`).join(' AND ')})`)
+    .join(' OR ');
+  return [
+    `CREATE TRIGGER ${table}_kept_insert BEFORE INSERT ON ${table} WHEN EXISTS (SELECT 1 FROM ${table} WHERE ${recorded}) ${refuse}`,
+    `CREATE TRIGGER ${table}_kept_update BEFORE UPDATE ON ${table} ${refuse}`,
+    `CREATE TRIGGER ${table}_kept_delete BEFORE DELETE ON ${table} ${refuse}`,
+  ];
+};
+
+const latestEventNumber = `(SELECT coalesce(max(sequence), 0) FROM ${restrictionsTable})`;
+
+export const EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION: {
+  readonly factId: 'authority.emergency-action-numbers';
+  readonly tableName: string;
+  readonly statements: readonly [string, ...string[]];
+} = {
+  factId: 'authority.emergency-action-numbers',
+  tableName: actionNumbersTable,
+  statements: [
+    `CREATE TABLE ${actionNumbersTable} (action_id TEXT PRIMARY KEY NOT NULL REFERENCES ${actionsTable} (id), accepted_after INTEGER NOT NULL CHECK (typeof(accepted_after) = 'integer' AND accepted_after >= 0))`,
+    `INSERT INTO ${actionNumbersTable} (action_id, accepted_after) SELECT id, 0 FROM ${actionsTable}`,
+    `CREATE TRIGGER ${actionNumbersTable}_assigned AFTER INSERT ON ${actionsTable} BEGIN INSERT INTO ${actionNumbersTable} (action_id, accepted_after) VALUES (NEW.id, ${latestEventNumber}); END`,
+    ...neverChanges(actionNumbersTable, 'the number of an accepted action never changes', [
+      ['action_id'],
+    ]),
+    ...neverChanges(restrictionsTable, 'a recorded stop or resume never changes', [
+      ['id'],
+      ['sequence'],
+      ['principal_kind', 'principal_id', 'workspace_id', 'event', 'idempotency_key'],
+    ]),
+  ],
+};
 
 export type EmergencyEventAuthority =
   | { readonly kind: 'derived_self_stop' }
@@ -296,6 +337,11 @@ export type SelfStopSetting =
       readonly recordedAt: string;
     };
 
+export class EmergencyStoredFactError extends Data.TaggedError('EmergencyStoredFactError')<{
+  readonly fact: 'restriction' | 'grant' | 'self_stop_setting' | 'accepted_action';
+  readonly id: string;
+}> {}
+
 export class EmergencyStopAuthorityError extends Data.TaggedError('EmergencyStopAuthorityError')<{
   readonly scopeKey: string;
 }> {}
@@ -365,11 +411,19 @@ const storedFactError = (
   return new EmergencyStoredFactError({ fact, id: typeof id === 'string' ? id : '' });
 };
 
+const storedJson = (text: string, invalid: () => EmergencyStoredFactError): unknown => {
+  try {
+    return parseJsonAnySpelling(text);
+  } catch {
+    throw invalid();
+  }
+};
+
 const storedScope = (
   row: z.infer<typeof storedScopeSchema>,
   invalid: () => EmergencyStoredFactError,
 ): EmergencyScope => {
-  const parsed = EmergencyScopeSchema.safeParse(parseJsonAnySpelling(row.scope_json));
+  const parsed = EmergencyScopeSchema.safeParse(storedJson(row.scope_json, invalid));
   if (
     !parsed.success ||
     parsed.data.kind !== row.scope_kind ||
@@ -460,8 +514,20 @@ const isRestriction = (event: EmergencyEvent): event is EmergencyRestriction =>
 const isResumeEvent = (event: EmergencyEvent): event is EmergencyResumeEvent =>
   event.event === 'resume';
 
-const restrictions = (rows: StoredRows): readonly EmergencyRestriction[] =>
-  rows.map((row) => eventFromRow(row)).filter(isRestriction);
+const stopsAmong = (events: readonly EmergencyEvent[]): readonly EmergencyRestriction[] =>
+  events.filter(isRestriction);
+
+const readEvents = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+): readonly EmergencyEvent[] => {
+  const events = access
+    .queryRows(context, `SELECT ${eventColumns} FROM ${restrictionsTable} ORDER BY sequence`)
+    .map(eventFromRow);
+  const misnumbered = events.find((event, index) => event.sequence !== index + 1);
+  if (misnumbered === undefined) return events;
+  throw new EmergencyStoredFactError({ fact: 'restriction', id: misnumbered.id });
+};
 
 const newEmergencyRestrictionId = (): EmergencyRestrictionId =>
   emergencyRestrictionId(`emr_${randomBytes(16).toString('hex')}`);
@@ -472,10 +538,7 @@ const nextEventSequence = (
   scopeKey: string,
 ): number =>
   access
-    .queryRows(
-      context,
-      `SELECT max(count(*), coalesce(max(sequence) FILTER (WHERE typeof(sequence) = 'integer'), 0)) + 1 AS next FROM ${restrictionsTable}`,
-    )
+    .queryRows(context, `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${restrictionsTable}`)
     .only.decode('count', ({ next }): number => {
       if (typeof next !== 'number' || !Number.isSafeInteger(next)) {
         throw new EmergencyStoredFactError({ fact: 'restriction', id: scopeKey });
@@ -740,23 +803,17 @@ const lookupEmergencyEvent = (
   return row === undefined ? null : eventFromRow(row);
 };
 
-const storedText = (row: Row, column: string): string => {
-  const value = row[column];
-  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
-  return value;
-};
-
-const latestResumeId = (
+const latestResumeForScope = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   scopeKey: string,
-): string | null => {
+): EmergencyEvent | null => {
   const row = access.queryRows(
     context,
-    `SELECT id FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
     [scopeKey],
   ).first;
-  return row === undefined ? null : row.decode('stop record', (row) => storedText(row, 'id'));
+  return row === undefined ? null : eventFromRow(row);
 };
 
 const storedStopKey = (idempotencyKey: string, resumedBy: string | null): string =>
@@ -766,12 +823,22 @@ const stopIdempotencyKey = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   input: { readonly scopeKey: string; readonly idempotencyKey: string },
-): string => storedStopKey(input.idempotencyKey, latestResumeId(context, access, input.scopeKey));
+): string =>
+  storedStopKey(
+    input.idempotencyKey,
+    latestResumeForScope(context, access, input.scopeKey)?.id ?? null,
+  );
 
 export type StopKeyUse =
   | { readonly kind: 'unused' }
   | { readonly kind: 'recorded'; readonly restriction: EmergencyRestriction }
   | { readonly kind: 'bound-to-other-scope' };
+
+const storedText = (row: Row, column: string): string => {
+  const value = row[column];
+  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
+  return value;
+};
 
 const storedOptionalText = (row: Row, column: string): string | null =>
   row[column] === null ? null : storedText(row, column);
@@ -830,6 +897,7 @@ export const lookupStopEvent = (
     throw new EmergencyStoredFactError({ fact: 'restriction', id: found.id });
   }
   if (found !== null) {
+    readEvents(context, input.access);
     return found.scopeKey === scopeKey
       ? { kind: 'recorded', restriction: found }
       : { kind: 'bound-to-other-scope' };
@@ -886,17 +954,9 @@ export const recordStopEvent = (
   return restriction;
 };
 
-const latestEventForScope = (
-  context: TransactionContext,
-  access: EmergencyPersistenceAccess,
-  scopeKey: string,
-): EmergencyEvent | null => {
-  const row = access.queryRows(
-    context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE scope_key = ? ORDER BY sequence DESC LIMIT 1`,
-    [scopeKey],
-  ).first;
-  return row === undefined ? null : eventFromRow(row);
+const inForce = (events: readonly EmergencyEvent[]): readonly EmergencyRestriction[] => {
+  const latest = new Map(events.map((event) => [event.scopeKey, event]));
+  return stopsAmong(events).filter((stop) => latest.get(stop.scopeKey) === stop);
 };
 
 export const resumeScope = (
@@ -919,7 +979,9 @@ export const resumeScope = (
   if (auditWorkspace === null) return { kind: 'unknown' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
-  const stoppedNow = latestEventForScope(context, access, scopeKey)?.event === 'stop';
+  const stoppedNow = inForce(readEvents(context, access)).some(
+    (stop) => stop.scopeKey === scopeKey,
+  );
   const existing = lookupResumeEvent(context, {
     access,
     principal,
@@ -1029,13 +1091,7 @@ export const configureSelfStop = (
 export const listActiveRestrictions = (
   context: TransactionContext,
   input: { readonly access: EmergencyPersistenceAccess },
-): readonly EmergencyRestriction[] =>
-  restrictions(
-    input.access.queryRows(
-      context,
-      `SELECT ${eventColumns} FROM ${restrictionsTable} AS latest WHERE latest.event = 'stop' AND latest.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = latest.scope_key) ORDER BY latest.sequence`,
-    ),
-  );
+): readonly EmergencyRestriction[] => inForce(readEvents(context, input.access));
 
 export const activeRestrictionsForAction = (
   context: TransactionContext,
@@ -1050,6 +1106,98 @@ export const activeRestrictionsForAction = (
   return listActiveRestrictions(context, { access: input.access }).filter((restriction) =>
     restrictionAppliesTo(restriction.scope, subject),
   );
+};
+
+declare const NotStoppedTypeId: unique symbol;
+
+export interface NotStopped {
+  readonly [NotStoppedTypeId]: true;
+  readonly actionId: ActionId;
+}
+
+export interface HoldingStop {
+  readonly id: EmergencyRestrictionId;
+  readonly scopeKey: string;
+}
+
+export type StopHold =
+  | { readonly kind: 'held'; readonly stop: HoldingStop }
+  | { readonly kind: 'free'; readonly notStopped: NotStopped };
+
+const notStoppedProofs = new WeakMap<object, TransactionContext>();
+
+const isNotStopped = (value: object): value is NotStopped => notStoppedProofs.has(value);
+
+const proveNotStopped = (context: TransactionContext, id: ActionId): NotStopped => {
+  const proof = Object.freeze({ actionId: id });
+  notStoppedProofs.set(proof, context);
+  if (!isNotStopped(proof)) throw new TypeError(`no stop check was recorded for ${id}`);
+  return proof;
+};
+
+export const requireNotStopped = (
+  context: TransactionContext,
+  proof: NotStopped | undefined,
+  actionId: string,
+): void => {
+  if (
+    proof === undefined ||
+    notStoppedProofs.get(proof) !== context ||
+    proof.actionId !== actionId
+  ) {
+    throw new TypeError(`${actionId} lacks a current stop check`);
+  }
+};
+
+const acceptedActionSchema = z.object({
+  workspaceId: z.string(),
+  principalKind: z.enum(PRINCIPAL_KINDS),
+  principalId: z.string(),
+  effectFacts: z.string(),
+  acceptedAfter: z.number().int().nonnegative(),
+});
+
+const boundEffectSchema = z.object({ bindingId: z.string() });
+
+const holdingStop = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly events: readonly EmergencyEvent[];
+    readonly actionId: ActionId;
+  },
+): HoldingStop | undefined =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT action.workspace_id AS workspaceId, action.principal_kind AS principalKind, action.principal_id AS principalId, plan.effect_facts_json AS effectFacts, accepted.accepted_after AS acceptedAfter FROM ${actionsTable} AS action JOIN ${plansTable} AS plan ON plan.id = action.plan_id JOIN ${actionNumbersTable} AS accepted ON accepted.action_id = action.id WHERE action.id = ?`,
+      [input.actionId],
+    )
+    .only.decode('action', (row) => {
+      const { events, actionId } = input;
+      const unreadable = () =>
+        new EmergencyStoredFactError({ fact: 'accepted_action', id: actionId });
+      const accepted = acceptedActionSchema.safeParse(row);
+      if (!accepted.success || accepted.data.acceptedAfter > events.length) throw unreadable();
+      const { effectFacts, acceptedAfter, ...principal } = accepted.data;
+      const effect = boundEffectSchema.safeParse(storedJson(effectFacts, unreadable));
+      if (!effect.success) throw unreadable();
+      const subject = { ...principal, bindingId: effect.data.bindingId };
+      const later = stopsAmong(events).filter(({ sequence }) => sequence > acceptedAfter);
+      return [...inForce(events), ...later].find(({ scope }) =>
+        restrictionAppliesTo(scope, subject),
+      );
+    });
+
+export const stopHolding = (
+  context: TransactionContext,
+  input: { readonly access: EmergencyPersistenceAccess; readonly actionId: ActionId },
+): StopHold => {
+  const { access, actionId } = input;
+  const stop = holdingStop(context, { access, events: readEvents(context, access), actionId });
+  return stop === undefined
+    ? { kind: 'free', notStopped: proveNotStopped(context, actionId) }
+    : { kind: 'held', stop: { id: stop.id, scopeKey: stop.scopeKey } };
 };
 
 export const activeEmergencyGrantsWithTerms = (

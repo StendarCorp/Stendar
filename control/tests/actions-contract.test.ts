@@ -503,9 +503,21 @@ const notFound = (acceptanceClosed: boolean): LookupResult => ({
   acceptanceClosed,
 });
 
+const acceptedAction = {
+  workspaceId: 'default',
+  principalKind: 'agent',
+  principalId: 'agent-1',
+  effectFacts: '{"bindingId":"venue-a"}',
+  acceptedAfter: 0,
+};
+
 const checkedNotStopped = (context: TransactionContext, actionId: ActionId): NotStopped => {
   const hold = stopHolding(context, {
-    access: { queryRows: () => new StoredRows([{ id: null }]), execute: () => undefined },
+    access: {
+      queryRows: (_, __, parameters) =>
+        new StoredRows(parameters?.[0] === actionId ? [acceptedAction] : []),
+      execute: () => undefined,
+    },
     actionId,
   });
   if (hold.kind === 'held') throw new Error('expected no stop to hold the action');
