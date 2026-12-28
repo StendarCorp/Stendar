@@ -251,6 +251,11 @@ const durableState = async (harness: FinancialHarness) => ({
   ),
 });
 
+const unreadableStop = {
+  _tag: 'Failure',
+  failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
+};
+
 const sortedIds = (actions: readonly ActionRow[]): string[] =>
   actions.map((action) => action.record.id).sort();
 
@@ -798,9 +803,9 @@ describe('emergency stop transition', () => {
           stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-1'),
         );
 
-        expect(atOtherScope._tag).toBe('Failure');
+        expect(atOtherScope).toMatchObject(unreadableStop);
         if (answer === 'an error') {
-          expect(again._tag).toBe('Failure');
+          expect(again).toMatchObject(unreadableStop);
           expect(await durableState(harness)).toStrictEqual(before);
           return;
         }
@@ -941,10 +946,7 @@ describe('emergency stop transition', () => {
 
       const result = await attemptStop(harness, stopInput(human, globalScope, 'stop-key-1'));
 
-      expect(result).toMatchObject({
-        _tag: 'Failure',
-        failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
-      });
+      expect(result).toMatchObject(unreadableStop);
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });

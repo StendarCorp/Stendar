@@ -351,6 +351,14 @@ const unreadable = async (
 const storedEvents = (harness: FinancialHarness) =>
   harness.query(`SELECT * FROM ${restrictions} ORDER BY rowid`);
 
+const isRefusedStop = (reason: unknown): boolean =>
+  reason instanceof EmergencyStoredFactError ||
+  (reason instanceof Error &&
+    [
+      'a recorded stop or resume never changes',
+      "CHECK constraint failed: typeof(sequence) = 'integer' AND sequence > 0",
+    ].includes(reason.message));
+
 const waiting: readonly ActionState[] = ['awaiting_approval', 'scheduled'];
 
 const runSequence = (steps: readonly Step[]) =>
@@ -389,7 +397,7 @@ const runSequence = (steps: readonly Step[]) =>
             Object.assign(action, { state: 'cancelled', claim: null });
           events.push({ event: 'stop', scope, readable: true, id });
         } else {
-          expect(id).toBeInstanceOf(Error);
+          expect(id).toSatisfy(isRefusedStop);
           expect(await storedEvents(harness)).toEqual(before);
         }
       } else if (step.step === 'resume') {
