@@ -526,7 +526,7 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
 });
 
 describe('fix proof with the current script suite', () => {
-  const check = (assertion: string) => {
+  const check = (assertion: string, inventory?: string) => {
     const repo = repository();
     repo.write('formal/models.json', '[]\n');
     repo.write('formal/tools.ts', "process.stdout.write('fixture.jar');\n");
@@ -551,6 +551,7 @@ describe('fix proof with the current script suite', () => {
       `,
       );
     script('ordinary', "it('adds zero', () => expect(total(1, 0)).toBe(1));");
+    if (inventory !== undefined) script('inventory', inventory);
     script(
       'partial',
       "it.skipIf(suite)('needs a separate run', () => expect(total(1, 0)).toBe(1));",
@@ -602,6 +603,34 @@ describe('fix proof with the current script suite', () => {
       }),
     );
     expect(result.reviewFixProof?.assertion?.test).toBe('adds two');
+  });
+
+  it.each([
+    { change: 'loses an assertion', confirmation: ['one'] },
+    { change: 'substitutes an assertion', confirmation: ['one', 'three'] },
+    { change: 'reorders the same assertions', confirmation: ['two', 'one'] },
+  ])('checks a confirmation that $change beside a genuine regression', ({ confirmation }) => {
+    const { result, runs } = check(
+      'expect(total(1, 2)).toBe(3);',
+      `
+      const names = suite ? ['one', 'two'] : ${JSON.stringify(confirmation)};
+      for (const name of names) it(name, () => expect(total(1, 0)).toBe(1));
+    `,
+    );
+    expect(runs.filter((line) => line.startsWith('inventory '))).toEqual([
+      'inventory base',
+      'inventory head',
+      'inventory suite',
+    ]);
+    if (confirmation.includes('two')) {
+      expect(result.status, result.failure).toBe('passed');
+      expect(result.reviewFixProof?.assertion?.test).toBe('adds two');
+      return;
+    }
+    expect(result.status).toBe('failed');
+    expect(result.fixProof?.verdict).toBe('head-fails');
+    expect(result.fixProof?.detail).toContain('inventory.test.ts');
+    expect(result.reviewFixProof).toBeNull();
   });
 
   it('refuses an assertion that passes only in the script environment', () => {
