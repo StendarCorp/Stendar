@@ -15,6 +15,7 @@ import {
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 
 import { generateKeyPairSync } from 'node:crypto';
 
@@ -1634,6 +1635,147 @@ describe('verify-stendar verification launch groups', () => {
       expect(Math.max(...counts)).toBe(4);
     } finally {
       clearTimeout(timeout);
+      for (const { pid } of readEnvironmentLog(log)) remember(pid);
+    }
+  });
+
+  it.each(['refusal', 'read failure'])(
+    'stops scheduling as soon as a restart release fails by %s while its group is active',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const log = join(evidence, 'launches');
+      const active = new Map<string, number>();
+      const ready = Promise.withResolvers<void>();
+      const drain = Promise.withResolvers<void>();
+      const timeout = setTimeout(() => {
+        ready.resolve();
+        drain.resolve();
+      }, 5000);
+      let refused: number | undefined;
+      let drained = false;
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: log },
+          readProcessStartTime: (pid) => {
+            if (pid !== refused) return recordProcess(pid)?.startTime;
+            if (fault === 'read failure') throw new Error('cannot read identity');
+            return 'changed';
+          },
+          scenarios: ['one', 'two', 'three', 'four', 'five'].map((name) =>
+            verificationScenario(name, [name], async (context) => {
+              active.set(name, context.daemonPid);
+              if (active.size === 4) ready.resolve();
+              await ready.promise;
+              if (name === 'one') {
+                refused = context.daemonPid;
+                try {
+                  await context.restartDaemon();
+                } finally {
+                  drain.resolve();
+                  for (let step = 0; step < 150; step++) {
+                    if (
+                      [...active.values()].every((pid) => pid === refused || !processRunning(pid))
+                    ) {
+                      drained = true;
+                      await wait(400);
+                      break;
+                    }
+                    await wait(20);
+                  }
+                }
+              } else await drain.promise;
+              return [passed(name)];
+            }),
+          ),
+        });
+        const launched = readEnvironmentLog(log);
+        expect(drained).toBe(true);
+        expect(launched).toHaveLength(4);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios.map((row) => row.name)).toEqual([
+          'one',
+          'two',
+          'three',
+          'four',
+          'five',
+        ]);
+        expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
+          'failed',
+          'passed',
+          'passed',
+          'passed',
+          'failed',
+        ]);
+        expect(launched.filter(({ pid }) => processRunning(pid)).map(({ pid }) => pid)).toEqual([
+          refused,
+        ]);
+        const summary = readJsonRecord(join(evidence, 'summary.json'));
+        expect(summary.cleanup).toBe(fault === 'refusal' ? 'refused-signal' : 'left-running');
+        expect(fault === 'refusal' ? summary.refusedSignals : summary.leftRunning).toEqual([
+          refused,
+        ]);
+        for (const row of result.summary.scenarios)
+          expect(readJsonRecord(join(evidence, row.name + '.result.json'))).toEqual(row);
+      } finally {
+        clearTimeout(timeout);
+        for (const { pid } of readEnvironmentLog(log)) remember(pid);
+      }
+    },
+  );
+
+  it('retains a detached verification child when its identity reader throws during acquisition', async () => {
+    const evidence = temporaryDirectory();
+    const log = join(evidence, 'launches');
+    const signalLog = join(evidence, 'signals');
+    let peer: number | undefined;
+    let unproved: number | undefined;
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        daemonEnvironment: {
+          STENDAR_VERIFY_DAEMON_ENV_LOG: log,
+          STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        },
+        scenarios: [
+          verificationScenario('peer', ['peer'], async (context) => {
+            peer = context.daemonPid;
+            return [passed('peer')];
+          }),
+          verificationScenario('broken', ['broken'], async () => [passed('broken')]),
+          verificationScenario('queued', ['queued'], async () => [passed('queued')]),
+        ],
+        readProcessStartTime: (pid) => {
+          if (peer !== undefined && pid !== peer && pid !== process.pid && unproved === undefined) {
+            unproved = pid;
+            throw new Error('identity unavailable after spawn');
+          }
+          return recordProcess(pid)?.startTime;
+        },
+      });
+      expect(unproved).toBeDefined();
+      remember(unproved);
+      await expect.poll(() => readEnvironmentLog(log).map(({ pid }) => pid)).toContain(unproved);
+      expect(readEnvironmentLog(log).map(({ pid }) => pid)).toEqual([peer, unproved]);
+      expect(processRunning(unproved!)).toBe(true);
+      expect(readFileSync(signalLog, 'utf8').trim()).toBe('SIGTERM ' + String(peer));
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios.map((row) => row.invariants[0]?.status)).toEqual([
+        'passed',
+        'failed',
+        'failed',
+      ]);
+      expect(readJsonRecord(join(evidence, 'summary.json'))).toMatchObject({
+        cleanup: 'refused-signal',
+        refusedSignals: [unproved],
+      });
+      expect(readJsonRecord(join(evidence, 'peer.result.json'))).toEqual({
+        name: 'peer',
+        invariants: [passed('peer')],
+      });
+    } finally {
+      remember(unproved);
       for (const { pid } of readEnvironmentLog(log)) remember(pid);
     }
   });

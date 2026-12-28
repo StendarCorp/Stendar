@@ -4,11 +4,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
@@ -26,9 +28,11 @@ import {
   scriptPasses,
   type TestEntry,
 } from './prove-fix.ts';
-import { mergedCheckoutInUse } from './run-static-checks.ts';
+import { exitedProcess } from '../../tests/processes.js';
 import {
   childExit,
+  processStat,
+  type RecordedProcess,
   processRunning,
   recordProcess,
   signalProcess,
@@ -37,6 +41,9 @@ import {
 import { verifyChange } from './verify-change.ts';
 import {
   authoredFilesRunner,
+  divergedRepository,
+  evidencePath,
+  scratch,
   passingRunner,
   passingScan,
 } from '../security/verify-change-fixture.ts';
@@ -50,7 +57,8 @@ const { packageManager } = Schema.decodeUnknownSync(
 const roots: string[] = [];
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of [...roots.splice(0), ...scratch.splice(0)])
+    rmSync(root, { recursive: true, force: true });
 });
 
 const buggyTotal = 'export const total = (a: number, b: number): number => a - b;\n';
@@ -153,9 +161,14 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
   it.each(['SIGTERM', 'SIGKILL', 'normal exit'] as const)(
     'drains detached workspace fixtures before reclaiming a checkout on %s',
     async (signal) => {
-      const repo = repository();
+      const repo = divergedRepository();
+      repo.write(
+        'package.json',
+        JSON.stringify({ name: 'fixture', private: true, packageManager }),
+      );
+      repo.write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
       const names = ['one', 'two'];
-      const events = join(repo.evidenceDirectory, 'fixtures');
+      const events = join(repo.evidenceParent, 'fixtures');
       const finish = join(events, 'finish');
       mkdirSync(events);
       for (const name of names) {
@@ -184,23 +197,28 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
           ].join('\n'),
         );
       }
-      const checkout = join(repo.evidenceDirectory, 'base');
-      const base = repo.commit('test: run two fixtures');
-      repo.git('worktree', 'add', '-q', '--detach', checkout, base);
-      const coordinator = spawn(
-        process.execPath,
-        [
-          join(workspaceRoot, 'scripts/ci/test-runs.ts'),
-          join(repo.evidenceDirectory, 'proof'),
-          ...names.map((name) => `packages/${name}/add.test.ts`),
-        ],
-        {
-          cwd: checkout,
-          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
-          stdio: 'ignore',
-        },
-      );
-      const exited = childExit(coordinator);
+      const head = repo.commit();
+      const run = () =>
+        verifyChange({
+          ...repo,
+          head,
+          runner: passingRunner(repo),
+          authoredFilesRunner: authoredFilesRunner(passingScan),
+        });
+      const start = (checkout: string) =>
+        spawn(
+          process.execPath,
+          [
+            join(workspaceRoot, 'scripts/ci/test-runs.ts'),
+            join(dirname(checkout), 'proof'),
+            ...names.map((name) => `packages/${name}/add.test.ts`),
+          ],
+          {
+            cwd: checkout,
+            env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+            stdio: 'ignore',
+          },
+        );
       const owned = () =>
         names.flatMap((name) => {
           const file = join(events, name);
@@ -208,29 +226,101 @@ describe('a fix proof runs the changed tests on the base and on the merged tree'
           const record = recordProcess(Number(readFileSync(file, 'utf8')));
           return record ? [record] : [];
         });
+      const { pid, startTime } = await exitedProcess();
+      const paused: RecordedProcess[] = [];
+      let child: ReturnType<typeof start> | undefined;
       try {
+        const result = verifyChange({
+          ...repo,
+          head,
+          authoredFilesRunner: authoredFilesRunner(passingScan),
+          runner: ({ cwd }) => {
+            child = start(cwd);
+            const ready = spawnSync('bash', [
+              '-c',
+              [
+                'for i in {1..500}; do',
+                '  if test -s "$1/one" && test -s "$1/two"; then exit 0; fi',
+                '  sleep 0.02',
+                'done',
+                'exit 1',
+              ].join('\n'),
+              'worker',
+              events,
+            ]);
+            if (ready.status !== 0) throw new Error('proof fixtures did not start');
+            return passingRunner(repo)();
+          },
+        });
+        expect(result.reason).toBe('merged-cleanup-failed');
+        expect(result.reviewFixProof).toBeNull();
+        assert(child);
+        const coordinator = child;
+        const exited = childExit(coordinator);
         const leader = recordProcess(coordinator.pid ?? 0);
         assert(leader);
-        await expect
-          .poll(() => !processRunning(leader) || owned().length === 2, { timeout: 10_000 })
-          .toBe(true);
-        expect(owned()).toHaveLength(2);
+        const directory = dirname(evidencePath(result.evidence.summary));
+        const checkout = join(directory, 'merged');
+        const retained = () => [
+          existsSync(join(checkout, 'main.ts')),
+          repo
+            .git('worktree', 'list', '--porcelain')
+            .split('\n')
+            .includes('worktree ' + checkout),
+        ];
         const fixtures = owned();
-        expect(mergedCheckoutInUse(checkout)).toBe(true);
+        expect(fixtures).toHaveLength(2);
+        expect(retained()).toEqual([true, true]);
+        writeFileSync(
+          join(directory, 'owner'),
+          JSON.stringify({
+            pid,
+            startTime,
+            host: hostname(),
+            space: readlinkSync('/proc/self/ns/pid'),
+          }),
+        );
+        if (signal === 'SIGKILL') {
+          for (const name of readdirSync('/proc')) {
+            const worker = processStat(Number(name));
+            if (worker?.parentPid !== leader.pid) continue;
+            paused.push(worker);
+            signalProcess(worker, 'SIGSTOP');
+          }
+          expect(paused).toHaveLength(2);
+          await expect
+            .poll(() => paused.every((worker) => processStat(worker.pid)?.state === 'T'))
+            .toBe(true);
+          signalProcess(leader, signal);
+          expect((await exited).signal).toBe('SIGKILL');
+          writeFileSync(finish, '');
+          await expect
+            .poll(
+              () =>
+                fixtures.every((fixture) =>
+                  paused.some((worker) => processStat(fixture.pid)?.parentPid === worker.pid),
+                ),
+              { timeout: 5000 },
+            )
+            .toBe(true);
+        }
+        expect(run().reason).toBe('full-verifier-passed');
+        expect(fixtures.every(processRunning)).toBe(true);
+        expect(retained()).toEqual([true, true]);
         if (signal === 'normal exit') writeFileSync(finish, '');
-        else signalProcess(leader, signal);
-        const live = () => fixtures.some((fixture) => processRunning(fixture));
-        await expect
-          .poll(() => !live() || !mergedCheckoutInUse(checkout), { timeout: 10_000 })
-          .toBe(true);
-        expect(live()).toBe(false);
+        if (signal === 'SIGTERM') signalProcess(leader, signal);
+        for (const worker of paused) signalProcess(worker, 'SIGCONT');
         if (signal === 'normal exit') expect((await exited).code).toBe(0);
         else expect((await exited).code).not.toBe(0);
-        await expect.poll(() => mergedCheckoutInUse(checkout)).toBe(false);
+        await expect.poll(() => fixtures.some(processRunning), { timeout: 10000 }).toBe(false);
+        await expect.poll(() => paused.some(processRunning), { timeout: 5000 }).toBe(false);
+        expect(run().reason).toBe('full-verifier-passed');
+        expect(retained()).toEqual([false, false]);
       } finally {
+        for (const worker of paused) signalProcess(worker, 'SIGCONT');
+        writeFileSync(finish, '');
         for (const fixture of owned()) signalProcess(fixture, 'SIGKILL');
-        await stopChild(coordinator);
-        repo.git('worktree', 'remove', '--force', checkout);
+        if (child) await stopChild(child);
       }
     },
     30_000,
@@ -803,7 +893,7 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
         {
           file: 'tests/a.test.ts',
           test: null,
-          outcome: 'error',
+          outcome: 'not-run',
           message: 'Vitest reported it 2 times',
         },
       ]);
@@ -812,6 +902,78 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
       expect(judge(base, base)).toBe('base-cannot-run');
       expect(judge(read(['failed']), read(['failed']))).toBe('proven');
       expect(judgeFixProof({ head: base, base: [] }).verdict).toBe('head-fails');
+    },
+  );
+
+  it.each(
+    ['candidate', 'first base', 'second base'].flatMap((side) =>
+      [
+        'omitted',
+        'extra',
+        'duplicate name',
+        'duplicate file',
+        'reordered',
+        'collection failure',
+      ].map((variant) => ({ side, variant })),
+    ),
+  )(
+    'checks assertion inventories beside a proven regression on the $side with $variant results',
+    ({ side, variant }) => {
+      const repo = repository();
+      const regression = 'packages/one/total.test.ts';
+      const peer = 'packages/two/peer.test.ts';
+      const regressionRun = (passed: boolean): TestEntry => ({
+        file: regression,
+        test: 'adds amounts',
+        outcome: passed ? 'passed' : 'assertion-failed',
+        message: passed ? null : wrongTotal,
+      });
+      const read = (which: string) => {
+        const passed = which === 'candidate';
+        const result = file(repo.cwd, peer, passed ? 'passed' : 'failed');
+        const other = { fullName: 'peer check', status: 'passed', failureMessages: [] };
+        const rows = [...result.assertionResults, other];
+        const selected = side === which;
+        if (selected) {
+          if (variant === 'omitted') rows.pop();
+          if (variant === 'extra') rows.push({ ...other, fullName: 'extra check' });
+          if (variant === 'duplicate name') rows.push(other);
+          if (variant === 'reordered') rows.reverse();
+        }
+        const output =
+          selected && variant === 'collection failure'
+            ? { ...result, status: 'failed', assertionResults: [], message: 'import failed' }
+            : { ...result, assertionResults: rows };
+        const results = selected && variant === 'duplicate file' ? [output, output] : [output];
+        return [
+          regressionRun(passed),
+          ...readTestReport({
+            tree: repo.cwd,
+            files: [peer],
+            report: report(results).path,
+            status: passed ? 0 : 1,
+          }),
+        ];
+      };
+      const judged = judgeFixProof({
+        head: read('candidate'),
+        base: [read('first base'), read('second base')],
+      });
+      const admission = reviewFixProof({
+        ...judged,
+        base: repo.base,
+        head: repo.base,
+        fixCommits: [],
+        exemptions: [],
+        logs: [],
+      });
+      if (variant === 'reordered' || (variant === 'collection failure' && side !== 'candidate')) {
+        expect(judged.verdict, variant).toBe('proven');
+        expect(admission?.assertion?.file, variant).toBe(regression);
+      } else {
+        expect(judged.verdict, variant).not.toBe('proven');
+        expect(admission, variant).toBeNull();
+      }
     },
   );
 
