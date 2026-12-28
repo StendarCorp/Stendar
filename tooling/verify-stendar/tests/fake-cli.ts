@@ -41,6 +41,8 @@ const launch = (directory: string): number => {
     process.stderr.write('fake cli could not read the daemon start time\n');
     return 1;
   }
+  const fault = restarts ? process.env.STENDAR_VERIFY_FAKE_RESTART_FAILURE : undefined;
+  if (fault === 'stale record') return 4;
   writeDaemonRunRecord(directory, {
     version: 'daemon-process.v1',
     boot: readHostBootIdentity(),
@@ -49,6 +51,7 @@ const launch = (directory: string): number => {
     startedAt: new Date().toISOString(),
     end: { kind: 'started' },
   });
+  if (fault === 'command overflow') process.stdout.write('x'.repeat(1_048_577));
   process.stdout.write(`fake ${launcher.slice(0, 2).join(' ')} started ${child.pid}\n`);
   return exitStatus;
 };
