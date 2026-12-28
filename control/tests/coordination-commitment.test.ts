@@ -1076,6 +1076,16 @@ const disableParity = (harness: FinancialHarness) =>
     }),
   );
 
+const recordApprovalWithoutExpiry = async (
+  harness: FinancialHarness,
+  action: ActionRow,
+): Promise<ActionRow> => {
+  await harness.execute('UPDATE stendar_actions_records SET approval_no_expiry = 1 WHERE id = ?', [
+    action.record.id,
+  ]);
+  return { ...action, approvalValidity: { kind: 'no_expiry' } };
+};
+
 const startedConnectionAction = async (harness: FinancialHarness) => {
   const fence = await startWorker(harness);
   const stored = await Effect.runPromise(
@@ -1098,7 +1108,7 @@ const startedConnectionAction = async (harness: FinancialHarness) => {
     }),
   );
   if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
-  const action = await harness.write((context) =>
+  const scheduled = await harness.write((context) =>
     createActionRecord(context, {
       access: harness.access,
       plan: stored.plan,
@@ -1116,6 +1126,7 @@ const startedConnectionAction = async (harness: FinancialHarness) => {
       recordedAt: iso(financialStart),
     }),
   );
+  const action = await recordApprovalWithoutExpiry(harness, scheduled);
   const result = await liveStarted(harness, action, fence);
   if (result.kind !== 'reserved') throw new Error(`expected a reserved start ${result.kind}`);
   return { fence, action, claim: result.claim };
@@ -1273,6 +1284,37 @@ describe('commitment live controls', () => {
       expect(await attemptRows(harness)).toStrictEqual([]);
       expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
       expect(await activeClaims(harness)).toStrictEqual([]);
+    });
+  });
+
+  it('ends an action whose approval validity disappears after execution start, naming the missing validity, with no attempt and its claim and reservations released', async () => {
+    await withLiveControlsDatabase(async (harness) => {
+      const { action, claim } = await startedConnectionAction(harness);
+      const held = await activeReservations(harness, action.record.id);
+      await harness.execute(
+        'UPDATE stendar_actions_records SET approval_no_expiry = 0 WHERE id = ?',
+        [action.record.id],
+      );
+
+      const result = await liveCommit(harness, liveCommitInput(action, claim));
+
+      expect(held).not.toStrictEqual([]);
+      expect(result).toMatchObject({
+        kind: 'ended',
+        action: {
+          record: { state: 'cancelled', terminalCause: 'approval_expired' },
+          blocker: { code: 'APPROVAL_VALIDITY_MISSING' },
+        },
+      });
+      expect(await attemptRows(harness)).toStrictEqual([]);
+      expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
+      expect(await activeClaims(harness)).toStrictEqual([]);
+      expect(auditEvidence((await actionAudits(harness)).at(-1))).toMatchObject({
+        actionId: action.record.id,
+        state: 'cancelled',
+        terminalCause: 'approval_expired',
+        blocker: { code: 'APPROVAL_VALIDITY_MISSING' },
+      });
     });
   });
 
