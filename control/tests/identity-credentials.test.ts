@@ -992,6 +992,30 @@ describe('identity non-human credentials', () => {
       });
     });
 
+    it('lists which credential replaced a revoked one, and none for a cut-off', async () => {
+      await withCredentials(async (fixture) => {
+        const old = await issue(fixture);
+        const renewed = await issue(fixture);
+        const cutOff = await issue(fixture);
+        await revoke(fixture, { credential: old.credential, by: renewed.credential });
+        await revoke(fixture, { credential: cutOff.credential });
+
+        const { credentials } = await read(fixture.resource, (context) =>
+          fixture.owner.listCredentials(context, humanReader),
+        );
+
+        expect(
+          new Map(credentials.map(({ id, revoked, replacedBy }) => [id, { revoked, replacedBy }])),
+        ).toEqual(
+          new Map([
+            [old.credential, { revoked: true, replacedBy: renewed.credential }],
+            [renewed.credential, { revoked: false, replacedBy: null }],
+            [cutOff.credential, { revoked: true, replacedBy: null }],
+          ]),
+        );
+      });
+    });
+
     it.each([
       {
         named: 'the credential itself',

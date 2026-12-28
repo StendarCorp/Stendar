@@ -123,6 +123,8 @@ The command changes whether an approval card in the agent's app can decide for o
 
 `stendar credential list` adds `cardApprovals` to each unrevoked credential, except an expired credential that holds the card scope. Its `state` is `not_eligible` for a credential without the card scope. Otherwise `state` is `on`, `off`, `ended`, or `unknown`, and `approvals` and `version` hold the stored setting. `approvals` is either `{"kind": "off"}`, or `on` with the agent's `cap` and its `endsAt` time. The state is `unknown` when the setting is on and the daemon's clock is not trusted, because the daemon cannot tell whether the end time has passed. When the CLI cannot read the settings, the state is `not_checked` and stderr says so.
 
+Each listed credential also has `replacedBy`. For a revoked credential that a newer one replaced, it holds the ID of the newer one. It is `null` for a credential that still works and for one that was revoked without a replacement.
+
 ### Let an agent credential read the owner's view
 
 - `stendar owner associations add --credential <credential-id> --scopes audit:read,actions:read --expires <future-utc-time>`

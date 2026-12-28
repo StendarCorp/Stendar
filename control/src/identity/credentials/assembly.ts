@@ -151,6 +151,7 @@ export const ListedCredentialSchema = z
     issuedAt: timestampSchema,
     revocationVersion: z.number().int().positive(),
     revoked: z.boolean(),
+    replacedBy: z.string().regex(credentialIdPattern).nullable(),
     osAccount: OsAccountSchema.optional(),
   })
   .strict();
@@ -553,6 +554,7 @@ export const createCredentialOwner = (input: {
       issuedAt: record.issuedAt,
       revocationVersion: record.revocationVersion,
       revoked: record.revoked,
+      replacedBy: record.replacedBy,
       ...(record.osAccount === undefined ? {} : { osAccount: record.osAccount }),
     });
 
@@ -591,6 +593,7 @@ export const createCredentialOwner = (input: {
         issuedAt: row.issued_at,
         revocationVersion: row.revocation_version,
         revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+        replacedBy: row.replaced_by,
         ...listedOsAccount(row),
       };
     });
@@ -623,7 +626,7 @@ export const createCredentialOwner = (input: {
     const narrowed = credentialListNarrowing(only);
     return input.access.queryRows(
       context,
-      `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, a.uid AS os_account_uid, a.name AS os_account_name
+      `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, c.replaced_by, a.uid AS os_account_uid, a.name AS os_account_name
          ${scope.sql}${narrowed.sql}
          ORDER BY c.issued_at, c.id`,
       [...scope.parameters, ...narrowed.parameters],
@@ -747,6 +750,7 @@ export const createCredentialOwner = (input: {
           issuedAt,
           revocationVersion: 1,
           revoked: false,
+          replacedBy: null,
           ...(osAccount === undefined ? {} : { osAccount: osAccount.data }),
         });
         return {

@@ -386,6 +386,7 @@ const credentialEntry = (id: string, scopes: readonly string[], revoked = false)
   issuedAt: '2026-11-23T12:00:00.000Z',
   revocationVersion: 1,
   revoked,
+  replacedBy: null,
 });
 
 const listCredentials = async (agents: unknown) => {
