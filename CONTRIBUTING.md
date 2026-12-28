@@ -48,7 +48,7 @@ Follow the [independent review procedure](.agents/skills/warden-check/references
 
 Immediately before admission, confirm the live base and head, scope, holds and overlap in paths or behavior with open PRs. Require a maintainer PR from this repository into `main`, matching plans, a [handoff check](#check-coverage-before-handoff) that is ready at the reviewed head, authenticated passes for every slot, passing local verification, PR secret scan and required checks. Never waive a failed check or count a skip as a pass. Resolve blockers and holds. Escalate disputes, scope changes and gates you cannot fix. Prioritize failures of scheduled or manual runs on main separately.
 
-Give one agent responsibility for queueing each PR. When authorized to queue, use [review delivery](#check-coverage-before-handoff) with the handoff receipt. Confirm that [Queue a verified pull request](.github/workflows/merge-queue.yml) admitted the reviewed head and that the queue candidate passed. A dispatch ID alone proves neither. Investigate any admission failure before retrying. Use the squash queue for normal delivery. Keep the branch.
+Give one agent responsibility for queueing each PR. When authorized to queue, use [review delivery](#check-coverage-before-handoff) with the handoff receipt. Confirm that [Queue a verified pull request](.github/workflows/merge-queue.yml) admitted the reviewed head and that the queue candidate passed. A dispatch ID alone proves neither. Investigate any admission failure before retrying. Use the squash queue for normal delivery. Merged branches are deleted automatically after merge.
 
 ### Observe review coverage
 
