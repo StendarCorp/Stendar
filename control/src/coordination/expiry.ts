@@ -22,7 +22,13 @@ import {
 import { standingAuthorizationId } from '../authority/standing-authorizations/index.js';
 import { readStandingAuthorization } from '../authority/standing-authorizations/assembly.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
-import { asStorageError, type AppendAudit } from './execution-start.js';
+import {
+  approvalEnding,
+  asStorageError,
+  endingEvidence,
+  type AppendAudit,
+  type ExecutionEnding,
+} from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   financialAuditAppender,
@@ -44,10 +50,6 @@ export interface Expiry {
   readonly expireOnce: () => Effect.Effect<ExpiryResult, StorageTransactionError>;
 }
 
-type Ending =
-  | { readonly state: 'plan_stale'; readonly terminalCause: 'plan_expired' }
-  | { readonly state: 'cancelled'; readonly terminalCause: 'approval_expired' };
-
 type Step = 'applied' | 'skipped';
 
 type ObservedAction = Pick<ActionRow['record'], 'id' | 'version' | 'state'>;
@@ -63,8 +65,7 @@ const KERNEL_ACTOR = 'kernel';
 
 const clockUncertain = { kind: 'clock_uncertain' } as const;
 
-const planExpired: Ending = { state: 'plan_stale', terminalCause: 'plan_expired' };
-const approvalExpired: Ending = { state: 'cancelled', terminalCause: 'approval_expired' };
+const planExpired: ExecutionEnding = { state: 'plan_stale', terminalCause: 'plan_expired' };
 
 const storedPlanOf = (
   context: TransactionContext,
@@ -87,19 +88,11 @@ const dueFactsOf = (action: ActionRow, plan: StoredPlan): DueFacts => ({
   planValidUntil: plan.validUntil,
 });
 
-const dueEnding = (facts: DueFacts, nowMilliseconds: number): Ending | null => {
+const dueEnding = (facts: DueFacts, nowMilliseconds: number): ExecutionEnding | null => {
   const { state } = facts;
   if (!isExpiringState(state)) return null;
   if (Date.parse(facts.planValidUntil) <= nowMilliseconds) return planExpired;
-  if (
-    state === 'scheduled' &&
-    facts.coverageKind === 'human_approval' &&
-    facts.approvalValidity.kind === 'expires' &&
-    Date.parse(facts.approvalValidity.validUntil) <= nowMilliseconds
-  ) {
-    return approvalExpired;
-  }
-  return null;
+  return state === 'scheduled' ? approvalEnding(facts, nowMilliseconds) : null;
 };
 
 const unchangedSince = (
@@ -136,7 +129,7 @@ const endOnContext = (context: TransactionContext, input: StepInput): Step => {
       scope: plan.workspaceId,
       eventType: FINANCIAL_AUDIT_EVENTS.expired,
       actorId: KERNEL_ACTOR,
-      evidence: { actionId, state: ending.state, terminalCause: ending.terminalCause },
+      evidence: { actionId, ...endingEvidence(ending) },
       executionPosture: plan.executionPosture,
       recordedAt,
     }),
