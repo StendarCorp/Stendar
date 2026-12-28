@@ -16,6 +16,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "imports": {
+    "#approval-card-page": {
+      "types": "./src/built-approval-card-page.d.ts",
+      "default": "./dist/approval-card-page.json"
+    },
     "#tool-listing": {
       "types": "./src/built-tool-listing.d.ts",
       "default": "./dist/tool-listing.json"
@@ -32,7 +36,7 @@
     }
   },
   "scripts": {
-    "build": "tsc && tsx scripts/write-tool-listing.ts",
+    "build": "tsc -p src/approval-card-page/tsconfig.json && tsx scripts/write-approval-card-page.ts && tsc && tsx scripts/write-tool-listing.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tests/tsconfig.json",
     "clean": "rm -rf dist coverage"
@@ -50,6 +54,7 @@
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",
     "@types/node": "26.6.11",
+    "esbuild": "^0.28.1",
     "tsx": "^4.22.4",
     "typescript": "catalog:",
     "vitest": "catalog:"

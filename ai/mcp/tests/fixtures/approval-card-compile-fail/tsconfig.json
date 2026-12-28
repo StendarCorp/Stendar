@@ -1,0 +1,5 @@
+{
+  "extends": "../../../src/approval-card-page/tsconfig.json",
+  "compilerOptions": { "rootDir": "../../.." },
+  "include": ["."]
+}
