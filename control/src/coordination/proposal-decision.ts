@@ -10,11 +10,7 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import {
-  requireNotStopped,
-  stopHolding,
-  type NotStopped,
-} from '../authority/emergency/assembly.js';
+import { stopHolding, type NotStopped } from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -434,7 +430,6 @@ const decisionRecord = (
   };
   const { verdict } = input;
   if (verdict.outcome !== 'approved_once') return { ...common, outcome: verdict.outcome };
-  requireNotStopped(context, verdict.notStopped, common.actionId);
   const { validity } = resolveApprovalValidity(context, {
     access: input.dependencies.access,
     effectType: input.plan.effectType,
@@ -490,7 +485,9 @@ export const commitProposalDecision = (
   const { access } = dependencies;
   const { action, assignment } = proposal;
   const decision = decisionRecord(context, input);
-  recordProposalDecision(context, { access, decision });
+  const proof =
+    input.verdict.outcome === 'approved_once' ? { notStopped: input.verdict.notStopped } : {};
+  recordProposalDecision(context, { access, decision, ...proof });
   consumeProposalAssignment(context, {
     access,
     actionId: action.record.id,
@@ -502,6 +499,7 @@ export const commitProposalDecision = (
     actionId: action.record.id,
     expectedVersion: action.record.version,
     next: outcomeMove(decision),
+    ...proof,
     recordedAt,
   });
   input.appendAudit(

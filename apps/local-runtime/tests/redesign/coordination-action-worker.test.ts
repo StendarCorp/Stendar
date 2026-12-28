@@ -19,7 +19,6 @@ import {
 import {
   createActionRecord,
   recordCancellationRequest,
-  transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import type { LiveControlFactsReader } from '@stendar/control/authority/capability-controls';
@@ -65,6 +64,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { moveAfterStopCheck } from '../../../../control/tests/support/stop-check.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
@@ -284,7 +284,7 @@ const approveExchange = async (
 ) => {
   const { action } = await exchangeAwaitingApproval(harness, input.caller);
   return harness.write((context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: harness.access,
       actionId: action.record.id,
       expectedVersion: action.record.version,

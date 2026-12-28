@@ -472,7 +472,10 @@ const nextEventSequence = (
   scopeKey: string,
 ): number =>
   access
-    .queryRows(context, `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${restrictionsTable}`)
+    .queryRows(
+      context,
+      `SELECT max(count(*), coalesce(max(sequence) FILTER (WHERE typeof(sequence) = 'integer'), 0)) + 1 AS next FROM ${restrictionsTable}`,
+    )
     .only.decode('count', ({ next }): number => {
       if (typeof next !== 'number' || !Number.isSafeInteger(next)) {
         throw new EmergencyStoredFactError({ fact: 'restriction', id: scopeKey });
@@ -737,17 +740,23 @@ const lookupEmergencyEvent = (
   return row === undefined ? null : eventFromRow(row);
 };
 
-const latestResumeForScope = (
+const storedText = (row: Row, column: string): string => {
+  const value = row[column];
+  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
+  return value;
+};
+
+const latestResumeId = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   scopeKey: string,
-): EmergencyEvent | null => {
+): string | null => {
   const row = access.queryRows(
     context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
+    `SELECT id FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
     [scopeKey],
   ).first;
-  return row === undefined ? null : eventFromRow(row);
+  return row === undefined ? null : row.decode('stop record', (row) => storedText(row, 'id'));
 };
 
 const storedStopKey = (idempotencyKey: string, resumedBy: string | null): string =>
@@ -757,22 +766,12 @@ const stopIdempotencyKey = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   input: { readonly scopeKey: string; readonly idempotencyKey: string },
-): string =>
-  storedStopKey(
-    input.idempotencyKey,
-    latestResumeForScope(context, access, input.scopeKey)?.id ?? null,
-  );
+): string => storedStopKey(input.idempotencyKey, latestResumeId(context, access, input.scopeKey));
 
 export type StopKeyUse =
   | { readonly kind: 'unused' }
   | { readonly kind: 'recorded'; readonly restriction: EmergencyRestriction }
   | { readonly kind: 'bound-to-other-scope' };
-
-const storedText = (row: Row, column: string): string => {
-  const value = row[column];
-  if (typeof value !== 'string') throw storedFactError('restriction', row, 'id');
-  return value;
-};
 
 const storedOptionalText = (row: Row, column: string): string | null =>
   row[column] === null ? null : storedText(row, column);

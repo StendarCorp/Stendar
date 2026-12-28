@@ -51,6 +51,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -290,6 +291,9 @@ const agentGrant = StandingAuthorizationDocumentSchema.parse({
   composition: { kind: 'standalone_only' },
   uncertainty: { kind: 'none' },
 });
+
+const policyAllowsVenue = (harness: FinancialHarness) =>
+  acceptPolicyDocument(harness, venueAccountRule('allow-venue-account', 'allow'));
 
 const createAgentGrant = async (
   harness: FinancialHarness,
@@ -1134,6 +1138,42 @@ describe('proposal acceptance coordinated transition', () => {
       });
     });
   });
+
+  it.each([
+    ['a policy that allows it', policyAllowsVenue],
+    ['a standing authorization', (harness: FinancialHarness) => createAgentGrant(harness, '1')],
+    ['a person who could approve it', () => Promise.resolve()],
+  ])(
+    'denies a proposal under a stop with an unreadable event beside %s, and holds no budget and asks nobody for it',
+    async (_, prepare) => {
+      await withFinancialDatabase(async (harness) => {
+        await installGlobalRoute(harness);
+        await prepare(harness);
+        const stop = await stopAgentSelf(harness);
+        await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET event = 'x'`, []);
+        const plan = await storedPlan(harness, agent);
+
+        const result = await accepted(harness, agent, proposalBody(plan));
+
+        expect(result.action).toMatchObject({
+          record: {
+            state: 'denied',
+            terminalCause: 'emergency_stop',
+            pendingReason: null,
+            coverage: { kind: 'pending_selection' },
+          },
+          blocker: { code: 'EMERGENCY_STOP', details: { restrictionId: stop.id } },
+        });
+        expect(await reservationRows(harness)).toStrictEqual([]);
+        expect(await assignmentRows(harness)).toStrictEqual([]);
+        expect(auditEvidence((await acceptanceAudits(harness))[0])).toMatchObject({
+          state: 'denied',
+          coverageKind: 'pending_selection',
+          assignmentVersion: null,
+        });
+      });
+    },
+  );
 
   it('durably denies a proposal that a deny rule matches with the policy blocker naming the rule', async () => {
     await withFinancialDatabase(async (harness) => {

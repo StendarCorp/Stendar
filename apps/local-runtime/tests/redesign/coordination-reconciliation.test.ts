@@ -21,7 +21,6 @@ import {
   appendOutcomeEvidence,
   createActionRecord,
   recordCancellationRequest,
-  transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
@@ -83,6 +82,18 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  globalScope,
+  grantHumanStop,
+  human,
+  stop,
+  stopInput,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import {
+  damageStopFacts,
+  moveAfterStopCheck,
+  restrictionsTable,
+} from '../../../../control/tests/support/stop-check.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -938,7 +949,7 @@ const acceptVenueBudget = (harness: FinancialHarness) =>
 
 const recordTerminalApproval = (harness: FinancialHarness, pending: ActionRow) =>
   harness.write((context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: harness.access,
       actionId: pending.record.id,
       expectedVersion: pending.record.version,
@@ -1012,6 +1023,28 @@ describe('reconciliation after a submission attempt', () => {
       expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
       expect(venue.lookups).toEqual([{ bindingId, correlationId: actionId }]);
       expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+    });
+  });
+
+  it('an order that was sent before a stop is settled although the stop has an unclear scope', async () => {
+    await withWorld(async (world) => {
+      const { harness, venue } = world;
+      const actionId = await uncertainAfterSubmit(world, 'caller-unclear-stop');
+      await grantHumanStop(harness, globalScope);
+      const stopped = await stop(harness, stopInput(human, globalScope, 'unclear-stop'));
+      expect(stopped.kind).toBe('stopped');
+      await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET scope_key = 'globaX'`, []);
+      venue.queueLookup({ kind: 'found', evidence: sixOfTenTerminal(actionId) });
+
+      expect(await reconcileOnce(world)).toEqual({
+        lookups: 1,
+        recorded: 1,
+        refused: 0,
+        skipped: 0,
+      });
+      expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+      expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+      expect(venue.submits).toHaveLength(1);
     });
   });
 

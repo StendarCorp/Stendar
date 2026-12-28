@@ -2,6 +2,7 @@ import { Effect } from 'effect';
 import {
   classifyIdempotency,
   createActionRecord,
+  deniedByStop,
   insertIdempotencyBinding,
   lookupIdempotencyBinding,
   readActionForPlan,
@@ -260,17 +261,7 @@ const initialDecision = (
   })[0];
   if (stop !== undefined) {
     return {
-      initial: {
-        state: 'denied',
-        terminalCause: 'emergency_stop',
-        pendingReason: null,
-        coverage: { kind: 'pending_selection' },
-        blocker: {
-          code: 'EMERGENCY_STOP',
-          message: `emergency stop at ${stop.scopeKey} is active`,
-          details: { restrictionId: stop.id, scopeKey: stop.scopeKey },
-        },
-      },
+      initial: { ...deniedByStop(stop), coverage: { kind: 'pending_selection' } },
       route: null,
       grant: null,
     };
@@ -383,7 +374,7 @@ const holdSchedule = (
   let decision = input.decision;
   let action = input.action;
   const excluded: SelectedStandingAuthorization['id'][] = [];
-  while (decision.initial.state === 'scheduled') {
+  while (action.record.state === 'scheduled') {
     const reserved = reserveCapacity(context, {
       access: input.dependencies.access,
       actionId: action.record.id,
@@ -415,7 +406,7 @@ const holdSchedule = (
       recordedAt: input.recordedAt,
     });
   }
-  return { action, route: decision.route };
+  return { action, route: action.record.state === 'denied' ? null : decision.route };
 };
 
 const replayedAction = (

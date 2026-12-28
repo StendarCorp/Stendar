@@ -2,10 +2,14 @@ import { Data } from 'effect';
 import { z } from 'zod';
 import type { ActionId } from '../../actions/index.js';
 import type { StoredRows, TransactionContext } from '../../resources/index.js';
+import { canonicalJsonStringify } from '../../contracts/index.js';
 import {
+  EMERGENCY_SELF_PRINCIPAL_KINDS,
   EmergencyRestrictionIdSchema,
   emergencyRestrictionId,
+  emergencyScopeKey,
   type EmergencyRestrictionId,
+  type EmergencyScope,
 } from './index.js';
 
 export interface EmergencyPersistenceAccess {
@@ -87,11 +91,39 @@ export type StopHold =
   | { readonly kind: 'held'; readonly stop: HoldingStop }
   | { readonly kind: 'free'; readonly notStopped: NotStopped };
 
-const scopePart = (name: string): string => `json_extract(stop.scope_json, '$.${name}')`;
+const storedId = '?';
 
-const statedScopeKey = `CASE WHEN json_valid(stop.scope_json) THEN CASE WHEN ${scopePart('kind')} IS stop.scope_kind THEN CASE stop.scope_kind WHEN 'global' THEN 'global' WHEN 'workspace' THEN 'workspace:' || ${scopePart('workspaceId')} WHEN 'connector' THEN 'connector:' || ${scopePart('bindingId')} WHEN 'self' THEN 'self:' || ${scopePart('principalKind')} || ':' || ${scopePart('principalId')} END END END`;
+const scopeForms: { readonly [K in EmergencyScope['kind']]: readonly EmergencyScope[] } = {
+  global: [{ kind: 'global' }],
+  workspace: [{ kind: 'workspace', workspaceId: storedId }],
+  connector: [{ kind: 'connector', bindingId: storedId }],
+  self: EMERGENCY_SELF_PRINCIPAL_KINDS.map((principalKind) => ({
+    kind: 'self',
+    principalKind,
+    principalId: storedId,
+  })),
+};
 
-const unclearStops = `(SELECT rowid FROM ${restrictionsTable} AS stop WHERE stop.scope_key IS NOT (${statedScopeKey}))`;
+const isStoredAs = (alias: string, scope: EmergencyScope): string => {
+  const [prefix = '', ...rest] = emergencyScopeKey(scope).split(storedId);
+  const id = `substr(${alias}.scope_key, ${prefix.length + 1})`;
+  const key =
+    rest.length === 0
+      ? `${alias}.scope_key = '${prefix}'`
+      : `${alias}.scope_key GLOB '${prefix}[A-Za-z0-9]*' AND ${id} NOT GLOB '*[^A-Za-z0-9._:@-]*' AND length(${id}) <= 128`;
+  const json = canonicalJsonStringify(scope).split(storedId).join(`' || ${id} || '`);
+  return `(${key} AND ${alias}.scope_kind = '${scope.kind}' AND ${alias}.scope_json = '${json}')`;
+};
+
+export const soundScope = (alias: string): string =>
+  `(length(CAST(${alias}.scope_key AS BLOB)) = length(${alias}.scope_key) AND (${Object.values(
+    scopeForms,
+  )
+    .flat()
+    .map((scope) => isStoredAs(alias, scope))
+    .join(' OR ')}))`;
+
+const unclearStops = `(SELECT rowid FROM ${restrictionsTable} AS stop WHERE ${soundScope('stop')} IS NOT TRUE)`;
 
 export const holdingStopId = (alias: {
   readonly action: string;
@@ -99,11 +131,11 @@ export const holdingStopId = (alias: {
 }): string => {
   const { action, plan } = alias;
   const facts = `${plan}.effect_facts_json`;
-  const connector = `CASE WHEN json_valid(${facts}) THEN CASE json_type(${facts}, '$.bindingId') WHEN 'text' THEN json_extract(${facts}, '$.bindingId') END END`;
+  const connector = `CASE WHEN json_valid(${facts}) THEN (SELECT CASE WHEN count(*) = 1 THEN max(CASE type WHEN 'text' THEN value END) END FROM json_each(${facts}) WHERE key = 'bindingId') END`;
   const covers = `(stop.scope_key IN ('global', 'workspace:' || ${action}.workspace_id, 'self:' || ${action}.principal_kind || ':' || ${action}.principal_id, 'connector:' || ${connector}) OR (${connector} IS NULL AND stop.scope_key GLOB 'connector:*') OR stop.rowid IN ${unclearStops})`;
   const acceptedAfter = `(SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ${action}.id)`;
   const provenOlder = `(typeof(stop.sequence) = 'integer' AND typeof(${acceptedAfter}) = 'integer' AND stop.sequence <= ${acceptedAfter})`;
-  const inForce = `stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = stop.scope_key)`;
+  const inForce = `(stop.rowid IN ${unclearStops} OR NOT EXISTS (SELECT 1 FROM ${restrictionsTable} AS later WHERE later.scope_key = stop.scope_key AND typeof(later.sequence) = 'integer' AND later.sequence > stop.sequence AND ${soundScope('later')}))`;
   return `(SELECT coalesce(stop.id, '') FROM ${restrictionsTable} AS stop WHERE stop.event IS NOT 'resume' AND ${covers} AND (${provenOlder} IS NOT TRUE OR ${inForce}) ORDER BY ${inForce} DESC, stop.sequence LIMIT 1)`;
 };
 
@@ -120,10 +152,14 @@ const proveNotStopped = (context: TransactionContext, id: ActionId): NotStopped 
 
 export const requireNotStopped = (
   context: TransactionContext,
-  proof: NotStopped,
-  actionId: ActionId,
+  proof: NotStopped | undefined,
+  actionId: string,
 ): void => {
-  if (notStoppedProofs.get(proof) !== context || proof.actionId !== actionId) {
+  if (
+    proof === undefined ||
+    notStoppedProofs.get(proof) !== context ||
+    proof.actionId !== actionId
+  ) {
     throw new TypeError(`${actionId} lacks a current stop check`);
   }
 };
@@ -137,7 +173,7 @@ export const stopHolding = (
   input.access
     .queryRows(
       context,
-      `SELECT held.id, stop.scope_key FROM (SELECT ${holdingStopId({ action: 'action', plan: 'plan' })} AS id FROM ${actionsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.id = ?) AS held LEFT JOIN ${restrictionsTable} AS stop ON stop.id = held.id`,
+      `SELECT held.id, CAST(stop.scope_key AS TEXT) AS scope_key FROM (SELECT ${holdingStopId({ action: 'action', plan: 'plan' })} AS id FROM ${actionsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.id = ?) AS held LEFT JOIN ${restrictionsTable} AS stop ON stop.id = held.id`,
       [input.actionId],
     )
     .only.decode('stop record', (row): StopHold => {

@@ -25,7 +25,6 @@ import {
   resolveCancellationRequest,
   setRestartHold,
   storePlan,
-  transitionAction,
   type ActionInitialState,
   type ActionRow,
   type ActionsPersistenceAccess,
@@ -50,7 +49,7 @@ import { runtimeInstanceId, type TransactionContext } from '@stendar/control/res
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
-import { checkNotStopped, createStopTables } from './support/stop-check.js';
+import { checkNotStopped, createStopTables, moveAfterStopCheck } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -288,7 +287,7 @@ const submitted = async (
 
 const move = (database: Database, action: ActionRow, state: 'executing' | 'succeeded') =>
   write(database, (context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: database.access,
       actionId: action.record.id,
       expectedVersion: action.record.version,

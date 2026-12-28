@@ -186,26 +186,45 @@ export const ACTION_TERMINAL_CAUSES_BY_STATE = {
   plan_stale: ['plan_expired', 'plan_out_of_envelope'],
 } as const satisfies { readonly [S in ActionState]: readonly ActionTerminalCause[] };
 
-const ACTION_STATE_MOVES = {
-  awaiting_approval: ['scheduled', 'denied', 'cancelled', 'plan_stale'],
-  scheduled: ['awaiting_approval', 'executing', 'denied', 'cancelled', 'plan_stale'],
-  executing: ['succeeded', 'partially_succeeded', 'failed', 'cancelled', 'reconciliation_required'],
-  reconciliation_required: ['executing', 'succeeded', 'partially_succeeded', 'failed', 'cancelled'],
-  succeeded: [],
-  partially_succeeded: [],
-  failed: [],
-  denied: [],
-  cancelled: [],
-  plan_stale: [],
-} as const satisfies { readonly [S in ActionState]: readonly ActionState[] };
+interface ActionStateMoves {
+  readonly afterStopCheck: readonly ActionState[];
+  readonly free: readonly ActionState[];
+}
+
+const noMoves: ActionStateMoves = { afterStopCheck: [], free: [] };
+
+const ACTION_STATE_MOVES: { readonly [S in ActionState]: ActionStateMoves } = {
+  awaiting_approval: { afterStopCheck: ['scheduled'], free: ['denied', 'cancelled', 'plan_stale'] },
+  scheduled: {
+    afterStopCheck: ['executing'],
+    free: ['awaiting_approval', 'denied', 'cancelled', 'plan_stale'],
+  },
+  executing: {
+    afterStopCheck: [],
+    free: ['succeeded', 'partially_succeeded', 'failed', 'cancelled', 'reconciliation_required'],
+  },
+  reconciliation_required: {
+    afterStopCheck: [],
+    free: ['executing', 'succeeded', 'partially_succeeded', 'failed', 'cancelled'],
+  },
+  succeeded: noMoves,
+  partially_succeeded: noMoves,
+  failed: noMoves,
+  denied: noMoves,
+  cancelled: noMoves,
+  plan_stale: noMoves,
+};
 
 export const isTerminalActionState = (state: ActionState): state is TerminalActionState =>
   (TERMINAL_ACTION_STATES as readonly ActionState[]).includes(state);
 
+export const moveNeedsStopCheck = (from: ActionState, to: ActionState): boolean =>
+  ACTION_STATE_MOVES[from].afterStopCheck.includes(to);
+
 export const isAllowedActionMove = (from: ActionState, to: ActionState): boolean => {
   if (isTerminalActionState(from)) return false;
   if (from === to) return true;
-  return (ACTION_STATE_MOVES[from] as readonly ActionState[]).includes(to);
+  return moveNeedsStopCheck(from, to) || ACTION_STATE_MOVES[from].free.includes(to);
 };
 
 export const isAllowedCause = (state: ActionState, cause: ActionTerminalCause | null): boolean => {

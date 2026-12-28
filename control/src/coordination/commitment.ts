@@ -22,6 +22,7 @@ import {
   capabilityControlReference,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
+import type { NotStopped } from '../authority/emergency/assembly.js';
 import { listActiveReservations, releaseReservations } from '../authority/reservations/assembly.js';
 import { capacityKey, type Capacity } from '../authority/reservations/index.js';
 import {
@@ -211,7 +212,11 @@ const checkCoverage = (
 };
 
 type SubmissionAuthority =
-  | { readonly kind: 'authorized'; readonly authorization: SubmissionAuthorization }
+  | {
+      readonly kind: 'authorized';
+      readonly authorization: SubmissionAuthorization;
+      readonly notStopped: NotStopped;
+    }
   | { readonly kind: 'ended'; readonly ending: ExecutionEnding }
   | { readonly kind: 'restart' }
   | { readonly kind: 'blocked'; readonly blocker: NonNullable<ActionRow['blocker']> };
@@ -274,6 +279,7 @@ const checkSubmissionAuthority = (
   return {
     kind: 'authorized',
     authorization: mintSubmissionAuthorization(context, early.notStopped, actionId),
+    notStopped: early.notStopped,
   };
 };
 
@@ -329,6 +335,7 @@ const commitOnContext = (
     actionId,
     expectedVersion: current.action.record.version,
     next: { state: 'executing', terminalCause: null, pendingReason: null },
+    notStopped: authority.notStopped,
     recordedAt,
   });
   executionAudit(step, context, FINANCIAL_AUDIT_EVENTS.attemptRecorded, {

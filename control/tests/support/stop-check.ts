@@ -1,5 +1,10 @@
 import type { ActionId } from '@stendar/control/actions';
 import {
+  transitionAction,
+  type ActionRow,
+  type TransitionActionInput,
+} from '@stendar/control/actions/assembly';
+import {
   EMERGENCY_ACTION_NUMBER_PERSISTENCE_DEFINITION,
   EMERGENCY_PERSISTENCE_DEFINITIONS,
   stopHolding,
@@ -7,6 +12,10 @@ import {
   type NotStopped,
 } from '@stendar/control/authority/emergency/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
+import type { FinancialHarness } from './coordination-financial-harness.js';
+
+export const actionNumbersTable = 'stendar_authority_emergency_action_numbers';
+export const restrictionsTable = 'stendar_authority_emergency_restrictions';
 
 export const createStopTables = (
   context: TransactionContext,
@@ -27,4 +36,27 @@ export const checkNotStopped = (
   const hold = stopHolding(context, input);
   if (hold.kind === 'held') throw new Error(`expected no stop to hold ${input.actionId}`);
   return hold.notStopped;
+};
+
+export const moveAfterStopCheck = (
+  context: TransactionContext,
+  input: Omit<TransitionActionInput, 'notStopped'>,
+): ActionRow =>
+  transitionAction(context, { ...input, notStopped: checkNotStopped(context, input) });
+
+export const damageStopFacts = async (
+  harness: Pick<FinancialHarness, 'execute'>,
+  change: string,
+  parameters: readonly unknown[],
+): Promise<void> => {
+  for (const trigger of [
+    `${actionNumbersTable}_kept_update`,
+    `${actionNumbersTable}_kept_delete`,
+    `${restrictionsTable}_kept_update`,
+  ]) {
+    await harness.execute(`DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+  await harness.execute('PRAGMA ignore_check_constraints = ON');
+  await harness.execute(change, parameters);
+  await harness.execute('PRAGMA ignore_check_constraints = OFF');
 };
