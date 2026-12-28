@@ -844,7 +844,7 @@ describe('disconnection when the handle removal fails after the disconnect commi
       expect(await Effect.runPromise(subject.secretEffects.recoverAtStartup())).toEqual({
         applied: 0,
         removed: 1,
-        failed: 0,
+        unrecovered: [],
       });
       expect((await secretEffectRows(subject)).map((row) => [row.kind, row.state])).toEqual([
         ['delete', 'removed'],
@@ -884,7 +884,7 @@ describe('disconnection when the handle removal fails after the disconnect commi
       expect(await Effect.runPromise(subject.secretEffects.recoverAtStartup())).toEqual({
         applied: 0,
         removed: 1,
-        failed: 0,
+        unrecovered: [],
       });
       expect((await secretEffectRows(subject)).map((row) => [row.kind, row.state])).toEqual([
         ['delete', 'removed'],
