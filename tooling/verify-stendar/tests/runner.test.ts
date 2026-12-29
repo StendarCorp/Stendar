@@ -39,6 +39,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { requireLane } from '../../../tests/applicability.js';
 import { openFakeCoinbaseWorld } from '../src/fake-coinbase/world.js';
+import { openMcpStdioSession } from '../src/mcp-stdio-client.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
@@ -1264,6 +1265,46 @@ function ciOnlyScenario(name: string): ScenarioModule {
 }
 
 describe('verify-stendar gate mode', () => {
+  it('keeps running independent installations after a closed MCP child cannot publish stderr', async () => {
+    const scratch = temporaryDirectory();
+    const evidence = temporaryDirectory();
+    const pidPath = join(scratch, 'mcp.pid');
+    const stderrPath = join(scratch, 'mcp-stderr');
+    mkdirSync(stderrPath);
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      requiredEndStates: [],
+      scenarios: [
+        scenario('source', ['source'], async (context) => {
+          const session = await openMcpStdioSession({
+            command: process.execPath,
+            args: [
+              '-e',
+              "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); process.stderr.write('private-child-diagnostic')",
+              pidPath,
+            ],
+            cwd: packageRoot,
+            env: {},
+            protocol: '2025-06-18',
+            stderrPath,
+            signal: context.signal,
+          });
+          await session.close();
+          return [passed('source')];
+        }),
+        verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+      ],
+    });
+    expect(processRunning(readPid(pidPath))).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('released');
+    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+    expectLaunchReports(evidence, 'source', 'source', 'The verifier could not write evidence', [
+      'private-child-diagnostic',
+      scratch,
+    ]);
+  });
+
   it('fails a gate run that lists an unregistered scenario for any build and platform and names it', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
@@ -1574,7 +1615,7 @@ describe('verify-stendar installed build', () => {
         'false stop',
         'slow stop',
         ...(name === 'quick-start'
-          ? ['terminal setup', 'terminal restart', 'clock retry']
+          ? ['terminal setup', 'terminal restart', 'clock retry', 'path exit', 'path signal']
           : ['overflow', 'overflow leak', 'older exit', 'older malformed']),
       ].map((mode) => ({ name, mode })),
     ),
@@ -1604,6 +1645,11 @@ describe('verify-stendar installed build', () => {
       const called = join(evidence, 'called');
       const stopping = join(scratch, 'stopping');
       const attempts = join(scratch, 'attempts');
+      const probes = join(scratch, 'probes');
+      if (mode === 'released') {
+        vi.stubEnv('LOGNAME', 'fixture-parent');
+        test.onTestFinished(() => vi.unstubAllEnvs());
+      }
       const controller = new AbortController();
       const scenarioModule = productionScenarios.find((item) => item.name === name);
       const mutation = scenarioModule?.phases.mutation;
@@ -1617,7 +1663,11 @@ describe('verify-stendar installed build', () => {
           'root="$HOME/.local/share/stendar"',
           'target="$root/releases/$version"',
           'case "$1" in',
-          '  --version) if [ "$HOME" = ' +
+          '  --version)',
+          '    if [ "$0" = ' + JSON.stringify(release.program) + ' ]; then',
+          '      echo "$HOME|$PATH|$LANG|$LOGNAME" >> ' + JSON.stringify(probes),
+          '    fi',
+          '    if [ "$HOME" = ' +
             JSON.stringify(join(scratch, 'release-older-home')) +
             ' ]; then ' +
             (mode === 'older exit'
@@ -1751,10 +1801,24 @@ describe('verify-stendar installed build', () => {
                     launches.push(input.args.join(' '));
                     throw new Error('unexpected restart');
                   },
-                  runProduct: (command, args, environment) =>
-                    args[1] === 'status'
-                      ? following()
-                      : context.runProduct(command, args, environment),
+                  runProduct: async (...input) => {
+                    const [command, args] = input;
+                    if (args[1] === 'status') return following();
+                    const output = await context.runProduct(...input);
+                    if (
+                      mode.startsWith('path ') &&
+                      (command === '/bin/sh' || command === 'stendar')
+                    ) {
+                      expect(output.status).toBe(0);
+                      expect(output.stdout.trim()).toBe(
+                        command === '/bin/sh'
+                          ? join(home, '.local', 'bin', 'stendar')
+                          : '0.1.0-beta.7 (commit 0123456789abcdef0123456789abcdef01234567)',
+                      );
+                      return { ...output, status: mode === 'path exit' ? 7 : null };
+                    }
+                    return output;
+                  },
                   runProductWithInput: (input) =>
                     mode === 'failed setup' && input.args[0] === '--version'
                       ? Promise.resolve({
@@ -1784,6 +1848,25 @@ describe('verify-stendar installed build', () => {
           },
         ],
       });
+      if (mode === 'released') {
+        const homes =
+          name === 'release-install' ? [home, join(scratch, 'release-older-home')] : [home];
+        expect(readFileSync(probes, 'utf8')).toBe(
+          homes.map((path) => path + '|/usr/bin:/bin|C.UTF-8|\n').join(''),
+        );
+      }
+      if (mode.startsWith('path ')) {
+        expect(result.exitCode).toBe(1);
+        expect(launches).toEqual([]);
+        const id = 'quick-start-path';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        const outcome = mode === 'path exit' ? ' exited 7' : ' ended without an exit code';
+        expect(detail).toContain('command -v stendar' + outcome);
+        expect(detail).toContain('stendar --version' + outcome);
+        expectLaunchReports(evidence, name, id, detail, ['did not', home, scratch]);
+        return;
+      }
       if (mode.startsWith('older')) {
         expect(result.exitCode).toBe(1);
         expect(launches).toEqual([]);
@@ -2453,10 +2536,8 @@ describe('verify-stendar installed build', () => {
       expect(result.summary.cleanup).toBe('unresolved-launch');
       expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain('installation blocked');
       const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
-      if (setup === 7) {
-        expect(detail).toContain('Nested installation command exited 7');
-        expect(detail).toContain('no new readable record');
-      }
+      expect(detail).toContain('Nested installation command exited ' + String(setup));
+      if (setup === 7) expect(detail).toContain('no new readable record');
       if (first === 4) expect(detail).toContain('Nested installation stop exited 4');
       expect(detail).toContain('Nested installation stop exited 0');
       expect(detail).toContain('cleanup could not be confirmed');
