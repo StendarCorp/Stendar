@@ -2747,7 +2747,7 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(['normal', 'write', 'stop', 'write and stop'])(
+  it.each(['normal', 'unexpected status', 'write', 'stop', 'write and stop'])(
     'reports a successful custody restart and a rejected repeated setup through %s',
     async (mode) => {
       const release = fakeInstalledRelease();
@@ -2787,7 +2787,10 @@ describe('verify-stendar installed build', () => {
                           command === 'setup' || action === 'stop' || action === 'status' ? 0 : 2;
                         return {
                           status,
-                          stdout: '{"runState":"stopped"}',
+                          stdout:
+                            mode === 'unexpected status' && action === 'status'
+                              ? JSON.stringify({ runState: 'private-state ' + scratch })
+                              : '{"runState":"stopped"}',
                           stderr: '',
                           descriptor: '',
                         };
@@ -2831,6 +2834,18 @@ describe('verify-stendar installed build', () => {
           expect(result.summary.scenarios[0]?.invariants).toContainEqual(
             passed('daemon-restart-requires-unlock'),
           );
+        if (mode === 'unexpected status') {
+          for (const [key, step] of [
+            ['daemon-locked-start-without-passphrase', 'a locked start'],
+            ['daemon-unlock-refuses-piped-passphrase', 'a piped unlock'],
+          ] as const) {
+            const message =
+              result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
+            expect(message).toContain(step + ' exited 2');
+            expect(message).toContain('unrecognized state');
+            expectLaunchReports(evidence, module.name, key, message, ['private-state', scratch]);
+          }
+        }
         const id = 'daemon-restart-through-descriptor';
         const detail =
           result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
@@ -6134,10 +6149,11 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
-  it.each(['stubborn', 'cooperative', 'unannounced wrapper'])(
+  it.each(['stubborn', 'cooperative', 'unannounced wrapper', 'certificate pipe'])(
     'allows another mount only after a failed opening was cleaned up, %s',
     async (mode) => {
       const wrapper = mode === 'unannounced wrapper';
+      const certificate = mode === 'certificate pipe';
       const stubborn = mode === 'stubborn';
       const unresolved = stubborn || wrapper;
       const evidence = temporaryDirectory();
@@ -6177,6 +6193,22 @@ describe('verify-stendar verification launch groups', () => {
           open: async (input) => {
             attempts++;
             if (attempts > 1) throw new Error('private exchange error');
+            if (certificate) {
+              const helper = temporaryDirectory();
+              writeFileSync(
+                join(helper, 'openssl'),
+                '#!/bin/sh\nsleep 8 & echo $! > ' +
+                  JSON.stringify(pidFile) +
+                  '\necho private-helper >&2; exit 7\n',
+                { mode: 0o700 },
+              );
+              vi.stubEnv('PATH', helper + ':' + (process.env.PATH ?? ''));
+              try {
+                return await openFakeCoinbaseWorld({ ...input, port: 0, programPath });
+              } finally {
+                vi.unstubAllEnvs();
+              }
+            }
             const controller = new AbortController();
             const opening = openFakeCoinbaseWorld({
               ...input,
@@ -6198,7 +6230,13 @@ describe('verify-stendar verification launch groups', () => {
         },
       );
       const pid = readPid(pidFile);
-      expect(processRunning(pid)).toBe(unresolved);
+      if (certificate) {
+        remember(pid);
+        const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+        expect(detail).toContain('certificate preparation failed with exit code 7');
+        expectLaunchReports(evidence, 'first', 'first', detail, ['private-helper', pidFile]);
+      }
+      expect(processRunning(pid)).toBe(unresolved || certificate);
       expect(result.exitCode).toBe(1);
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
       expect(attempts).toBe(unresolved ? 1 : 2);
@@ -6361,6 +6399,14 @@ describe('verify-stendar verification launch groups', () => {
       { observation: 'receipt and overflow', status: 75, reason: 'daemon pid publication failed' },
       { observation: 'absent and overflow', status: 0, reason: 'no daemon pid' },
       { observation: 'numeric diagnostic', status: 75, reason: 'daemon pid publication failed' },
+      ...['held stderr', 'conflict held stderr', 'held stdout'].flatMap((observation) =>
+        ['full', 'short'].map((receipt) => ({
+          observation,
+          status: 75,
+          receipt,
+          reason: 'daemon pid publication failed',
+        })),
+      ),
       ...['not-replaced', 'replaced-unsynced'].flatMap((observation) =>
         ['complete', 'failed', 'partial'].map((receipt) => ({
           observation,
@@ -6383,6 +6429,8 @@ describe('verify-stendar verification launch groups', () => {
     async (failure) => {
       const { observation, status, reason } = failure;
       const publication = observation === 'not-replaced' || observation === 'replaced-unsynced';
+      const heldPipe = observation.includes('held ');
+      const conflict = observation === 'conflict held stderr';
       const publishedPid = observation === 'replaced-unsynced' || failure.receipt === 'complete';
       const recorded =
         publishedPid || ['present', 'unreadable', 'missing stat'].includes(observation);
@@ -6498,6 +6546,13 @@ describe('verify-stendar verification launch groups', () => {
           if (process.argv[6] === 'invalid') writeFileSync(plan.pidFile, 'private bad pid');
           if (process.argv[6] === 'directory') mkdirSync(plan.pidFile);
           if (process.argv[6] === 'numeric diagnostic') process.stdout.write(String(child.pid)+'\\n');
+          if(process.argv[6].includes('held ')){
+            const held=spawn('sleep',['12'],{detached:true,stdio:process.argv[6]==='held stdout'?['ignore','inherit','ignore']:['ignore','ignore','inherit']});
+            held.unref();
+            writeFileSync(process.argv[2]+'.holder',String(held.pid));
+            if(process.argv[6]==='conflict held stderr') writeFileSync(plan.pidFile,String(held.pid)+'\\n');
+            process.stdout.write('stendar-namespace-pid='+child.pid+(process.argv[7]==='full'?'\\n':''));
+          }
           if (process.argv[6] === 'receipt and overflow' || process.argv[6] === 'absent and overflow') {
             const timer=setTimeout(()=>process.exit(1),5000);
             process.once('SIGTERM',()=>clearTimeout(timer));
@@ -6518,6 +6573,7 @@ describe('verify-stendar verification launch groups', () => {
                       String(status),
                       'private-launcher-argument',
                       observation,
+                      failure.receipt,
                     ],
                   },
           },
@@ -6558,8 +6614,15 @@ describe('verify-stendar verification launch groups', () => {
           ? 'refused-signal'
           : 'unresolved-launch',
       );
-      const accounted = recorded || observation === 'receipt and overflow';
-      expect(result.refusedSignals).toEqual(accounted ? [pid] : []);
+      const held = heldPipe ? readPid(launched + '.holder') : undefined;
+      remember(held);
+      if (held !== undefined) expect(processRunning(held)).toBe(true);
+      const accounted =
+        recorded ||
+        observation === 'receipt and overflow' ||
+        (observation.endsWith('held stderr') && failure.receipt === 'full');
+      const refused = [...(conflict ? [held] : []), ...(accounted ? [pid] : [])];
+      expect(result.refusedSignals).toEqual(refused);
       if (status !== 'missing') expect(processRunning(pid)).toBe(true);
       const summary = readJsonRecord(join(evidence, 'summary.json'));
       const manifest = readJsonRecord(join(evidence, 'manifest.json'));
@@ -6579,7 +6642,7 @@ describe('verify-stendar verification launch groups', () => {
         expect(text).not.toContain(join(scratch, 'first', 'coinbase', 'hosts'));
       }
       for (const report of [summary, manifest]) {
-        expect(report.refusedSignals).toEqual(accounted ? [pid] : []);
+        expect(report.refusedSignals).toEqual(refused);
         expect(report.cleanup).toBe(result.summary.cleanup);
       }
       const failed = result.summary.scenarios[1]?.invariants[0];
@@ -6592,6 +6655,12 @@ describe('verify-stendar verification launch groups', () => {
       if (observation === 'receipt and overflow' || observation === 'absent and overflow') {
         expect(failed?.detail).toContain('product command output exceeded the byte limit');
         expect(failed?.detail).not.toContain('xxxx');
+      }
+      if (heldPipe) {
+        expect(failed?.detail).toContain('command cleanup could not be confirmed');
+        if (conflict && failure.receipt === 'full')
+          expect(failed?.detail).toContain('invalid daemon pid');
+        expect(result.summary.leftRunning).toEqual([]);
       }
       if (observation === 'truncated') expect(failed?.detail).toContain('invalid daemon pid');
       if (failure.log === 'blocked')
@@ -8468,7 +8537,7 @@ describe('verify-stendar runner process release', () => {
     }
   });
 
-  it.each(['failed stop', 'exited wrapper'])(
+  it.each(['failed stop', 'exited wrapper', 'stop pipe'])(
     'reports a failed exchange stop without losing completed checks or exposing command output on %s',
     async (failure) => {
       const evidence = temporaryDirectory();
@@ -8476,9 +8545,12 @@ describe('verify-stendar runner process release', () => {
       const front = join(evidence, 'front.mjs');
       const pidFile = join(evidence, 'front.pid');
       const elevate = join(evidence, 'elevate.sh');
+      const holder = join(evidence, 'holder');
       writeFileSync(
         elevate,
-        'if [ "$1" = kill ]; then echo "private stop command output" >&2; exit 1; fi\n' +
+        'if [ "$1" = kill ]; then ' +
+          (failure === 'stop pipe' ? 'sleep 8 & echo $! > ' + JSON.stringify(holder) + '; ' : '') +
+          'echo "private stop command output" >&2; exit 1; fi\n' +
           (failure === 'exited wrapper' ? '"$@" </dev/null &\nread line\nexit 0\n' : 'exec "$@"\n'),
       );
       writeFileSync(
@@ -8547,6 +8619,10 @@ describe('verify-stendar runner process release', () => {
           }),
         },
       );
+      if (failure === 'stop pipe') {
+        remember(readPid(holder));
+        expect(processRunning(readPid(holder))).toBe(true);
+      }
       const pid = readPid(pidFile);
       expect(result.exitCode).toBe(1);
       expect(processRunning(pid)).toBe(true);
