@@ -2605,13 +2605,23 @@ describe('verify-stendar verification launch groups', () => {
     { listing: true, length: 7, rollback: false, fault: 'persistent' },
     { listing: true, length: 7, rollback: false, fault: 'replaced' },
     { listing: true, length: 7, rollback: true, fault: 'append' },
+    { listing: true, length: 7, rollback: true, fault: 'append restored' },
+    { listing: true, length: 7, rollback: true, fault: 'append changed' },
+    { listing: true, length: 7, rollback: false, fault: 'external' },
+    { listing: true, length: 7, rollback: false, fault: 'recreated' },
   ])(
     'removes an interrupted output after $length bytes with listing $listing and recovery $fault',
     async ({ listing, length, rollback, fault }) => {
       const evidence = temporaryDirectory();
       const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
       dirs.push(scratch);
-      const append = fault === 'append';
+      const append = fault.startsWith('append');
+      let pinned = false;
+      let pendingFd = -1;
+      let originalInode = 0;
+      const otherRoot = temporaryDirectory();
+      const entered = Promise.withResolvers<() => void>();
+      const dispatched = Promise.withResolvers<void>();
       const target = join(evidence, append ? 'owner.daemon.stdout.log' : 'partial.txt');
       const prior = 'earlier log entry\n';
       if (append) writeFileSync(target, prior);
@@ -2643,6 +2653,8 @@ describe('verify-stendar verification launch groups', () => {
               return write(fd, bytes, offset, typeof size === 'string' ? size : undefined);
             if (!interrupted && atTarget(fd)) {
               if (!written) {
+                pendingFd = fd;
+                originalInode = fs.fstatSync(fd).ino;
                 written = write(fd, bytes, offset, length, position);
                 return written;
               }
@@ -2665,7 +2677,7 @@ describe('verify-stendar verification launch groups', () => {
           if (
             interrupted &&
             args[0] === target &&
-            !append &&
+            fault !== 'append' &&
             fault !== 'ordinary' &&
             (!inspecting || fault === 'persistent')
           ) {
@@ -2680,13 +2692,23 @@ describe('verify-stendar verification launch groups', () => {
           if (!inspecting && args[0] === evidence) {
             inspecting = true;
             if (fault === 'replaced') fs.renameSync(other, target);
+            if (fault === 'recreated') {
+              fs.unlinkSync(target);
+              try {
+                pinned = fs.fstatSync(pendingFd).ino === originalInode;
+              } catch {
+                pinned = false;
+              }
+              writeFileSync(target, replacement);
+            }
+            if (fault === 'append changed') fs.appendFileSync(target, 'another entry');
           }
           if (!listing && args[0] === evidence) throw new Error('private listing error');
           return list(...args);
         });
       syncBuiltinESMExports();
       try {
-        const result = await runVerifier({
+        const origin = runVerifier({
           ...groupInput(packageRoot, evidence, scratch),
           releaseScratch: true,
           requiredEndStates: [],
@@ -2698,20 +2720,58 @@ describe('verify-stendar verification launch groups', () => {
                 }
               : verificationScenario('owner', ['owner'], async (context) => {
                   context.rememberSecret(secret);
-                  context.writeEvidence('partial.txt', secret);
+                  const send = () => context.writeEvidence('partial.txt', secret);
+                  if (fault === 'external') {
+                    entered.resolve(send);
+                    await dispatched.promise;
+                  } else send();
                   return [passed('owner')];
                 }),
             verificationScenario('peer', ['peer'], async () => [passed('peer')]),
           ],
         });
+        if (fault === 'external') {
+          const send = await entered.promise;
+          const second = await runVerifier({
+            ...groupInput(packageRoot, otherRoot, temporaryDirectory()),
+            requiredEndStates: [],
+            scenarios: [
+              verificationScenario('elsewhere', ['elsewhere'], async (context) => {
+                context.writeEvidence('partial.txt', 'independent');
+                try {
+                  send();
+                  dispatched.reject(new Error('write unexpectedly succeeded'));
+                } catch (cause) {
+                  dispatched.reject(cause);
+                }
+                return [passed('elsewhere')];
+              }),
+            ],
+          });
+          expect(second.exitCode).toBe(0);
+          expect(readFileSync(join(otherRoot, 'partial.txt'), 'utf8').trim()).toBe('independent');
+          expect(readJsonRecord(join(otherRoot, 'manifest.json')).secrets).toEqual({
+            includedInEvidence: false,
+          });
+        }
+        const result = await origin;
         for (const pid of result.refusedSignals) remember(pid);
         expect(written).toBe(length);
         expect(interrupted).toBe(true);
-        const uncertain = fault === 'persistent' || fault === 'replaced';
+        const uncertain = ['persistent', 'replaced', 'recreated', 'append changed'].includes(fault);
         if (fault === 'ordinary') expect(refused).toBe(!rollback);
-        else if (append) expect(readFileSync(target, 'utf8')).toBe(prior);
-        else expect(metadataDenied).toBe(true);
-        if (fault === 'replaced') expect(readFileSync(target, 'utf8')).toBe(replacement);
+        else if (append) {
+          if (fault !== 'append') expect(metadataDenied).toBe(true);
+          if (fault === 'append changed')
+            expect(readFileSync(target, 'utf8')).toBe(prior + 'fake seanother entry');
+          else expect(readFileSync(target, 'utf8')).toBe(prior);
+        } else expect(metadataDenied).toBe(true);
+        if (fault === 'recreated') {
+          expect(pinned).toBe(true);
+          expect(() => fs.fstatSync(pendingFd)).toThrow();
+        }
+        if (fault === 'replaced' || fault === 'recreated')
+          expect(readFileSync(target, 'utf8')).toBe(replacement);
         else if (fault === 'persistent')
           expect(readFileSync(target, 'utf8')).toBe(secret.slice(0, length));
         else expect(readFileSync(target, 'utf8')).not.toContain(secret.slice(0, length));
