@@ -328,6 +328,17 @@ function confirmedExit(pid: number, report?: LaunchReport): boolean {
   }
 }
 
+function matchesStartTime(
+  observed: string | undefined,
+  expected: string | undefined,
+  report: LaunchReport,
+): observed is string {
+  if (!present(observed)) report.note('startTime');
+  else if (expected !== undefined && observed !== expected) report.note('changedStart');
+  else return true;
+  return false;
+}
+
 function newCliProcess(
   previous: ReadDaemonRunRecord,
   current: ReadDaemonRunRecord,
@@ -1336,6 +1347,27 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     return result;
   };
 
+  const observeLaunch = (
+    before: ReadDaemonRunRecord,
+    after: ReadDaemonRunRecord,
+    report: LaunchReport,
+  ) => {
+    const fresh = newCliProcess(before, after);
+    if (fresh && report.exitStatus === 0) {
+      if (fresh.end.kind !== 'started') report.note('missingRecord');
+      else {
+        try {
+          if (!matchesStartTime(run.readStartTime(fresh.pid), fresh.startTimeTicks, report))
+            state.blockLaunches();
+        } catch (cause) {
+          report.note('unreadableStart', cause);
+          state.blockLaunches();
+        }
+      }
+    }
+    return fresh;
+  };
+
   const execute = async (
     {
       installation,
@@ -1404,7 +1436,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     } finally {
       const after = readCliRecord(directory, report, 'unreadableRecord', pids);
       if (launch) {
-        const fresh = newCliProcess(previous, after);
+        const fresh = observeLaunch(previous, after, report);
         const repeatedSetup =
           !fresh &&
           args[0] === 'setup' &&
@@ -1424,8 +1456,6 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           fresh !== undefined &&
           (result?.status !== 0 || fresh.end.kind !== 'started') &&
           !confirmedExit(fresh.pid, report);
-        if (report.exitStatus === 0 && fresh && fresh.end.kind !== 'started')
-          report.note('missingRecord');
         if (missing || unconfirmed) {
           state.blockLaunches();
           if (missing && report.exitStatus !== undefined) report.note('missingRecord');
@@ -1571,20 +1601,9 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
             if (after.kind === 'unreadable' || [...pids].some((pid) => !confirmedExit(pid, report)))
               report.note('nestedCleanup');
             else pids.clear();
-          } else {
-            const fresh = newCliProcess(previous, after);
-            if (!fresh) {
-              state.blockLaunches();
-              report.note('missingRecord');
-            } else if (report.exitStatus === 0) {
-              if (fresh.end.kind !== 'started') report.note('missingRecord');
-              try {
-                if (recordProcess(fresh.pid)?.startTime !== fresh.startTimeTicks)
-                  report.note('changedStart');
-              } catch (cause) {
-                report.note('unreadableStart', cause);
-              }
-            }
+          } else if (!observeLaunch(previous, after, report)) {
+            state.blockLaunches();
+            report.note('missingRecord');
           }
           if (!result || report.failed) {
             if (operation === 'stop') retainLaunch(true);
@@ -1777,9 +1796,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         } catch (cause) {
           return unreadable('unreadableStart', cause);
         }
-        if (!present(startTime)) return report.note('startTime');
-        if (expectedStart !== undefined && startTime !== expectedStart)
-          return report.note('changedStart');
+        if (!matchesStartTime(startTime, expectedStart, report)) return undefined;
         if (group.kind === 'verification-entry') return handle(pid, startTime, startupNonce);
         let entry: string | undefined;
         try {

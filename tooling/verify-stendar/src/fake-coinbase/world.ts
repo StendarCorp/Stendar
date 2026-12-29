@@ -4,6 +4,7 @@ import { addAbortListener, once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:tls';
+import { z } from 'zod';
 
 import { processMayRun } from '@stendar/control/resources/process-signal';
 
@@ -42,36 +43,40 @@ export interface FakeCoinbaseWorld {
   readonly close: () => Promise<void>;
 }
 
-interface ListeningFront {
-  readonly port: number;
-  readonly pid: number;
-}
+const listeningFront = z.object({
+  kind: z.literal('listening'),
+  port: z.number().int().positive().max(65535),
+  pid: z.number().int().positive(),
+});
+type ListeningFront = z.infer<typeof listeningFront>;
 
-const numberField = (parsed: object, field: string): number | undefined => {
-  const value: unknown = Reflect.get(parsed, field);
-  return typeof value === 'number' ? value : undefined;
-};
-
-const listeningFront = (text: string): ListeningFront | undefined => {
-  for (const line of text.split('\n')) {
-    if (line.trim() === '') continue;
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== 'object' || parsed === null) continue;
-    if (Reflect.get(parsed, 'kind') !== 'listening') continue;
-    const port = numberField(parsed, 'port');
-    const pid = numberField(parsed, 'pid');
-    if (port !== undefined && pid !== undefined) return { port, pid };
+function readAnnouncement(text: string) {
+  const line = text.trimStart();
+  const end = line.indexOf('\n');
+  if (end === -1 && !line.trimEnd().endsWith('}')) return { kind: 'incomplete' as const };
+  try {
+    return listeningFront.parse(JSON.parse(end === -1 ? line : line.slice(0, end)));
+  } catch (cause) {
+    return end === -1 && cause instanceof SyntaxError
+      ? { kind: 'incomplete' as const }
+      : {
+          kind: 'invalid' as const,
+          error: exchangeError(
+            'the fake Coinbase exchange sent an invalid listening announcement',
+            cause,
+          ),
+        };
   }
-  return undefined;
-};
+}
 
 const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<ListeningFront> =>
   new Promise<ListeningFront>((resolve, reject) => {
     let announced = '';
-    const onData = (chunk: Buffer) => {
-      announced += chunk.toString('utf8');
-      const listening = listeningFront(announced);
-      if (listening !== undefined) settle(() => resolve(listening));
+    const onData = (chunk: string) => {
+      announced += chunk;
+      const result = readAnnouncement(announced);
+      if (result.kind === 'listening') settle(() => resolve(result));
+      if (result.kind === 'invalid') settle(() => reject(result.error));
     };
     const onExit = (code: number | null) => {
       settle(() =>
@@ -95,6 +100,7 @@ const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<Lis
       clearTimeout(deadline);
       stopping[Symbol.dispose]();
       front.stdout?.off('data', onData);
+      front.stdout?.off('error', onError);
       front.off('exit', onExit);
       front.off('error', onError);
       finish();
@@ -102,7 +108,8 @@ const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<Lis
     const stopping = addAbortListener(signal, onAbort);
     front.once('exit', onExit);
     front.once('error', onError);
-    front.stdout?.on('data', onData);
+    front.stdout?.once('error', onError);
+    front.stdout?.setEncoding('utf8').on('data', onData);
   });
 
 export const stopFront = async (input: {
