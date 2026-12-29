@@ -1699,8 +1699,18 @@ describe('verify-stendar installed build', () => {
         'failed setup',
         'false stop',
         'slow stop',
+        'setup write',
+        'setup write and stop',
         ...(name === 'quick-start'
-          ? ['terminal setup', 'terminal restart', 'clock retry', 'path exit', 'path signal']
+          ? [
+              'terminal setup',
+              'terminal restart',
+              'clock retry',
+              'path exit',
+              'path signal',
+              'restart write',
+              'restart write and stop',
+            ]
           : ['overflow', 'overflow leak', 'older exit', 'older malformed']),
       ].map((mode) => ({ name, mode })),
     ),
@@ -1716,6 +1726,10 @@ describe('verify-stendar installed build', () => {
       const survives = ![
         'released',
         'terminal restart',
+        'setup write',
+        'setup write and stop',
+        'restart write',
+        'restart write and stop',
         'overflow',
         'overflow leak',
         'clock retry',
@@ -1728,6 +1742,19 @@ describe('verify-stendar installed build', () => {
       const scratch = temporaryDirectory();
       const command = join(evidence, 'stop');
       const called = join(evidence, 'called');
+      const failedWrite = mode.includes(' write');
+      const restartWrite = mode.startsWith('restart write');
+      if (failedWrite)
+        mkdirSync(
+          join(
+            evidence,
+            name === 'release-install'
+              ? 'release-install-04-uninstall-refused.json'
+              : restartWrite
+                ? 'quick-start-04-daemon.json'
+                : 'quick-start-03-setup.json',
+          ),
+        );
       const stopping = join(scratch, 'stopping');
       const attempts = join(scratch, 'attempts');
       const probes = join(scratch, 'probes');
@@ -1795,7 +1822,9 @@ describe('verify-stendar installed build', () => {
               : survives
                 ? '    exit 0'
                 : '    touch ' + JSON.stringify(command),
-          '    sleep 0.4; exit 0',
+          '    sleep 0.4',
+          mode.endsWith('and stop') ? '    if [ -f "$HOME/stop-failure" ]; then exit 4; fi' : '',
+          '    exit 0',
           '  fi ;;',
           'esac',
           original,
@@ -1807,6 +1836,8 @@ describe('verify-stendar installed build', () => {
       const setup = async (secret: string) => {
         passphrase = secret;
         launches.push('setup');
+        if (mode.endsWith('and stop') && (!restartWrite || launches.length === 2))
+          writeFileSync(join(home, 'stop-failure'), '1');
         child = spawn(
           process.execPath,
           [
@@ -1875,7 +1906,7 @@ describe('verify-stendar installed build', () => {
                       return context.runTerminal(input);
                     }
                     if (input.args[0] === 'setup') return setup(input.steps.at(-1)?.input ?? '');
-                    if (mode === 'clock retry') {
+                    if (mode === 'clock retry' || restartWrite) {
                       if (input.args[1] === 'start') {
                         rmSync(command);
                         return setup(input.steps[0]?.input ?? '').then((result) => ({
@@ -1980,6 +2011,29 @@ describe('verify-stendar installed build', () => {
         return;
       }
       if (mode !== 'terminal setup') expect(child?.pid).toBeDefined();
+      if (failedWrite) {
+        expect(result.exitCode).toBe(1);
+        expect(processRunning(Number(child?.pid))).toBe(false);
+        expect(launches).toHaveLength(restartWrite ? 2 : 1);
+        const id =
+          name === 'release-install'
+            ? 'release-uninstall-refuses-running-daemon'
+            : restartWrite
+              ? 'quick-start-daemon-restart'
+              : 'quick-start-setup';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain('The verifier could not write evidence');
+        expect(detail).toContain(
+          restartWrite ? 'Installed restart exited 0' : 'Installed setup exited 0',
+        );
+        if (mode.endsWith('and stop')) expect(detail).toContain('Installed home stop exited 4');
+        expect(result.summary.cleanup).toBe(
+          mode.endsWith('and stop') ? 'unresolved-launch' : 'released',
+        );
+        expectLaunchReports(evidence, name, id, detail, [passphrase, scratch, release.root]);
+        return;
+      }
       if (mode === 'clock retry') {
         expect(readFileSync(attempts, 'utf8')).toBe('login\nlogin\n');
         expect(result.summary.scenarios[0]?.invariants).toEqual(
@@ -2533,90 +2587,108 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it('reports a successful custody restart and a rejected repeated setup in the same invariant', async () => {
-    const release = fakeInstalledRelease();
-    const evidence = temporaryDirectory();
-    const scratch = temporaryDirectory();
-    const state = join(scratch, 'custody-installation', 'state');
-    const module = productionScenarios.find((item) => item.name === 'daemon-and-doctor');
-    const mutation = module?.phases.mutation;
-    if (!module || !mutation) throw new Error('expected custody scenario');
-    const liveness = vi.spyOn(composed, 'readComposedLiveness');
-    const original = readFileSync(release.program, 'utf8');
-    const calls: (number | null)[] = [];
-    let pid: number | undefined;
-    let attempts = 0;
-    try {
-      const result = await runVerifier({
-        ...baseInput(packageRoot, evidence, scratch),
-        build: 'installed',
-        installedBin: release.bin,
-        scenarios: [
-          {
-            ...module,
-            phases: {
-              mutation: (context) => {
-                liveness.mockResolvedValue({ startupNonce: context.startupNonce });
-                return mutation({
-                  ...context,
-                  runCliInInstallation: async (input) => {
-                    const [command, action] = input.args;
-                    const start = action === 'start' && input.args.includes('--unlock-secret-fd');
-                    if (
-                      input.installation !== 'custody-installation' ||
-                      (pid === undefined && (!start || ++attempts === 1))
-                    ) {
-                      const status =
-                        command === 'setup' || action === 'stop' || action === 'status' ? 0 : 2;
-                      return {
-                        status,
-                        stdout: '{"runState":"stopped"}',
-                        stderr: '',
-                        descriptor: '',
-                      };
-                    }
-                    if (command === 'setup')
-                      writeFileSync(release.program, '#!/bin/sh\necho private-rejection\nexit 2\n');
-                    try {
-                      const answer = await context.runCliInInstallation(input);
-                      calls.push(answer.status);
-                      if (start) {
-                        pid = await waitForPid(join(state, 'ready'));
-                        remember(pid);
-                        return { ...answer, stdout: '{"kind":"started"}' };
+  it.each(['normal', 'write', 'stop', 'write and stop'])(
+    'reports a successful custody restart and a rejected repeated setup through %s',
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const state = join(scratch, 'custody-installation', 'state');
+      const module = productionScenarios.find((item) => item.name === 'daemon-and-doctor');
+      const mutation = module?.phases.mutation;
+      if (!module || !mutation) throw new Error('expected custody scenario');
+      const liveness = vi.spyOn(composed, 'readComposedLiveness');
+      const original = readFileSync(release.program, 'utf8');
+      const calls: (number | null)[] = [];
+      if (mode.includes('write')) mkdirSync(join(evidence, '08-restart.json'));
+      let pid: number | undefined;
+      let attempts = 0;
+      try {
+        const result = await runVerifier({
+          ...baseInput(packageRoot, evidence, scratch),
+          build: 'installed',
+          installedBin: release.bin,
+          scenarios: [
+            {
+              ...module,
+              phases: {
+                mutation: (context) => {
+                  liveness.mockResolvedValue({ startupNonce: context.startupNonce });
+                  return mutation({
+                    ...context,
+                    runCliInInstallation: async (input) => {
+                      const [command, action] = input.args;
+                      const start = action === 'start' && input.args.includes('--unlock-secret-fd');
+                      if (
+                        input.installation !== 'custody-installation' ||
+                        (pid === undefined && (!start || ++attempts === 1))
+                      ) {
+                        const status =
+                          command === 'setup' || action === 'stop' || action === 'status' ? 0 : 2;
+                        return {
+                          status,
+                          stdout: '{"runState":"stopped"}',
+                          stderr: '',
+                          descriptor: '',
+                        };
                       }
-                      return answer;
-                    } finally {
-                      writeFileSync(release.program, original);
-                    }
-                  },
-                });
+                      if (command === 'setup')
+                        writeFileSync(
+                          release.program,
+                          '#!/bin/sh\necho private-rejection\nexit 2\n',
+                        );
+                      if (action === 'stop' && mode.includes('stop'))
+                        writeFileSync(
+                          release.program,
+                          original.replace('"$@" ;;', '"$@" ; exit 4 ;;').replace('exec ', ''),
+                        );
+                      try {
+                        const answer = await context.runCliInInstallation(input);
+                        calls.push(answer.status);
+                        if (start) {
+                          pid = await waitForPid(join(state, 'ready'));
+                          remember(pid);
+                          return { ...answer, stdout: '{"kind":"started"}' };
+                        }
+                        return answer;
+                      } finally {
+                        writeFileSync(release.program, original);
+                      }
+                    },
+                  });
+                },
               },
             },
-          },
-        ],
-      });
-      expect(calls).toEqual([0, 2, 0]);
-      expect(pid).toBeDefined();
-      expect(processRunning(Number(pid))).toBe(false);
-      expect(result.summary.cleanup).toBe('released');
-      expect(result.summary.scenarios[0]?.invariants).toContainEqual(
-        passed('daemon-restart-requires-unlock'),
-      );
-      const id = 'daemon-restart-through-descriptor';
-      const detail =
-        result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
-      expect(detail).toContain('start with the unlock passphrase exited 0');
-      expect(detail).toContain('repeated setup exited 2');
-      expectLaunchReports(evidence, module.name, id, detail, [
-        release.root,
-        'private-rejection',
-        scratch,
-      ]);
-    } finally {
-      liveness.mockRestore();
-    }
-  });
+          ],
+        });
+        expect(calls).toEqual(mode.includes('stop') ? [0, 2] : [0, 2, 0]);
+        expect(pid).toBeDefined();
+        expect(processRunning(Number(pid))).toBe(false);
+        expect(result.summary.cleanup).toBe(
+          mode.includes('stop') ? 'unresolved-launch' : 'released',
+        );
+        if (mode === 'normal')
+          expect(result.summary.scenarios[0]?.invariants).toContainEqual(
+            passed('daemon-restart-requires-unlock'),
+          );
+        const id = 'daemon-restart-through-descriptor';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        if (mode.includes('write'))
+          expect(detail).toContain('The verifier could not write evidence');
+        if (mode.includes('stop')) expect(detail).toContain('Nested installation stop exited 4');
+        expect(detail).toContain('start with the unlock passphrase exited 0');
+        expect(detail).toContain('repeated setup exited 2');
+        expectLaunchReports(evidence, module.name, id, detail, [
+          release.root,
+          'private-rejection',
+          scratch,
+        ]);
+      } finally {
+        liveness.mockRestore();
+      }
+    },
+  );
 
   it.each(['unchanged', 'failed'])(
     'checks the %s startup record on repeated nested setup',
