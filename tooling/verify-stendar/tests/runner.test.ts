@@ -1407,6 +1407,76 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it.each([
+    { setup: 7, first: 0 },
+    { setup: 2, first: 4 },
+    { setup: 7, first: 4 },
+    { setup: 2, first: 0 },
+  ])(
+    'retains nested setup exit $setup and intermediate stop $first across final cleanup',
+    async ({ setup, first }) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const unsafe = setup !== 2 || first !== 0;
+      const calls: (number | null)[] = [];
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, temporaryDirectory()),
+        installedBin: release.bin,
+        build: 'installed',
+        scenarios: [
+          scenario('outer', ['nested'], async (context) => {
+            const run = async (args: string[], status: number) => {
+              writeFileSync(
+                release.program,
+                '#!/bin/sh\necho private-nested-output\nexit ' + String(status) + '\n',
+              );
+              const result = await context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+              });
+              calls.push(result.status);
+            };
+            try {
+              await run(['setup'], setup);
+              await run(['daemon', 'stop'], first);
+              return [passed('nested')];
+            } finally {
+              await run(['daemon', 'stop'], 0);
+            }
+          }),
+          ...(unsafe
+            ? [
+                {
+                  ...scenario('next', ['next'], async () => [passed('next')]),
+                  daemon: { kind: 'production-entry-own-installation' as const },
+                },
+              ]
+            : []),
+        ],
+      });
+      expect(result.exitCode).toBe(unsafe ? 1 : 0);
+      if (!unsafe) {
+        expect(calls).toEqual([2, 0, 0]);
+        expect(result.summary.cleanup).toBe('released');
+        return;
+      }
+      expect(result.summary.cleanup).toBe('unresolved-launch');
+      expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain('installation blocked');
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      if (setup === 7) {
+        expect(detail).toContain('Nested installation command exited 7');
+        expect(detail).toContain('no new readable record');
+      }
+      if (first === 4) expect(detail).toContain('Nested installation command exited 4');
+      expect(detail).toContain('Nested installation command exited 0');
+      expect(detail).toContain('cleanup could not be confirmed');
+      expectLaunchReports(evidence, 'outer', 'nested', detail, [
+        release.root,
+        'private-nested-output',
+      ]);
+    },
+  );
+
   it('keeps a rejected nested setup private and blocks later installations', async () => {
     const release = fakeInstalledRelease();
     const evidence = temporaryDirectory();
@@ -2114,6 +2184,118 @@ describe('verify-stendar verification launch groups', () => {
       expect(readJsonRecord(join(evidence, 'manifest.json')).invariants).toContainEqual(
         passed('peer'),
       );
+    },
+  );
+
+  it.each(['declared', 'recorded'])(
+    'requires a regular file for a %s artifact even when the directory exists',
+    async (source) => {
+      const evidence = temporaryDirectory();
+      const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+      dirs.push(scratch);
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        releaseScratch: true,
+        requiredEndStates: [],
+        scenarios: [
+          {
+            ...verificationScenario('owner', ['owner'], async (context) => {
+              const file = join(evidence, 'a-data.txt');
+              if (source === 'recorded') {
+                context.writeEvidence('a-data.txt', 'initial');
+                fs.renameSync(file, join(evidence, 'initial.txt'));
+              }
+              mkdirSync(file);
+              return [passed('owner')];
+            }),
+            artifacts: source === 'declared' ? ['a-data.txt'] : [],
+          },
+          verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(scratch)).toBe(false);
+      expectLaunchReports(
+        evidence,
+        'owner',
+        'owner',
+        'The verifier could not inspect or redact all evidence',
+        [scratch, evidence, 'EISDIR'],
+      );
+      expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+        passed('peer'),
+      ]);
+    },
+  );
+
+  it.each(
+    ['owner.result.json', 'manifest.json', 'summary.json'].flatMap((file) =>
+      ['directory', 'link'].map((kind) => ({ file, kind })),
+    ),
+  )('continues publishing after a $kind blocks $file', async ({ file, kind }) => {
+    const evidence = temporaryDirectory();
+    const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+    dirs.push(scratch);
+    const target = join(temporaryDirectory(), 'untouched');
+    writeFileSync(target, 'untouched');
+    const blocked = join(evidence, file);
+    if (kind === 'directory') mkdirSync(blocked);
+    else symlinkSync(target, blocked);
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      releaseScratch: true,
+      requiredEndStates: [],
+      scenarios: ['owner', 'peer'].map((name) =>
+        verificationScenario(name, [name], async () => [passed(name)]),
+      ),
+    });
+    expect(readFileSync(target, 'utf8')).toBe('untouched');
+    expect(fs.lstatSync(blocked).isSymbolicLink()).toBe(kind === 'link');
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(scratch)).toBe(false);
+    const reports = [
+      result.summary,
+      ...['summary.json', 'manifest.json']
+        .filter((name) => name !== file)
+        .map((name) => readJsonRecord(join(evidence, name))),
+    ];
+    for (const report of reports) {
+      expect(report.result).toBe('failed');
+      expect(report.detail).toContain('could not publish');
+      expect(JSON.stringify(report)).not.toContain(evidence);
+      expect(JSON.stringify(report)).not.toContain('EISDIR');
+    }
+    const owner = file === 'owner.result.json' ? 'failed' : 'passed';
+    expect(result.summary.scenarios[0]?.invariants[0]?.status).toBe(owner);
+    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+    expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([passed('peer')]);
+    if (file !== 'manifest.json')
+      expect(readJsonRecord(join(evidence, 'manifest.json')).invariants).toEqual(
+        result.summary.scenarios.flatMap((s) => s.invariants),
+      );
+  });
+
+  it.each(['registered', 'forbidden'])(
+    'applies the evidence policy to a %s manifest run id',
+    async (kind) => {
+      const sensitive =
+        kind === 'registered' ? 'verification-generated-sensitive-text' : 'mcr_' + 'c'.repeat(32);
+      const evidence = join(temporaryDirectory(), sensitive);
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        scenarios: [
+          verificationScenario('peer', ['peer'], async (context) => {
+            if (kind === 'registered') context.rememberSecret(sensitive);
+            return [passed('peer')];
+          }),
+        ],
+      });
+      const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+      expect(JSON.stringify(manifest)).not.toContain(sensitive);
+      expect(manifest.runId).toBe('[redacted]');
+      expect(result.exitCode).toBe(1);
+      expect(manifest.result).toBe('failed');
+      expect(manifest.invariants).toEqual([passed('peer')]);
     },
   );
 
