@@ -40,6 +40,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { openFakeCoinbaseWorld } from '../src/fake-coinbase/world.js';
 import { openMcpStdioSession } from '../src/mcp-stdio-client.js';
+import * as composed from '../src/composed-client.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
@@ -2255,15 +2256,26 @@ describe('verify-stendar installed build', () => {
       const row = result.summary.scenarios[0]?.invariants[0];
       const detail = row?.detail ?? '';
       expect(detail).toContain('MCP remote verification was interrupted');
-      if (mode === 'cleanup failed')
+      if (mode === 'cleanup failed') {
         expect(detail).toContain('could not remove the MCP service unit');
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+      }
       expectLaunchReports(evidence, scenario.name, row?.id ?? '', detail, [release.root, scratch]);
     },
   );
 
-  it.each(['cancellation', 'early exit', 'write failure', 'unit failure', 'both failures'])(
+  it.each([
+    'cancellation',
+    'timeout',
+    'early exit',
+    'write failure',
+    'unit failure',
+    'both failures',
+    'replacement',
+    'removal',
+  ])(
     'waits for the installed HTTP server on %s before it listens',
-    { timeout: 20_000 },
+    { timeout: 30000 },
     async (mode) => {
       const release = fakeInstalledRelease();
       const scratch = temporaryDirectory();
@@ -2279,21 +2291,41 @@ describe('verify-stendar installed build', () => {
         'stendar-mcp-http-grok-bot.service',
       );
       const logBlocked = mode === 'write failure' || mode === 'both failures';
-      const unitBlocked = mode === 'unit failure' || mode === 'both failures';
+      const blockedPath = mode === 'unit failure' || mode === 'both failures';
+      const ownedFile = mode === 'replacement' || mode === 'removal';
+      const unitBlocked = blockedPath || ownedFile;
+      const directory = join(unit, '..');
+      const waiting = mode === 'cancellation' || mode === 'timeout';
+      if (ownedFile) {
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(
+          release.program,
+          [
+            '#!/bin/sh',
+            'if [ "$1" = mcp ]; then echo original > ' + JSON.stringify(unit) + '; exit 0; fi',
+            readFileSync(release.program, 'utf8'),
+          ].join('\n'),
+        );
+      }
       if (logBlocked) mkdirSync(join(evidence, 'mcp-remote-03-server-stderr.log'));
 
       const controller = new AbortController();
-      const scenario = productionScenarios.find((item) => item.name === 'mcp-remote');
-      if (!scenario) throw new Error('expected installed HTTP scenario');
+      const remote = productionScenarios.find((item) => item.name === 'mcp-remote');
+      if (!remote) throw new Error('expected installed HTTP scenario');
       writeFileSync(
         join(release.bin, 'stendar-mcp-http'),
         [
           '#!' + process.execPath,
           "const fs=require('node:fs')",
-          unitBlocked ? 'fs.mkdirSync(' + JSON.stringify(unit) + ',{recursive:true})' : '',
-          mode !== 'cancellation'
-            ? "process.stderr.write('private-http-error');process.exitCode=6"
-            : 'const fallback=setTimeout(()=>{process.exitCode=1},15000)',
+          blockedPath ? 'fs.mkdirSync(' + JSON.stringify(unit) + ',{recursive:true})' : '',
+          'const file=' + JSON.stringify(unit),
+          mode === 'replacement'
+            ? "fs.renameSync(file,file+'.old');fs.writeFileSync(file,'replacement')"
+            : '',
+          mode === 'removal' ? 'fs.chmodSync(' + JSON.stringify(directory) + ',0o500)' : '',
+          waiting
+            ? 'const fallback=setTimeout(()=>{process.exitCode=1},30000)'
+            : "process.stderr.write('private-http-error');process.exitCode=6",
           "process.on('SIGTERM',()=>setTimeout(()=>clearTimeout(fallback),1200))",
           'fs.writeFileSync(' + JSON.stringify(ready) + ',String(process.pid))',
         ].join('\n'),
@@ -2303,30 +2335,60 @@ describe('verify-stendar installed build', () => {
         ...baseInput(packageRoot, evidence, scratch),
         build: 'installed',
         installedBin: release.bin,
-        scenarios: [{ ...scenario, prerequisites: [] }],
+        scenarios: [
+          ...(unitBlocked ? [scenario('peer', ['peer'], async () => [passed('peer')])] : []),
+          { ...remote, prerequisites: [] },
+          ...(unitBlocked
+            ? [
+                {
+                  ...scenario('next', ['next'], async () => [passed('next')]),
+                  daemon: { kind: 'production-entry-own-installation' as const },
+                },
+              ]
+            : []),
+        ],
         signal: controller.signal,
       });
       const pid = await waitForPid(ready);
       remember(pid);
       if (mode === 'cancellation') controller.abort();
-      const result = await pending;
+      const result = await pending.finally(() => {
+        if (mode === 'removal') chmodSync(directory, 0o700);
+      });
       expect(result.exitCode).toBe(1);
       expect(processRunning(pid)).toBe(false);
-      for (const file of ['manifest', 'summary'])
-        expect(readJsonRecord(join(evidence, file + '.json')).cleanup).toBe('released');
-      if (mode !== 'cancellation') {
-        const row = result.summary.scenarios[0]?.invariants[0];
-        const detail = row?.detail ?? '';
-        expect(detail).toContain('stendar-mcp-http exited 6 before it listened');
-        if (logBlocked) expect(detail).toContain('could not write evidence');
-        if (unitBlocked) expect(detail).toContain('could not remove the MCP service unit');
-        expectLaunchReports(evidence, scenario.name, row?.id ?? '', detail, [
-          'private-http-error',
-          scratch,
-          release.root,
-        ]);
-        if (!logBlocked) expect(evidenceText(evidence)).not.toContain('private-http-error');
+      if (ownedFile)
+        expect(readFileSync(unit, 'utf8')).toBe(mode === 'removal' ? 'original\n' : 'replacement');
+      if (unitBlocked) {
+        expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+        expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
+          'installation blocked',
+        );
       }
+      for (const file of ['manifest', 'summary']) {
+        const report = readJsonRecord(join(evidence, file + '.json'));
+        expect(report.cleanup).toBe(unitBlocked ? 'unresolved-launch' : 'released');
+        if (unitBlocked)
+          expect(report.cleanupDetail).toContain('could not remove the MCP service unit');
+      }
+      const row = result.summary.scenarios[unitBlocked ? 1 : 0]?.invariants[0];
+      const detail = row?.detail ?? '';
+      expect(detail).toContain(
+        'stendar-mcp-http exited ' + (waiting ? '0' : '6') + ' before it listened',
+      );
+      if (mode === 'cancellation') {
+        expect(detail).toContain('startup was interrupted');
+        expect(detail).not.toContain('timed out');
+      }
+      if (mode === 'timeout') expect(detail).toContain('startup timed out');
+      if (logBlocked) expect(detail).toContain('could not write evidence');
+      if (unitBlocked) expect(detail).toContain('could not remove the MCP service unit');
+      expectLaunchReports(evidence, remote.name, row?.id ?? '', detail, [
+        'private-http-error',
+        scratch,
+        release.root,
+      ]);
+      if (!logBlocked) expect(evidenceText(evidence)).not.toContain('private-http-error');
       const snapshot = logBlocked
         ? readFileSync(join(evidence, 'summary.json'), 'utf8')
         : evidenceText(evidence);
@@ -2470,6 +2532,91 @@ describe('verify-stendar installed build', () => {
       }
     },
   );
+
+  it('reports a successful custody restart and a rejected repeated setup in the same invariant', async () => {
+    const release = fakeInstalledRelease();
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const state = join(scratch, 'custody-installation', 'state');
+    const module = productionScenarios.find((item) => item.name === 'daemon-and-doctor');
+    const mutation = module?.phases.mutation;
+    if (!module || !mutation) throw new Error('expected custody scenario');
+    const liveness = vi.spyOn(composed, 'readComposedLiveness');
+    const original = readFileSync(release.program, 'utf8');
+    const calls: (number | null)[] = [];
+    let pid: number | undefined;
+    let attempts = 0;
+    try {
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        scenarios: [
+          {
+            ...module,
+            phases: {
+              mutation: (context) => {
+                liveness.mockResolvedValue({ startupNonce: context.startupNonce });
+                return mutation({
+                  ...context,
+                  runCliInInstallation: async (input) => {
+                    const [command, action] = input.args;
+                    const start = action === 'start' && input.args.includes('--unlock-secret-fd');
+                    if (
+                      input.installation !== 'custody-installation' ||
+                      (pid === undefined && (!start || ++attempts === 1))
+                    ) {
+                      const status =
+                        command === 'setup' || action === 'stop' || action === 'status' ? 0 : 2;
+                      return {
+                        status,
+                        stdout: '{"runState":"stopped"}',
+                        stderr: '',
+                        descriptor: '',
+                      };
+                    }
+                    if (command === 'setup')
+                      writeFileSync(release.program, '#!/bin/sh\necho private-rejection\nexit 2\n');
+                    try {
+                      const answer = await context.runCliInInstallation(input);
+                      calls.push(answer.status);
+                      if (start) {
+                        pid = await waitForPid(join(state, 'ready'));
+                        remember(pid);
+                        return { ...answer, stdout: '{"kind":"started"}' };
+                      }
+                      return answer;
+                    } finally {
+                      writeFileSync(release.program, original);
+                    }
+                  },
+                });
+              },
+            },
+          },
+        ],
+      });
+      expect(calls).toEqual([0, 2, 0]);
+      expect(pid).toBeDefined();
+      expect(processRunning(Number(pid))).toBe(false);
+      expect(result.summary.cleanup).toBe('released');
+      expect(result.summary.scenarios[0]?.invariants).toContainEqual(
+        passed('daemon-restart-requires-unlock'),
+      );
+      const id = 'daemon-restart-through-descriptor';
+      const detail =
+        result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+      expect(detail).toContain('start with the unlock passphrase exited 0');
+      expect(detail).toContain('repeated setup exited 2');
+      expectLaunchReports(evidence, module.name, id, detail, [
+        release.root,
+        'private-rejection',
+        scratch,
+      ]);
+    } finally {
+      liveness.mockRestore();
+    }
+  });
 
   it.each(['unchanged', 'failed'])(
     'checks the %s startup record on repeated nested setup',
