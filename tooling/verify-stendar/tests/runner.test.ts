@@ -40,7 +40,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { openFakeCoinbaseWorld } from '../src/fake-coinbase/world.js';
 import { openMcpStdioSession } from '../src/mcp-stdio-client.js';
-import { failureDetail } from '../src/failure-detail.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
@@ -704,6 +703,38 @@ describe('verify-stendar scenario runner', () => {
     });
     remember(readPid(pidFile));
     expect(result.exitCode, JSON.stringify(result.summary)).toBe(0);
+  });
+
+  it('retains setup exit on cancellation during initial daemon readiness', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const probe = join(scratch, 'first-probe');
+    const signalLog = join(evidence, 'signals');
+    const controller = new AbortController();
+    const pending = runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      startupTimeoutMs: 25000,
+      signal: controller.signal,
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: {
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        STENDAR_VERIFY_ENABLE_HEALTH_FILE: join(scratch, 'disabled'),
+        STENDAR_VERIFY_UNAVAILABLE_HEALTH_PROBE_FILE: probe,
+      },
+    });
+    const pid = await waitForPid(probe);
+    remember(pid);
+    controller.abort();
+    const result = await pending;
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.runtime.daemonPid).toBe(pid);
+    expect(result.summary.refusedSignals).toEqual([pid]);
+    expect(processRunning(pid)).toBe(true);
+    expect(existsSync(signalLog)).toBe(false);
+    const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+    expect(detail).toContain('stendar setup exited 0');
+    expect(detail).toContain('daemon readiness was interrupted');
+    expectLaunchReports(evidence, 'alpha', 'alpha-ready', detail, [scratch, evidence]);
   });
 
   it('refuses to signal a daemon whose health nonce never matched', async () => {
@@ -2147,6 +2178,89 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it.each(['cancelled', 'cleanup failed', 'existing'])(
+    'settles the installed service unit before doctor when %s',
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const directory = join(release.bin, '..', '..', '.config', 'systemd', 'user');
+      mkdirSync(directory, { recursive: true });
+      const unit = join(directory, 'stendar-mcp-http-grok-bot.service');
+      const started = join(scratch, 'server');
+      const invoked = join(scratch, 'commands');
+      const controller = new AbortController();
+      const scenario = productionScenarios.find((item) => item.name === 'mcp-remote');
+      const mutation = scenario?.phases.mutation;
+      if (!scenario || !mutation) throw new Error('expected installed HTTP mutation');
+      if (mode === 'existing') writeFileSync(unit, 'original');
+      writeFileSync(
+        join(release.bin, 'stendar-mcp-http'),
+        '#!/bin/sh\ntouch ' + JSON.stringify(started) + '\nexit 6\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        release.program,
+        [
+          '#!/bin/sh',
+          'case "$1" in',
+          'mcp) echo add >> ' + JSON.stringify(invoked),
+          mode === 'cleanup failed'
+            ? 'mkdir ' + JSON.stringify(unit)
+            : 'echo created > ' + JSON.stringify(unit),
+          'exit 0 ;;',
+          'doctor) echo doctor >> ' + JSON.stringify(invoked) + '; exit 0 ;;',
+          'esac',
+          readFileSync(release.program, 'utf8'),
+        ].join('\n'),
+      );
+      let settled = false;
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        signal: controller.signal,
+        scenarios: [
+          {
+            ...scenario,
+            prerequisites: [],
+            phases: {
+              mutation: (context) =>
+                mutation({
+                  ...context,
+                  runProductWithInput: async (input) => {
+                    const output = await context.runProductWithInput(input);
+                    if (input.args.includes('add') && mode !== 'existing') {
+                      controller.abort();
+                      await wait(120);
+                      settled = true;
+                    }
+                    return output;
+                  },
+                }),
+            },
+          },
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(started)).toBe(false);
+      if (mode === 'existing') {
+        expect(existsSync(invoked)).toBe(false);
+        expect(readFileSync(unit, 'utf8')).toBe('original');
+        return;
+      }
+      expect(readFileSync(invoked, 'utf8')).toBe('add\n');
+      expect(settled).toBe(true);
+      if (mode === 'cancelled') expect(existsSync(unit)).toBe(false);
+      const row = result.summary.scenarios[0]?.invariants[0];
+      const detail = row?.detail ?? '';
+      expect(detail).toContain('MCP remote verification was interrupted');
+      if (mode === 'cleanup failed')
+        expect(detail).toContain('could not remove the MCP service unit');
+      expectLaunchReports(evidence, scenario.name, row?.id ?? '', detail, [release.root, scratch]);
+    },
+  );
+
   it.each(['cancellation', 'early exit', 'write failure', 'unit failure', 'both failures'])(
     'waits for the installed HTTP server on %s before it listens',
     { timeout: 20_000 },
@@ -2612,48 +2726,51 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it('retains nested setup rejection when evidence fails before the successful final stop', async () => {
-    const release = fakeInstalledRelease();
-    const evidence = temporaryDirectory();
-    const calls: (number | null)[] = [];
-    const result = await runVerifier({
-      ...baseInput(packageRoot, evidence, temporaryDirectory()),
-      installedBin: release.bin,
-      build: 'installed',
-      scenarios: [
-        scenario('outer', ['nested'], async (context) => {
-          const run = async (args: string[], status: number) => {
-            writeFileSync(release.program, '#!/bin/sh\nexit ' + String(status) + '\n');
-            const result = await context.runCliInInstallation({
-              installation: 'custody-installation',
-              args,
-            });
-            calls.push(result.status);
-          };
-          try {
-            await run(['setup'], 2);
-            mkdirSync(join(evidence, 'setup.json'));
-            context.writeEvidence('setup.json', 'private-setup-output');
-            return [passed('nested')];
-          } finally {
-            await run(['daemon', 'stop'], 0);
-          }
-        }),
-        scenario('peer', ['peer'], async () => [passed('peer')]),
-      ],
-    });
-    expect(calls).toEqual([2, 0]);
-    expect(result.exitCode).toBe(1);
-    expect(result.summary.cleanup).toBe('released');
-    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
-    const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
-    expect(detail).toContain('The verifier could not write evidence');
-    expect(detail).toContain('Nested installation command exited 2');
-    expectLaunchReports(evidence, 'outer', 'nested', detail, [
-      release.root,
-      'private-setup-output',
-    ]);
-  });
+  it.each(['setup', 'start', 'unlock'])(
+    'retains nested %s rejection when evidence fails before the successful final stop',
+    async (operation) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const calls: (number | null)[] = [];
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, temporaryDirectory()),
+        installedBin: release.bin,
+        build: 'installed',
+        scenarios: [
+          scenario('outer', ['nested'], async (context) => {
+            const run = async (args: string[], status: number) => {
+              writeFileSync(release.program, '#!/bin/sh\nexit ' + String(status) + '\n');
+              const result = await context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+              });
+              calls.push(result.status);
+            };
+            try {
+              await run(operation === 'setup' ? ['setup'] : ['daemon', operation], 2);
+              mkdirSync(join(evidence, 'setup.json'));
+              context.writeEvidence('setup.json', 'private-setup-output');
+              return [passed('nested')];
+            } finally {
+              await run(['daemon', 'stop'], 0);
+            }
+          }),
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      expect(calls).toEqual([2, 0]);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe('released');
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('The verifier could not write evidence');
+      expect(detail).toContain('Nested installation command exited 2');
+      expectLaunchReports(evidence, 'outer', 'nested', detail, [
+        release.root,
+        'private-setup-output',
+      ]);
+    },
+  );
 
   it('keeps the failing fresh nested launch through a confirmed stop and a failed final stop', async () => {
     const release = fakeInstalledRelease();
@@ -7276,7 +7393,7 @@ function evidenceText(evidence: string): string {
 }
 
 describe('verify-stendar terminal scenarios', () => {
-  it.for(['mutation', 'afterStop'] as const)(
+  it.for(['mutation', 'afterStop', 'uncaught'] as const)(
     'retains %s failures and blocks later work when a terminal group cannot be confirmed stopped',
     { timeout: 20000 },
     async (mode, test) => {
@@ -7305,8 +7422,9 @@ describe('verify-stendar terminal scenarios', () => {
           });
           return [passed('interaction'), passed('observation')];
         } catch (cause) {
+          if (mode === 'uncaught') throw cause;
           return [
-            { id: 'interaction', status: 'failed', detail: failureDetail(cause) },
+            { id: 'interaction', status: 'failed', detail: 'Terminal interaction was rejected' },
             { id: 'observation', status: 'failed', detail: 'Terminal output was incomplete' },
           ];
         }
@@ -7322,7 +7440,7 @@ describe('verify-stendar terminal scenarios', () => {
               {
                 ...terminalScenario('terminal', phase),
                 invariantIds: ['interaction', 'observation'],
-                phases: { [mode]: phase },
+                phases: mode === 'afterStop' ? { afterStop: phase } : { mutation: phase },
               },
               verificationScenario('next', ['next'], async () => [passed('next')]),
             ],
@@ -7344,12 +7462,16 @@ describe('verify-stendar terminal scenarios', () => {
         expect(report.cleanup).toBe('unresolved-launch');
       }
       for (const [id, reason] of [
-        ['interaction', 'Terminal command exited 7. The terminal interaction failed'],
+        ['interaction', 'Terminal interaction was rejected'],
         ['observation', 'Terminal output was incomplete'],
       ] as const) {
         const detail =
           result.summary.scenarios[1]?.invariants.find((row) => row.id === id)?.detail ?? '';
-        expect(detail).toContain(reason);
+        expect(detail).toContain(
+          mode === 'uncaught'
+            ? 'Terminal command exited 7. The terminal interaction failed'
+            : reason,
+        );
         expect(detail).toContain('could not confirm scenario child cleanup');
         expectLaunchReports(evidence, 'terminal', id, detail, [
           scratch,
