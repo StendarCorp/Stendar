@@ -2596,17 +2596,31 @@ describe('verify-stendar verification launch groups', () => {
   );
 
   it.each([
-    { listing: true, length: 23, rollback: true },
-    { listing: false, length: 23, rollback: true },
-    { listing: true, length: 7, rollback: false },
-    { listing: false, length: 7, rollback: false },
+    { listing: true, length: 23, rollback: true, fault: 'ordinary' },
+    { listing: false, length: 23, rollback: true, fault: 'ordinary' },
+    { listing: true, length: 7, rollback: false, fault: 'ordinary' },
+    { listing: false, length: 7, rollback: false, fault: 'ordinary' },
+    { listing: true, length: 7, rollback: false, fault: 'restored' },
+    { listing: false, length: 7, rollback: false, fault: 'restored' },
+    { listing: true, length: 7, rollback: false, fault: 'persistent' },
+    { listing: true, length: 7, rollback: false, fault: 'replaced' },
+    { listing: true, length: 7, rollback: true, fault: 'append' },
   ])(
-    'removes an interrupted output after $length bytes with listing $listing',
-    async ({ listing, length, rollback }) => {
+    'removes an interrupted output after $length bytes with listing $listing and recovery $fault',
+    async ({ listing, length, rollback, fault }) => {
       const evidence = temporaryDirectory();
       const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
       dirs.push(scratch);
-      const target = join(evidence, 'partial.txt');
+      const append = fault === 'append';
+      const target = join(evidence, append ? 'owner.daemon.stdout.log' : 'partial.txt');
+      const prior = 'earlier log entry\n';
+      if (append) writeFileSync(target, prior);
+      const other = join(temporaryDirectory(), 'other');
+      const replacement = 'mcr_' + 'c'.repeat(32);
+      if (fault === 'replaced') writeFileSync(other, replacement);
+      let inspecting = false;
+      let metadataDenied = false;
+      const stat = fs.lstatSync;
       const secret = 'generated-synthetic-test-material';
       const write = fs.writeSync;
       const list = fs.readdirSync;
@@ -2645,9 +2659,28 @@ describe('verify-stendar verification launch groups', () => {
         }
         truncate(fd, size);
       });
+      const statSpy = vi
+        .spyOn(fs, 'lstatSync')
+        .mockImplementation((...args: Parameters<typeof stat>) => {
+          if (
+            interrupted &&
+            args[0] === target &&
+            !append &&
+            fault !== 'ordinary' &&
+            (!inspecting || fault === 'persistent')
+          ) {
+            metadataDenied = true;
+            throw new Error('private metadata error');
+          }
+          return stat(...args);
+        });
       const listSpy = vi
         .spyOn(fs, 'readdirSync')
         .mockImplementation((...args: Parameters<typeof list>) => {
+          if (!inspecting && args[0] === evidence) {
+            inspecting = true;
+            if (fault === 'replaced') fs.renameSync(other, target);
+          }
           if (!listing && args[0] === evidence) throw new Error('private listing error');
           return list(...args);
         });
@@ -2658,35 +2691,57 @@ describe('verify-stendar verification launch groups', () => {
           releaseScratch: true,
           requiredEndStates: [],
           scenarios: [
-            verificationScenario('owner', ['owner'], async (context) => {
-              context.rememberSecret(secret);
-              context.writeEvidence('partial.txt', secret);
-              return [passed('owner')];
-            }),
+            append
+              ? {
+                  ...scenario('owner', ['owner'], async () => [passed('owner')]),
+                  daemon: { kind: 'production-entry-own-installation' },
+                }
+              : verificationScenario('owner', ['owner'], async (context) => {
+                  context.rememberSecret(secret);
+                  context.writeEvidence('partial.txt', secret);
+                  return [passed('owner')];
+                }),
             verificationScenario('peer', ['peer'], async () => [passed('peer')]),
           ],
         });
+        for (const pid of result.refusedSignals) remember(pid);
         expect(written).toBe(length);
         expect(interrupted).toBe(true);
-        expect(readFileSync(target, 'utf8')).not.toContain(secret.slice(0, length));
-        expect(refused).toBe(!rollback);
+        const uncertain = fault === 'persistent' || fault === 'replaced';
+        if (fault === 'ordinary') expect(refused).toBe(!rollback);
+        else if (append) expect(readFileSync(target, 'utf8')).toBe(prior);
+        else expect(metadataDenied).toBe(true);
+        if (fault === 'replaced') expect(readFileSync(target, 'utf8')).toBe(replacement);
+        else if (fault === 'persistent')
+          expect(readFileSync(target, 'utf8')).toBe(secret.slice(0, length));
+        else expect(readFileSync(target, 'utf8')).not.toContain(secret.slice(0, length));
         expect(result.exitCode).toBe(1);
         expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
-          'could not write evidence',
+          append ? 'could not record the launcher log' : 'could not write evidence',
         );
         expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
           result.summary.scenarios[0],
         );
         expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
-          includedInEvidence: listing ? false : null,
+          includedInEvidence: listing && !uncertain ? false : null,
         });
         expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
           passed('peer'),
         ]);
+        if (uncertain) {
+          expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
+            'could not inspect or redact all evidence',
+          );
+          expect(result.summary.detail).toContain('could not inspect or redact all evidence');
+        }
+        expect(readJsonRecord(join(evidence, 'summary.json'))).toEqual(result.summary);
+        expect(readJsonRecord(join(evidence, 'manifest.json')).invariants).toEqual(
+          result.summary.scenarios.flatMap((row) => row.invariants),
+        );
         expect(JSON.stringify(result.summary)).not.toContain('private');
         expect(existsSync(scratch)).toBe(false);
       } finally {
-        for (const spy of [writeSpy, truncateSpy, listSpy]) spy.mockRestore();
+        for (const spy of [writeSpy, truncateSpy, listSpy, statSpy]) spy.mockRestore();
         syncBuiltinESMExports();
       }
     },
