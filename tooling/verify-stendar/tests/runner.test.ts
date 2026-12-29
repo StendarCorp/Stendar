@@ -2732,6 +2732,7 @@ describe('verify-stendar verification launch groups', () => {
         });
         if (fault === 'external') {
           const send = await entered.promise;
+          let failure: unknown = new Error('write unexpectedly succeeded');
           const second = await runVerifier({
             ...groupInput(packageRoot, otherRoot, temporaryDirectory()),
             requiredEndStates: [],
@@ -2740,14 +2741,15 @@ describe('verify-stendar verification launch groups', () => {
                 context.writeEvidence('partial.txt', 'independent');
                 try {
                   send();
-                  dispatched.reject(new Error('write unexpectedly succeeded'));
                 } catch (cause) {
-                  dispatched.reject(cause);
+                  failure = cause;
                 }
                 return [passed('elsewhere')];
               }),
             ],
           });
+          dispatched.reject(failure);
+          await origin;
           expect(second.exitCode).toBe(0);
           expect(readFileSync(join(otherRoot, 'partial.txt'), 'utf8').trim()).toBe('independent');
           expect(readJsonRecord(join(otherRoot, 'manifest.json')).secrets).toEqual({
