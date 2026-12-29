@@ -3,7 +3,12 @@ import { appendFileSync } from 'node:fs';
 import { namespaceExitDetail } from './fake-coinbase/namespace-daemon.js';
 import { commandOutputLimitDetail, runProductCommand } from './product-command.js';
 
-type Launcher = 'namespace' | 'stendar setup' | 'stendar daemon start' | 'verification';
+type Launcher =
+  | 'namespace'
+  | 'stendar setup'
+  | 'stendar daemon start'
+  | 'verification'
+  | 'Nested installation command';
 
 const launchIssues = {
   logWrite: 'The verifier could not record the launcher log',
@@ -16,6 +21,8 @@ const launchIssues = {
   unreadableEntry: 'The verifier could not read the daemon command line',
   unexpectedEntry: 'The daemon does not run the expected entry',
   commandOverflow: commandOutputLimitDetail,
+  commandFailure: 'The verifier could not complete command processing',
+  spawn: 'The verifier could not spawn the daemon',
   previousRecord: 'The previous daemon record is unreadable',
   startup: 'The verifier could not confirm daemon startup',
   admissionCleanup: 'The verifier could not remove the admission socket',
@@ -45,15 +52,26 @@ export class LaunchReport {
     if (cause !== undefined) this.causes.push(cause);
   }
 
-  async run(command: Parameters<typeof runProductCommand>[0], logPrefix: string) {
-    const result = await runProductCommand(command).catch((cause: unknown) => {
+  async command(command: Parameters<typeof runProductCommand>[0]) {
+    try {
+      return await runProductCommand({
+        ...command,
+        onClose: (status) => {
+          this.status = status;
+        },
+      });
+    } catch (cause) {
       if (cause instanceof Error && cause.message === commandOutputLimitDetail)
         this.note('commandOverflow', cause);
+      else if (this.status !== undefined) this.note('commandFailure', cause);
       else this.causes.push(cause);
       return undefined;
-    });
+    }
+  }
+
+  async run(command: Parameters<typeof runProductCommand>[0], logPrefix: string) {
+    const result = await this.command(command);
     if (!result) return undefined;
-    this.status = result.status;
     const append = (suffix: string, text: string) => {
       try {
         appendFileSync(`${logPrefix}.${suffix}.log`, text, { mode: 0o600 });
@@ -66,7 +84,7 @@ export class LaunchReport {
       append('stdout', result.stdout);
       append('stderr', result.stderr);
     }
-    return result.status;
+    return result;
   }
 
   private outcome(): string {

@@ -77,6 +77,7 @@ export async function runProductCommand(options: {
   readonly input?: string | undefined;
   readonly descriptor?: ProductCommandDescriptor;
   readonly onStdout?: (text: string) => void;
+  readonly onClose?: (status: number | null) => void;
   readonly signal: AbortSignal;
   readonly timeoutMs?: number | undefined;
 }): Promise<ProductCommandResult> {
@@ -166,12 +167,17 @@ export async function runProductCommand(options: {
   else stopping = addAbortListener(options.signal, onAbort);
   if (options.input !== undefined) child.stdin!.end(options.input);
   else child.stdin!.end();
-  const status = await new Promise<number | null>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code) => resolve(code));
-  });
-  stopping?.[Symbol.dispose]();
-  if (timeout !== undefined) clearTimeout(timeout);
+  let status: number | null;
+  try {
+    status = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => resolve(code));
+    });
+    options.onClose?.(status);
+  } finally {
+    stopping?.[Symbol.dispose]();
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
   await Promise.all(stops);
   if (termination.failure !== undefined) throw termination.failure;
   if (overflow) {

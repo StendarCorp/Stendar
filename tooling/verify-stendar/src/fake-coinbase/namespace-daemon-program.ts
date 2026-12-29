@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
-import { closeSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import type { StdioOptions } from 'node:child_process';
 
@@ -12,7 +12,7 @@ import {
   readConfigurationFile,
 } from './configuration.js';
 import { dropPrivileges } from './privilege.js';
-import { namespaceFailure, namespacePidRecord } from './namespace-daemon.js';
+import { namespaceFailure, namespacePidRecord, namespacePidReceipt } from './namespace-daemon.js';
 
 const systemHostsPath = '/etc/hosts';
 
@@ -86,7 +86,10 @@ const published = replaceStateFileSync({
   contents: namespacePidRecord(child.pid),
   mode: 0o600,
 });
-if (published.kind !== 'replaced') refuse(namespaceFailure.pid);
+if (published.kind !== 'replaced') {
+  writeSync(1, namespacePidReceipt(child.pid));
+  refuse(namespaceFailure.pid);
+}
 admission?.destroy();
 closeSync(unlock);
 closeSync(stdoutFd);

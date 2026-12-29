@@ -20,6 +20,15 @@ export function parseNamespacePid(text: string): number | undefined {
   return Number.isSafeInteger(pid) && pid > 0 && text === namespacePidRecord(pid) ? pid : undefined;
 }
 
+const receiptPrefix = 'stendar-namespace-pid=';
+export const namespacePidReceipt = (pid: number) => receiptPrefix + namespacePidRecord(pid);
+
+export function parseNamespacePidReceipt(text: string): number | undefined {
+  return text.startsWith(receiptPrefix)
+    ? parseNamespacePid(text.slice(receiptPrefix.length))
+    : undefined;
+}
+
 export function namespaceExitDetail(status: number | null): string {
   const launcher = 'the fake Coinbase namespace launcher';
   if (status === null) return `${launcher} ended without an exit code`;

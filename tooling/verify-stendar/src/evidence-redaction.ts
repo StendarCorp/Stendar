@@ -66,11 +66,8 @@ export function redactEvidenceTree(evidenceRoot: string, secrets: readonly strin
   return changed;
 }
 
-export function evidenceContainsSecret(evidenceRoot: string, secrets: readonly string[]): boolean {
-  for (const path of evidenceFiles(evidenceRoot)) {
-    if (fileContainsSecret(path, secrets)) return true;
-  }
-  return false;
+export function leakedEvidenceFiles(evidenceRoot: string, secrets: readonly string[]): string[] {
+  return evidenceFiles(evidenceRoot).filter((path) => fileContainsSecret(path, secrets));
 }
 
 export function fileContainsSecret(path: string, secrets: readonly string[]): boolean {
