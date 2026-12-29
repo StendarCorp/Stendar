@@ -9611,9 +9611,12 @@ describe('verify-stendar runner process release', () => {
         writeFileSync(
           front,
           [
-            "import { writeFileSync } from 'node:fs';",
+            "import { readFileSync, writeFileSync } from 'node:fs';",
+            "import { createServer } from 'node:net';",
             `writeFileSync(${JSON.stringify(frontPid)}, String(process.pid));`,
-            "console.log(JSON.stringify({ kind: 'listening', port: 0, pid: process.pid }));",
+            'const config = JSON.parse(readFileSync(process.argv.at(-1)));',
+            'const server = createServer(socket => socket.destroy());',
+            "server.listen(0, config.bindAddress, () => console.log(JSON.stringify({ kind: 'listening', port: server.address().port, pid: process.pid }))).unref();",
             'setTimeout(() => undefined, 40000);',
           ].join('\n'),
         );
