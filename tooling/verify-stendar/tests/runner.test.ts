@@ -1574,7 +1574,7 @@ describe('verify-stendar installed build', () => {
         'false stop',
         'slow stop',
         ...(name === 'quick-start'
-          ? ['terminal setup', 'terminal restart']
+          ? ['terminal setup', 'terminal restart', 'clock retry']
           : ['overflow', 'overflow leak']),
       ].map((mode) => ({ name, mode })),
     ),
@@ -1587,9 +1587,13 @@ describe('verify-stendar installed build', () => {
         condition: name !== 'quick-start' || scriptAvailable,
         reason: scriptReason,
       });
-      const survives = !['released', 'terminal restart', 'overflow', 'overflow leak'].includes(
-        mode,
-      );
+      const survives = ![
+        'released',
+        'terminal restart',
+        'overflow',
+        'overflow leak',
+        'clock retry',
+      ].includes(mode);
       const start = performance.now();
       const launches: string[] = [];
       let passphrase = '';
@@ -1599,6 +1603,7 @@ describe('verify-stendar installed build', () => {
       const command = join(evidence, 'stop');
       const called = join(evidence, 'called');
       const stopping = join(scratch, 'stopping');
+      const attempts = join(scratch, 'attempts');
       const controller = new AbortController();
       const scenarioModule = productionScenarios.find((item) => item.name === name);
       const mutation = scenarioModule?.phases.mutation;
@@ -1612,7 +1617,9 @@ describe('verify-stendar installed build', () => {
           'root="$HOME/.local/share/stendar"',
           'target="$root/releases/$version"',
           'case "$1" in',
-          '  --version) echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
+          '  --version) if [ "$HOME" = ' +
+            JSON.stringify(join(scratch, 'release-older-home')) +
+            ' ]; then exit 9; fi; echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
           '  install)',
           '    mkdir -p "$target/bin" "$HOME/.local/bin"',
           '    ln -sfn "$target" "$root/current"',
@@ -1622,6 +1629,18 @@ describe('verify-stendar installed build', () => {
           '    done',
           '    echo "Add $HOME/.local/bin to PATH" >&2',
           `    echo '{"kind":"installed"}'; exit 0 ;;`,
+          '  mcp)',
+          '    echo login >> ' + JSON.stringify(attempts),
+          '    if [ ! -e "$HOME/retry" ]; then touch "$HOME/retry"; echo ' +
+            JSON.stringify('{"result":{"kind":"command-failed","code":"CLOCK_UNCERTAIN"}}') +
+            '; exit 2; fi',
+          '    printf "Login passphrase: " >&2; read -r login || exit 3',
+          '    credentials="$HOME/.config/stendar/agent-credentials"; mkdir -p "$credentials"',
+          '    touch "$credentials/claude-code.credential"; chmod 600 "$credentials/claude-code.credential"',
+          '    claude mcp add --scope user stendar -- "$HOME/.local/bin/stendar-mcp-stdio" --credential claude-code',
+          `    printf '{"kind":"mcp-client-set-up","clientConfig":{"kind":"written","change":"added","via":{"kind":"client-command","program":"%s"}}}\\n' "$(command -v claude)"; exit 0 ;;`,
+          '  doctor) printf "Login passphrase: " >&2; read -r login || exit 3',
+          `    echo '{"parts":[{"cause":"running"},{"cause":"enrolled"},{"cause":"clock_trusted"}]}'; exit 0 ;;`,
           '  setup) if [ "$0" = "$HOME/.local/bin/stendar" ]; then echo private-terminal >&2; exit 7; fi ;;',
           '  daemon) if [ "$2" = start ]; then echo private-terminal >&2; exit 8; fi',
           '    if [ "$2" = stop ]; then',
@@ -1713,6 +1732,16 @@ describe('verify-stendar installed build', () => {
                       return context.runTerminal(input);
                     }
                     if (input.args[0] === 'setup') return setup(input.steps.at(-1)?.input ?? '');
+                    if (mode === 'clock retry') {
+                      if (input.args[1] === 'start') {
+                        rmSync(command);
+                        return setup(input.steps[0]?.input ?? '').then((result) => ({
+                          ...result,
+                          stdout: '{"kind":"started"}',
+                        }));
+                      }
+                      return context.runTerminal(input);
+                    }
                     launches.push(input.args.join(' '));
                     throw new Error('unexpected restart');
                   },
@@ -1750,6 +1779,16 @@ describe('verify-stendar installed build', () => {
         ],
       });
       if (mode !== 'terminal setup') expect(child?.pid).toBeDefined();
+      if (mode === 'clock retry') {
+        expect(readFileSync(attempts, 'utf8')).toBe('login\nlogin\n');
+        expect(result.summary.scenarios[0]?.invariants).toEqual(
+          scenarioModule.invariantIds.map(passed),
+        );
+        expect(result.summary.cleanup).toBe('released');
+        expect(processRunning(Number(child?.pid))).toBe(false);
+        expect(result.exitCode).toBe(0);
+        return;
+      }
       expect(result.exitCode).toBe(1);
       expect(existsSync(called)).toBe(true);
       if (mode.startsWith('terminal')) {
@@ -1847,6 +1886,111 @@ describe('verify-stendar installed build', () => {
         expect(JSON.stringify(result.summary)).not.toContain('private walkthrough failure');
         expect(readJsonRecord(join(evidence, 'manifest.json')).leftRunning).toEqual([child?.pid]);
       }
+    },
+  );
+
+  it.each(['exit', 'overflow', 'cancel'])(
+    'accounts for a source stamp %s before the installed walkthrough',
+    { timeout: 20_000 },
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pidFile = join(scratch, 'version');
+      const finished = join(scratch, 'finished');
+      const controller = new AbortController();
+      const scenario = productionScenarios.find((item) => item.name === 'release-install');
+      if (!scenario) throw new Error('expected release-install');
+      const original = readFileSync(release.program, 'utf8');
+      writeFileSync(
+        release.program,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = --version ]; then',
+          '  echo $$ > ' + JSON.stringify(pidFile),
+          '  echo private-stamp >&2',
+          mode === 'cancel'
+            ? '  sleep 4; touch ' + JSON.stringify(finished)
+            : mode === 'overflow'
+              ? '  head -c 1100000 /dev/zero'
+              : '  echo private-diagnostic',
+          '  exit 9',
+          'fi',
+          original,
+        ].join('\n'),
+      );
+      const pending = runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        scenarios: [scenario],
+        signal: controller.signal,
+      });
+      const pid = await waitForPid(pidFile);
+      if (mode === 'cancel') controller.abort();
+      const result = await pending;
+      expect(processRunning(pid)).toBe(false);
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(finished)).toBe(false);
+      if (mode !== 'cancel') {
+        const id = 'release-install-secrets-unprinted';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain(
+          mode === 'exit'
+            ? 'stendar --version exited 9'
+            : 'product command output exceeded the byte limit',
+        );
+        expectLaunchReports(evidence, scenario.name, id, detail, [
+          'private-stamp',
+          'private-diagnostic',
+          scratch,
+          release.root,
+        ]);
+      }
+    },
+  );
+
+  it(
+    'waits for the installed HTTP server on cancellation before it listens',
+    { timeout: 20_000 },
+    async () => {
+      const release = fakeInstalledRelease();
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const ready = join(scratch, 'listening');
+      const controller = new AbortController();
+      const scenario = productionScenarios.find((item) => item.name === 'mcp-remote');
+      if (!scenario) throw new Error('expected installed HTTP scenario');
+      writeFileSync(
+        join(release.bin, 'stendar-mcp-http'),
+        [
+          '#!' + process.execPath,
+          "const fs=require('node:fs')",
+          'const fallback=setTimeout(()=>{process.exitCode=1},15000)',
+          "process.on('SIGTERM',()=>setTimeout(()=>clearTimeout(fallback),1200))",
+          'fs.writeFileSync(' + JSON.stringify(ready) + ',String(process.pid))',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      const pending = runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        scenarios: [{ ...scenario, prerequisites: [] }],
+        signal: controller.signal,
+      });
+      const pid = await waitForPid(ready);
+      remember(pid);
+      controller.abort();
+      const result = await pending;
+      expect(result.exitCode).toBe(1);
+      expect(processRunning(pid)).toBe(false);
+      for (const file of ['manifest', 'summary'])
+        expect(readJsonRecord(join(evidence, file + '.json')).cleanup).toBe('released');
+      const snapshot = evidenceText(evidence);
+      await wait(100);
+      expect(evidenceText(evidence)).toBe(snapshot);
     },
   );
 
@@ -6818,6 +6962,72 @@ function evidenceText(evidence: string): string {
 }
 
 describe('verify-stendar terminal scenarios', () => {
+  it('keeps failed pairing diagnostics private when the terminal closes before login', async (test) => {
+    requireLane(test, { lane: 'ubuntu-latest', condition: scriptAvailable, reason: scriptReason });
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const scenario = productionScenarios.find((item) => item.name === 'paired-phone');
+    const mutation = scenario?.phases.mutation;
+    if (!scenario || !mutation) throw new Error('expected paired-phone');
+    let url: string | undefined;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [
+        {
+          ...scenario,
+          prerequisites: [],
+          phases: {
+            mutation: (context) =>
+              mutation({
+                ...context,
+                cli: {
+                  command: process.execPath,
+                  args: [
+                    '-e',
+                    "process.stderr.write('private-phone '+process.cwd());process.stdout.write('private-login');process.exitCode=7",
+                  ],
+                },
+                runCliResult: async (args) => {
+                  const action = args[1];
+                  if (action === 'enable') url = args[3];
+                  const endpoint = { kind: 'user-operated', url };
+                  const relay = url
+                    ? {
+                        state: 'enabled',
+                        endpoint,
+                        connection: 'listening',
+                        admission: 'none',
+                        lastRefusal: null,
+                      }
+                    : { state: 'disabled' };
+                  const payload =
+                    action === 'enable'
+                      ? { kind: 'enabled', relay: endpoint }
+                      : action === 'pair'
+                        ? { kind: 'command-failed', code: 'CONFIRMATION_REQUIRED' }
+                        : { kind: 'status', relay, phones: [] };
+                  return {
+                    status: action === 'pair' ? 2 : 0,
+                    stdout: JSON.stringify(payload),
+                    stderr: '',
+                  };
+                },
+              }),
+          },
+        },
+      ],
+    });
+    const id = 'paired-phone-paired-at-terminal';
+    const detail =
+      result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+    const record = readFileSync(join(evidence, 'paired-phone-05-pair-at-terminal.json'), 'utf8');
+    expect(detail).toContain('Terminal command exited 7');
+    expect(record).toContain('Terminal command exited 7');
+    const hidden = ['private-phone', 'private-login', packageRoot];
+    for (const marker of hidden) expect(record).not.toContain(marker);
+    expectLaunchReports(evidence, scenario.name, id, detail, hidden);
+  });
+
   it('drives a short command through the pseudo-terminal and keeps the typed secret out of the evidence', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
