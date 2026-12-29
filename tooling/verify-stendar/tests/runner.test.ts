@@ -1362,6 +1362,219 @@ function groupInput(root: string, evidence: string, scratch: string) {
 }
 
 describe('verify-stendar installed build', () => {
+  it.each(['nested stop', 'replacement'])(
+    'finishes cancellation reports when the stalled %s command cannot be stopped',
+    { timeout: 30_000 },
+    async (operation) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const command = join(evidence, 'command');
+      const controller = new AbortController();
+      const entered: string[] = [];
+      let target: number | undefined;
+      const { result, rejected } = await withFailedLivenessRead(
+        () => target,
+        async () => {
+          const running = runVerifier({
+            ...baseInput(packageRoot, evidence, scratch),
+            build: 'installed',
+            installedBin: release.bin,
+            signal: controller.signal,
+            startupTimeoutMs: 25_000,
+            scenarios: [
+              scenario('peer', ['peer'], async () => [passed('peer')]),
+              scenario('pending', ['pending'], async (context) => {
+                writeFileSync(
+                  release.program,
+                  '#!/bin/sh\nexec ' +
+                    JSON.stringify(process.execPath) +
+                    ' -e ' +
+                    JSON.stringify(
+                      "require('node:fs').writeFileSync(process.argv[1],String(process.pid)); setTimeout(()=>{},21000)",
+                    ) +
+                    ' ' +
+                    JSON.stringify(command) +
+                    '\n',
+                );
+                if (operation === 'replacement') await context.restartDaemon();
+                else
+                  await context.runCliInInstallation({
+                    installation: 'custody-installation',
+                    args: ['daemon', 'stop'],
+                  });
+                return [passed('pending')];
+              }),
+              scenario('next', ['next'], async () => {
+                entered.push('next');
+                return [passed('next')];
+              }),
+            ],
+          });
+          const pid = await waitForPid(command);
+          remember(pid);
+          target = pid;
+          const started = performance.now();
+          controller.abort();
+          const outcome = await running;
+          expect(performance.now() - started).toBeLessThan(19_000);
+          return outcome;
+        },
+      );
+      const pid = readPid(command);
+      expect(rejected).toBe(pid);
+      expect(processRunning(pid)).toBe(true);
+      expect(entered).toEqual([]);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.status).toBe('failed');
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('command cleanup could not be confirmed');
+      expectLaunchReports(evidence, 'pending', 'pending', detail, [
+        'cannot observe launched process',
+        release.root,
+        scratch,
+      ]);
+      for (const name of ['summary.json', 'manifest.json']) {
+        const report = readJsonRecord(join(evidence, name));
+        expect(report.cleanup).toBe('unresolved-launch');
+        expect(report.leftRunning).toEqual([pid]);
+        expect(report.cleanupDetail).toContain('command cleanup could not be confirmed');
+      }
+    },
+  );
+
+  it.each(['unchanged', 'failed'])(
+    'checks the %s startup record on repeated nested setup',
+    async (record) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const state = join(scratch, 'custody-installation', 'state');
+      let pid: number | undefined;
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        scenarios: [
+          scenario('outer', ['nested'], async (context) => {
+            const run = (args: string[]) =>
+              context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+                input: 'test\n',
+                inputDescriptor: 'unlock\n',
+              });
+            const original = readFileSync(release.program, 'utf8');
+            try {
+              await run(['setup']);
+              pid = await waitForPid(join(state, 'ready'));
+              remember(pid);
+              const change =
+                "const fs=require('node:fs');const path=process.argv[1];const old=JSON.parse(fs.readFileSync(path));fs.writeFileSync(path,JSON.stringify({...old,end:{kind:'failed_to_start',reason:'untyped'}}))";
+              writeFileSync(
+                release.program,
+                record === 'unchanged'
+                  ? '#!/bin/sh\nexit 0\n'
+                  : '#!/bin/sh\nexec ' +
+                      JSON.stringify(process.execPath) +
+                      ' -e ' +
+                      JSON.stringify(change) +
+                      ' ' +
+                      JSON.stringify(daemonRunRecordPath(state)) +
+                      '\n',
+              );
+              await run(['setup']);
+              return [passed('nested')];
+            } finally {
+              writeFileSync(release.program, original);
+              await run(['daemon', 'stop']);
+            }
+          }),
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      expect(readDaemonRunRecord(state)).toMatchObject({
+        kind: 'present',
+        record: { pid, end: { kind: record === 'unchanged' ? 'started' : 'failed_to_start' } },
+      });
+      expect(processRunning(Number(pid))).toBe(false);
+      expect(result.summary.cleanup).toBe('released');
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+      expect(result.exitCode).toBe(record === 'unchanged' ? 0 : 1);
+      if (record === 'failed')
+        expectLaunchReports(
+          evidence,
+          'outer',
+          'nested',
+          'Nested installation command exited 0. The launcher provided no new readable record of a started daemon. Nested installation stop exited 0',
+          [scratch, release.root],
+        );
+      else expect(result.summary.scenarios[0]?.invariants).toEqual([passed('nested')]);
+    },
+  );
+
+  it.each(['production', 'nested'])(
+    'keeps a zero exit and the missing %s record after command overflow',
+    async (kind) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const overflow = () =>
+        writeFileSync(
+          release.program,
+          '#!/bin/sh\nexec ' +
+            JSON.stringify(process.execPath) +
+            ' -e ' +
+            JSON.stringify(
+              "const timer=setTimeout(()=>process.exit(1),5000);process.once('SIGTERM',()=>clearTimeout(timer));process.stderr.write('x'.repeat(1048577));process.exitCode=0;",
+            ) +
+            '\n',
+        );
+      if (kind === 'production') overflow();
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        scenarios: [
+          scenario('outer', ['ready'], async (context) => {
+            if (kind === 'nested') {
+              const original = readFileSync(release.program, 'utf8');
+              overflow();
+              try {
+                await context.runCliInInstallation({
+                  installation: 'custody-installation',
+                  args: ['setup'],
+                });
+              } finally {
+                writeFileSync(release.program, original);
+                await context.runCliInInstallation({
+                  installation: 'custody-installation',
+                  args: ['daemon', 'stop'],
+                });
+              }
+            }
+            return [passed('ready')];
+          }),
+          {
+            ...scenario('peer', ['peer'], async () => [passed('peer')]),
+            daemon: { kind: 'production-entry-own-installation' },
+          },
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe('unresolved-launch');
+      expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain('installation blocked');
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain(
+        (kind === 'production' ? 'stendar setup' : 'Nested installation command') + ' exited 0',
+      );
+      expect(detail).toContain('product command output exceeded the byte limit');
+      expect(detail).toContain('no new readable record of a started daemon');
+      expectLaunchReports(evidence, 'outer', 'ready', detail, ['xxxx', release.root, scratch]);
+    },
+  );
+
   it.each(['successful', 'rejected'])(
     'keeps a failed nested launch through a %s final stop',
     async (stop) => {
@@ -4414,6 +4627,7 @@ describe('verify-stendar verification launch groups', () => {
       },
       { observation: 'absent', status: 72, reason: 'host resolution failed' },
       { observation: 'receipt and overflow', status: 75, reason: 'daemon pid publication failed' },
+      { observation: 'absent and overflow', status: 0, reason: 'no daemon pid' },
       { observation: 'numeric diagnostic', status: 75, reason: 'daemon pid publication failed' },
       ...['not-replaced', 'replaced-unsynced'].flatMap((observation) =>
         ['complete', 'failed', 'partial'].map((receipt) => ({
@@ -4552,10 +4766,10 @@ describe('verify-stendar verification launch groups', () => {
           if (process.argv[6] === 'invalid') writeFileSync(plan.pidFile, 'private bad pid');
           if (process.argv[6] === 'directory') mkdirSync(plan.pidFile);
           if (process.argv[6] === 'numeric diagnostic') process.stdout.write(String(child.pid)+'\\n');
-          if (process.argv[6] === 'receipt and overflow') {
+          if (process.argv[6] === 'receipt and overflow' || process.argv[6] === 'absent and overflow') {
             const timer=setTimeout(()=>process.exit(1),5000);
             process.once('SIGTERM',()=>clearTimeout(timer));
-            process.stdout.write('stendar-namespace-pid='+child.pid+'\\n');
+            if(process.argv[6] === 'receipt and overflow') process.stdout.write('stendar-namespace-pid='+child.pid+'\\n');
             process.stderr.write('x'.repeat(1048577));
           }
           if (process.argv[6] === 'blocked socket cleanup') {
@@ -4643,7 +4857,7 @@ describe('verify-stendar verification launch groups', () => {
         expect(readFileSync(join(evidence, 'first.daemon.launcher.log'), 'utf8')).not.toContain(
           'private receipt failure',
         );
-      if (observation === 'receipt and overflow') {
+      if (observation === 'receipt and overflow' || observation === 'absent and overflow') {
         expect(failed?.detail).toContain('product command output exceeded the byte limit');
         expect(failed?.detail).not.toContain('xxxx');
       }
