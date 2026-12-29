@@ -4779,7 +4779,7 @@ describe('operation tool output schemas', () => {
       'stendar_emergency_stop',
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
-      ['stopped', 'stopped', 'stopped'],
+      ['stopped', 'stopped'],
       ['forbidden', 'rejected', 'unknown'],
     ],
     [
@@ -5516,9 +5516,18 @@ describe('stendar_emergency_stop resume guidance', () => {
     expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
   });
 
+  it('passes on a stop that lists fewer than 100 actions and says that there are more', async () => {
+    const stopped = recordedStop({ coversUnlistedActions: true });
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(stopped));
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', result: stopped });
+  });
+
   it.each([
     ['a new stop without a list', { cancelledActionIds: null, coversUnlistedActions: null }],
-    ['a short list marked incomplete', { coversUnlistedActions: true }],
     ['a replay with a list', { replayed: true }],
   ])('does not pass on %s as a stop that succeeded', async (_case, overrides) => {
     const ready = invokedOperation('authority.emergency.stop', () =>

@@ -1178,6 +1178,7 @@ const holdingStop = (
     readonly access: EmergencyPersistenceAccess;
     readonly events: readonly EmergencyEvent[];
     readonly actionId: string;
+    readonly stopId?: EmergencyRestrictionId | undefined;
   },
 ): HoldingStop | undefined =>
   input.access
@@ -1187,7 +1188,7 @@ const holdingStop = (
       [input.actionId],
     )
     .only.decode('action', (row) => {
-      const { events, actionId } = input;
+      const { events, actionId, stopId } = input;
       const unreadable = () =>
         new EmergencyStoredFactError({ fact: 'accepted_action', id: actionId });
       const accepted = acceptedActionSchema.safeParse(row);
@@ -1197,8 +1198,9 @@ const holdingStop = (
       if (!effect.success) throw unreadable();
       const subject = { ...principal, bindingId: effect.data.bindingId };
       const later = stopsAmong(events).filter(({ sequence }) => sequence > acceptedAfter);
-      return [...inForce(events), ...later].find(({ scope }) =>
-        restrictionAppliesTo(scope, subject),
+      return [...inForce(events), ...later].find(
+        ({ id, scope }) =>
+          (stopId === undefined || id === stopId) && restrictionAppliesTo(scope, subject),
       );
     });
 
@@ -1231,12 +1233,18 @@ export const stopHolding = (
     : { kind: 'held', stop: { id: stop.id, scopeKey: stop.scopeKey } };
 };
 
+export const recordedStops = (context: TransactionContext, access: EmergencyPersistenceAccess) => {
+  const events = readEvents(context, access);
+  return (actionId: string, stopId?: EmergencyRestrictionId) =>
+    holdingStop(context, { access, events, actionId, stopId });
+};
+
 export const stopQuestion = (context: TransactionContext, access: EmergencyPersistenceAccess) => {
-  let events: readonly EmergencyEvent[] | undefined;
+  let stops: ReturnType<typeof recordedStops> | undefined;
   return (actionId: string) =>
     answerOrUnreadable(() => {
-      events ??= readEvents(context, access);
-      return holdingStop(context, { access, events, actionId });
+      stops ??= recordedStops(context, access);
+      return stops(actionId);
     });
 };
 

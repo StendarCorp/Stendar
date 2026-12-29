@@ -1329,6 +1329,28 @@ export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as cons
 
 const expiringStates: ReadonlySet<ActionState> = new Set(EXPIRING_ACTION_STATES);
 
+const expiringActionsBefore = EXPIRING_ACTION_STATES.map(
+  (state) =>
+    `SELECT * FROM (SELECT rowid AS place, id FROM ${recordsTable} INDEXED BY stendar_actions_records_state WHERE state = '${state}' AND rowid < ? ORDER BY rowid DESC LIMIT ?)`,
+).join(' UNION ALL ');
+
+export const listExpiringActionIds = (
+  context: TransactionContext,
+  input: {
+    readonly access: ActionsPersistenceAccess;
+    readonly before: number;
+    readonly limit: number;
+  },
+): readonly { readonly place: number; readonly id: string }[] =>
+  input.access
+    .queryRows(context, `${expiringActionsBefore} ORDER BY place DESC LIMIT ?`, [
+      ...EXPIRING_ACTION_STATES.flatMap(() => [input.before, input.limit]),
+      input.limit,
+    ])
+    .map((row) =>
+      row.decode('action', ({ place, id }) => ({ place: Number(place), id: String(id) })),
+    );
+
 export const isExpiringState = (
   state: ActionState,
 ): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
