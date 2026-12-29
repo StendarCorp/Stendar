@@ -108,6 +108,22 @@ const elevatedReading = (input: {
   };
 };
 
+const worldInput = (directory: string, programPath: string) => ({
+  directory,
+  exchangeConfiguration: {
+    keys: [{ keyName: key.keyName, publicKeyPem: key.publicKeyPem }],
+    portfolio: { uuid: '1f2e3d4c-5b6a-4987-8765-432112345678', type: 'DEFAULT' },
+    permissions: { canView: true, canTrade: true, canTransfer: false },
+    balances: [[{ currency: 'USD', available: '10', hold: '0' }]],
+  },
+  elevate: [],
+  uid: process.getuid?.() ?? 0,
+  gid: process.getgid?.() ?? 0,
+  port: 0,
+  logPath: join(directory, 'front.log'),
+  programPath,
+});
+
 const openWorld = async (
   overrides: {
     readonly elevate?: readonly string[];
@@ -120,19 +136,8 @@ const openWorld = async (
 ): Promise<FakeCoinbaseWorld> => {
   const directory = overrides.directory ?? worldDirectory();
   const world = await openFakeCoinbaseWorld({
-    directory,
-    exchangeConfiguration: {
-      keys: [{ keyName: key.keyName, publicKeyPem: key.publicKeyPem }],
-      portfolio: { uuid: '1f2e3d4c-5b6a-4987-8765-432112345678', type: 'DEFAULT' },
-      permissions: { canView: true, canTrade: true, canTransfer: false },
-      balances: [[{ currency: 'USD', available: '10', hold: '0' }]],
-    },
+    ...worldInput(directory, overrides.programPath ?? frontProgram),
     elevate: overrides.elevate ?? [],
-    uid: process.getuid?.() ?? 0,
-    gid: process.getgid?.() ?? 0,
-    port: 0,
-    logPath: join(directory, 'front.log'),
-    programPath: overrides.programPath ?? frontProgram,
     ...(overrides.loopbackAddress === undefined
       ? {}
       : { loopbackAddress: overrides.loopbackAddress }),
@@ -161,24 +166,56 @@ describe('Fake Coinbase world', () => {
     });
   });
 
-  it('accepts a split listening announcement before probing the exchange', async () => {
+  it('accepts a split listening announcement and exits cleanly after closing the exchange', () => {
     const directory = worldDirectory();
     const programPath = join(directory, 'split.mjs');
+    const pidFile = join(directory, 'front.pid');
     writeFileSync(
       programPath,
       `
+      import {writeFileSync} from 'node:fs';
+      writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
       const write = process.stdout.write.bind(process.stdout);
       process.stdout.write = (line) => {
-        write(line.slice(0, 8));
-        setTimeout(() => write(line.slice(8)), 100);
-        return true;
+        write(line.slice(0, 1) + ' '.repeat(256 * 1024));
+        return write(line.slice(1));
       };
       await import(${JSON.stringify(frontProgram)});
     `,
     );
-    const world = await openWorld({ directory, programPath });
-    expect(world.port).toBeGreaterThan(0);
-    expect(world.loopbackHosts).toEqual(fakeCoinbaseLiveHosts);
+    const run = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+      import {readFileSync} from 'node:fs';
+      import {openFakeCoinbaseWorld} from ${JSON.stringify(new URL('../dist/fake-coinbase/world.js', import.meta.url).href)};
+      const world = await openFakeCoinbaseWorld({
+        ...JSON.parse(readFileSync(0,'utf8')),
+        signal: AbortSignal.timeout(10000),
+      });
+      await world.close();
+      console.log(world.port);
+      console.log(JSON.stringify(world.loopbackHosts));
+      `,
+      ],
+      {
+        encoding: 'utf8',
+        env: isolatedChildEnvironment(),
+        input: JSON.stringify(worldInput(directory, programPath)),
+        timeout: 15000,
+      },
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.signal).toBeNull();
+    expect(run.status, run.stderr).toBe(0);
+    const [port, hosts = 'null'] = run.stdout.trim().split('\n');
+    expect(Number(port)).toBeGreaterThan(0);
+    expect(JSON.parse(hosts)).toEqual(fakeCoinbaseLiveHosts);
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(processRunning(pid)).toBe(false);
   });
 
   it('stops the exchange when the world closes', async () => {
