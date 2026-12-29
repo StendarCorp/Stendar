@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { connect } from 'node:tls';
 
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
-import { runExchangeHelper, UnreleasedHelper } from './helper.js';
+import { runExchangeHelper, unreleasedPids, withUnreleasedPids } from './helper.js';
 import {
   coinbaseLoopbackHosts,
   fakeCoinbaseLiveHosts,
@@ -139,7 +139,7 @@ export const stopFront = async (input: {
   try {
     await runExchangeHelper(kill.command, kill.args, signal);
   } catch (cause) {
-    if (cause instanceof UnreleasedHelper) throw cause;
+    if (unreleasedPids(cause) !== undefined) throw cause;
     throw new Error(
       `the fake Coinbase exchange still runs as process ${String(input.pid)}, and ${kill.command} could not end it. End that process to free the HTTPS port.`,
       { cause },
@@ -182,12 +182,7 @@ const probeTls = async (input: {
   }
 };
 
-const unreleased = new WeakMap<AggregateError, readonly number[]>();
-
-export const unreleasedFrontPids = (cause: unknown) => {
-  if (cause instanceof UnreleasedHelper) return [cause.pid];
-  return cause instanceof AggregateError ? unreleased.get(cause) : undefined;
-};
+export { unreleasedPids as unreleasedFrontPids };
 
 function unreleasedFront(
   front: ChildProcess,
@@ -204,10 +199,9 @@ function unreleasedFront(
   const pids = [
     front.pid,
     announced?.pid,
-    ...errors.flatMap((error) => unreleasedFrontPids(error) ?? []),
+    ...errors.flatMap((error) => unreleasedPids(error) ?? []),
   ];
-  unreleased.set(failure, [...new Set(pids.filter((pid) => pid !== undefined))]);
-  return failure;
+  return withUnreleasedPids(failure, [...new Set(pids.filter((pid) => pid !== undefined))]);
 }
 
 export const openFakeCoinbaseWorld = async (input: {

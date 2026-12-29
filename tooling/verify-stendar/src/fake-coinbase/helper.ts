@@ -3,13 +3,14 @@ import { aborted } from 'node:util';
 
 import { childExit, childRunning } from '@stendar/control/resources/process-signal';
 
-export class UnreleasedHelper extends Error {
-  readonly pid: number;
+const unreleased = new WeakMap<Error, readonly number[]>();
 
-  constructor(pid: number, cause: unknown) {
-    super(`could not confirm exit of fake Coinbase helper process ${String(pid)}`, { cause });
-    this.pid = pid;
-  }
+export const unreleasedPids = (cause: unknown) =>
+  cause instanceof Error ? unreleased.get(cause) : undefined;
+
+export function withUnreleasedPids(failure: Error, pids: readonly number[]): Error {
+  unreleased.set(failure, pids);
+  return failure;
 }
 
 export async function runExchangeHelper(
@@ -27,6 +28,10 @@ export async function runExchangeHelper(
   if (signal?.aborted === true && cleanupSignal && !cleanupSignal.aborted) {
     await Promise.race([childExit(child), aborted(cleanupSignal, child)]);
   }
-  if (childRunning(child)) throw new UnreleasedHelper(child.pid, cause);
-  throw cause;
+  if (!childRunning(child)) throw cause;
+  const failure = new Error(
+    `could not confirm exit of fake Coinbase helper process ${String(child.pid)}`,
+    { cause },
+  );
+  throw withUnreleasedPids(failure, [child.pid]);
 }
