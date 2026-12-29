@@ -2873,9 +2873,13 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(['setup', 'start', 'unlock'])(
-    'retains nested %s rejection when evidence fails before the successful final stop',
-    async (operation) => {
+  it.each(
+    ['setup', 'start', 'unlock'].flatMap((operation) =>
+      [0, 4].map((stop) => ({ operation, stop })),
+    ),
+  )(
+    'retains nested $operation rejection when evidence fails before final stop $stop',
+    async ({ operation, stop }) => {
       const release = fakeInstalledRelease();
       const evidence = temporaryDirectory();
       const calls: (number | null)[] = [];
@@ -2899,22 +2903,123 @@ describe('verify-stendar installed build', () => {
               context.writeEvidence('setup.json', 'private-setup-output');
               return [passed('nested')];
             } finally {
-              await run(['daemon', 'stop'], 0);
+              await run(['daemon', 'stop'], stop);
             }
           }),
           scenario('peer', ['peer'], async () => [passed('peer')]),
         ],
       });
-      expect(calls).toEqual([2, 0]);
+      expect(calls).toEqual(stop === 0 ? [2, 0] : [2]);
       expect(result.exitCode).toBe(1);
-      expect(result.summary.cleanup).toBe('released');
-      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+      if (stop === 0) {
+        expect(result.summary.cleanup).toBe('released');
+        expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+      } else {
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+          'installation blocked',
+        );
+      }
       const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      if (stop === 4) expect(detail).toContain('Nested installation stop exited 4');
       expect(detail).toContain('The verifier could not write evidence');
       expect(detail).toContain('Nested installation command exited 2');
       expectLaunchReports(evidence, 'outer', 'nested', detail, [
         release.root,
         'private-setup-output',
+      ]);
+    },
+  );
+
+  it.each(['evidence', 'recovered', 'live'])(
+    'attributes the current nested launch and reconciles the final stop on %s',
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const state = join(scratch, 'custody-installation', 'state');
+      const original = readFileSync(release.program, 'utf8');
+      let pid: number | undefined;
+      let stopped = false;
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        installedBin: release.bin,
+        build: 'installed',
+        scenarios: [
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+          scenario('outer', ['nested'], async (context) => {
+            const run = (args: string[]) =>
+              context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+                inputDescriptor: 'unlock\n',
+              });
+            try {
+              writeFileSync(release.program, '#!/bin/sh\nexit 2\n');
+              const refusal = await run(['daemon', 'start', '--automation']);
+              context.writeEvidence('refused.json', JSON.stringify({ status: refusal.status }));
+              writeFileSync(release.program, original);
+              await run(['daemon', 'start', '--locked']);
+              pid = await waitForPid(join(state, 'ready'));
+              remember(pid);
+              if (mode === 'evidence') {
+                mkdirSync(join(evidence, 'locked.json'));
+                context.writeEvidence('locked.json', 'private-locked-output');
+              } else {
+                writeFileSync(release.program, '#!/bin/sh\necho private-stop-output\nexit 4\n');
+                await run(['daemon', 'stop']);
+              }
+              return [passed('nested')];
+            } finally {
+              if (mode !== 'live') writeFileSync(release.program, original);
+              try {
+                await run(['daemon', 'stop']);
+              } finally {
+                stopped = pid !== undefined && !processRunning(pid);
+                writeFileSync(release.program, original);
+              }
+            }
+          }),
+          scenario('next', ['next'], async () => [passed('next')]),
+        ],
+      });
+      expect(pid).toBeDefined();
+      expect(stopped).toBe(mode !== 'live');
+      expect(result.exitCode).toBe(1);
+      expect(readJsonRecord(join(evidence, 'refused.json'))).toEqual({ status: 2 });
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      if (mode === 'evidence') {
+        expect(detail).toContain('Nested installation command exited 0');
+        expect(detail).toContain('The verifier could not write evidence');
+        expect(result.summary.scenarios[2]?.invariants).toEqual([passed('next')]);
+        expect(result.summary.cleanup).toBe('released');
+      } else {
+        expect(detail).toContain(
+          'Nested installation stop exited 4. Nested installation cleanup could not be confirmed',
+        );
+        expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
+          'installation blocked',
+        );
+        if (mode === 'recovered') {
+          expect(detail).toContain('Nested installation stop exited 0');
+          expect(detail).not.toContain(
+            'stop exited 0. Nested installation cleanup could not be confirmed',
+          );
+        }
+        for (const name of ['summary.json', 'manifest.json']) {
+          const report = readJsonRecord(join(evidence, name));
+          expect(report.leftRunning).toEqual(mode === 'live' ? [pid] : []);
+          expect(report.cleanup).toBe(mode === 'live' ? 'left-running' : 'unresolved-launch');
+          expect(report.cleanupDetail).toContain('Nested installation stop exited 4');
+        }
+      }
+      expect(detail).not.toContain('Nested installation command exited 2');
+      expectLaunchReports(evidence, 'outer', 'nested', detail, [
+        release.root,
+        'private-locked-output',
+        'private-stop-output',
+        scratch,
       ]);
     },
   );
