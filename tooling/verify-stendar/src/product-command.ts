@@ -79,8 +79,11 @@ export async function runProductCommand(options: {
   readonly onStdout?: (text: string) => void;
   readonly onClose?: (status: number | null, stdout: string | undefined) => void;
   readonly signal: AbortSignal;
+  readonly cleanupSignal?: AbortSignal;
+  readonly onUnfinished?: (pid: number | undefined, overflow: boolean) => void;
   readonly timeoutMs?: number | undefined;
 }): Promise<ProductCommandResult> {
+  options.cleanupSignal?.throwIfAborted();
   const child = spawn(options.command, [...options.args], {
     cwd: options.cwd,
     env: options.env,
@@ -95,15 +98,20 @@ export async function runProductCommand(options: {
   let stderrBytes = 0;
   let descriptorBytes = 0;
   let overflow = false;
-  const termination: { failure?: Error } = {};
-  const stops: Promise<void>[] = [];
+  const closed = Promise.withResolvers<number | null>();
+  child.once('error', closed.reject);
+  child.once('close', closed.resolve);
+  const failed = Promise.withResolvers<never>();
+  let stop: Promise<void> | undefined;
   const terminate = () => {
-    stops.push(
-      terminateChild(child, (error) => {
-        termination.failure ??= error;
-      }),
-    );
+    stop ??= terminateChild(child, failed.reject);
   };
+  const expired = () => failed.reject(new Error('command cleanup deadline expired'));
+  using _deadline =
+    options.cleanupSignal === undefined
+      ? undefined
+      : addAbortListener(options.cleanupSignal, expired);
+  if (options.cleanupSignal?.aborted === true) expired();
   let inputFailure:
     | { readonly channel: InputChannel; readonly error: NodeJS.ErrnoException }
     | undefined;
@@ -168,21 +176,24 @@ export async function runProductCommand(options: {
   else stopping = addAbortListener(options.signal, onAbort);
   if (options.input !== undefined) child.stdin!.end(options.input);
   else child.stdin!.end();
-  let status: number | null;
+  let status: number | null | undefined;
   let output: string;
   try {
-    status = await new Promise<number | null>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', (code) => resolve(code));
-    });
+    status = await Promise.race([closed.promise, failed.promise]);
     output = Buffer.concat(stdout).toString('utf8');
     options.onClose?.(status, stdoutBytes <= maximumStdoutBytes ? output : undefined);
+    if (stop) await Promise.race([failed.promise, stop]);
+  } catch (cause) {
+    if (status === undefined && (child.exitCode !== null || child.signalCode !== null))
+      options.onClose?.(child.exitCode, undefined);
+    child.unref();
+    for (const stream of child.stdio) stream?.destroy();
+    options.onUnfinished?.(child.pid, overflow);
+    throw new Error('The command cleanup could not be confirmed', { cause });
   } finally {
     stopping?.[Symbol.dispose]();
     if (timeout !== undefined) clearTimeout(timeout);
   }
-  await Promise.all(stops);
-  if (termination.failure !== undefined) throw termination.failure;
   if (overflow) {
     throw new Error(commandOutputLimitDetail);
   }

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener, once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createServer, type Socket } from 'node:net';
 import {
   chmodSync,
@@ -268,6 +269,14 @@ class ReleaseState {
     this.unresolved = true;
     this.parent?.blockLaunches();
   }
+}
+
+function recordUnfinishedCommand(state: ReleaseState, report: LaunchReport) {
+  const command = report.unfinishedCommand;
+  if (!command) return;
+  state.blockLaunches();
+  if (command.pid !== undefined) state.record('leftRunning', command.pid);
+  state.cleanupDetails.add(report.failure().message);
 }
 
 function incompleteCleanup(state: ReleaseState): string | undefined {
@@ -1249,6 +1258,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
         ...(inputDescriptor === undefined
           ? {}
           : { descriptor: { kind: 'input', content: inputDescriptor } }),
+        cleanupSignal: state.deadline.signal,
         signal: stop
           ? AbortSignal.any([
               state.deadline.signal,
@@ -1265,23 +1275,29 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       if (launch) {
         const fresh = newCliProcess(previous, after);
         const repeatedSetup =
+          !fresh &&
           args[0] === 'setup' &&
-          result?.status === 0 &&
+          report.exitStatus === 0 &&
           previous.kind === 'present' &&
           'pid' in previous.record &&
           after.kind === 'present' &&
           'pid' in after.record;
-        const rejected = result?.status === 2;
+        const rejected = report.exitStatus === 2;
         const missing = after.kind === 'unreadable' || (!fresh && !rejected && !repeatedSetup);
+        if (
+          repeatedSetup &&
+          (after.record.end.kind !== 'started' || !isDeepStrictEqual(previous.record, after.record))
+        )
+          report.note('missingRecord');
         const unconfirmed =
           fresh !== undefined &&
           (result?.status !== 0 || fresh.end.kind !== 'started') &&
           !confirmedExit(fresh.pid);
-        if (result?.status === 0 && fresh && fresh.end.kind !== 'started')
+        if (report.exitStatus === 0 && fresh && fresh.end.kind !== 'started')
           report.note('missingRecord');
         if (missing || unconfirmed) {
           state.blockLaunches();
-          if (missing && result) report.note('missingRecord');
+          if (missing && report.exitStatus !== undefined) report.note('missingRecord');
           if (unconfirmed) report.note('nestedCleanup');
         }
         if (result && report.failed && (!rejected || missing || unconfirmed)) {
@@ -1302,6 +1318,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
           state.blockLaunches();
       }
     }
+    recordUnfinishedCommand(state, report);
     const uncertain = stop && incompleteCleanup(state) !== undefined;
     if (!result || uncertain || (stop && failures.size > 0)) {
       if (uncertain) report.note('nestedCleanup');
@@ -1552,12 +1569,13 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             planPath,
           });
           state.unresolved = true;
-          const result = await report.run(
+          await report.run(
             {
               command: launcher.command,
               args: [...launcher.args],
               cwd: input.root,
               env: inheritedProcessEnvironment(),
+              cleanupSignal: state.deadline.signal,
               signal: start.signal,
             },
             join(run.evidenceRoot, group.logName),
@@ -1580,7 +1598,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               pendingPid = record.pid;
               break;
             case 'absent':
-              return result?.status === 0 ? report.note('absentPid', record.cause) : undefined;
+              return report.exitStatus === 0 ? report.note('absentPid', record.cause) : undefined;
             case 'invalid':
               return report.note('invalidPid');
             case 'unreadable':
@@ -1611,23 +1629,21 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         const directory = join(group.scratchRoot, 'state');
         const previous = readCliRecord(directory);
         if (previous.kind === 'unreadable') return report.note('previousRecord');
-        let status: number | null | undefined;
         let launched: LaunchedDaemonRunRecord | undefined;
         try {
-          status = (
-            await report.run(
-              {
-                command: run.entrypoints.cli.command,
-                args: [...run.entrypoints.cli.args, ...launcher],
-                cwd: input.root,
-                env: launcherEnvironment(startupNonce),
-                ...(start.kind === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
-                descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
-                signal: start.signal,
-              },
-              join(run.evidenceRoot, group.logName),
-            )
-          )?.status;
+          await report.run(
+            {
+              command: run.entrypoints.cli.command,
+              args: [...run.entrypoints.cli.args, ...launcher],
+              cwd: input.root,
+              env: launcherEnvironment(startupNonce),
+              ...(start.kind === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
+              descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
+              signal: start.signal,
+              cleanupSignal: state.deadline.signal,
+            },
+            join(run.evidenceRoot, group.logName),
+          );
         } finally {
           launched = newCliProcess(previous, readCliRecord(directory));
           pendingPid = launched?.pid;
@@ -1637,6 +1653,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             state.unresolved = false;
           }
         }
+        const status = report.exitStatus;
         if (status === undefined) return undefined;
         if (status !== 0) {
           if (start.kind === 'restart' && start.signal.aborted) report.note('restartTimeout');
@@ -1688,6 +1705,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             }
           }
           if (start.kind === 'restart' && start.signal.aborted) report.note('restartTimeout');
+          recordUnfinishedCommand(state, report);
           throw report.failure();
         };
         switch (group.kind) {
@@ -1872,7 +1890,20 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             if (incompleteCleanup(state) !== undefined)
               throw new Error('owned daemon did not release for restart');
             signal.throwIfAborted();
-            await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
+            if (options?.seedState) {
+              const expired = Promise.withResolvers<void>();
+              using _deadline = addAbortListener(state.deadline.signal, () => expired.resolve());
+              await Promise.race([
+                options.seedState({ stateDirectory: join(group.scratchRoot, 'state') }),
+                expired.promise,
+              ]);
+              if (state.deadline.signal.aborted) {
+                state.blockLaunches();
+                state.cleanupDetails.add(
+                  'The replacement preparation exceeded the cleanup deadline',
+                );
+              }
+            }
             signal.throwIfAborted();
             const launchedAt = performance.now();
             await launchReplacement(daemon);

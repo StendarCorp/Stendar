@@ -1362,6 +1362,58 @@ function groupInput(root: string, evidence: string, scratch: string) {
 }
 
 describe('verify-stendar installed build', () => {
+  it(
+    'reserves time for reports when replacement preparation stalls during cancellation',
+    { timeout: 30_000 },
+    async () => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const controller = new AbortController();
+      const resume = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const running = runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        signal: controller.signal,
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: launches },
+        scenarios: [
+          {
+            ...scenario('prepare', ['prepared'], async (context) => {
+              await context.restartDaemon({
+                seedState: async () => {
+                  entered.resolve();
+                  await resume.promise;
+                },
+              });
+              return [passed('prepared')];
+            }),
+            daemon: { kind: 'production-entry-own-installation' },
+          },
+        ],
+      });
+      await Promise.race([entered.promise, running]);
+      const started = performance.now();
+      controller.abort();
+      const timer = setTimeout(resume.resolve, 21_000);
+      try {
+        const result = await running;
+        expect(performance.now() - started).toBeLessThan(19_000);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        expect(result.summary.cleanupDetail).toContain('replacement preparation');
+        const summary = readFileSync(join(evidence, 'summary.json'), 'utf8');
+        resume.resolve();
+        await wait(100);
+        expect(readEnvironmentLog(launches)).toHaveLength(1);
+        expect(readFileSync(join(evidence, 'summary.json'), 'utf8')).toBe(summary);
+      } finally {
+        clearTimeout(timer);
+        resume.resolve();
+        for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
   it.each(['nested stop', 'replacement'])(
     'finishes cancellation reports when the stalled %s command cannot be stopped',
     { timeout: 30_000 },

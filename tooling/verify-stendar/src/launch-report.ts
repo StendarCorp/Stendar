@@ -26,6 +26,7 @@ const launchIssues = {
   unreadableEntry: 'The verifier could not read the daemon command line',
   unexpectedEntry: 'The daemon does not run the expected entry',
   commandOverflow: commandOutputLimitDetail,
+  commandCleanup: 'The command cleanup could not be confirmed',
   commandFailure: 'The verifier could not complete command processing',
   spawn: 'The verifier could not spawn the daemon',
   previousRecord: 'The previous daemon record is unreadable',
@@ -52,6 +53,16 @@ export class LaunchReport {
   private status: number | null | undefined;
   private receipt: number | undefined;
 
+  private unfinished: { pid: number | undefined } | undefined;
+
+  get unfinishedCommand() {
+    return this.unfinished;
+  }
+
+  get exitStatus() {
+    return this.status;
+  }
+
   get namespacePid() {
     return this.receipt;
   }
@@ -73,6 +84,10 @@ export class LaunchReport {
     try {
       return await runProductCommand({
         ...command,
+        onUnfinished: (pid, overflow) => {
+          this.unfinished = { pid };
+          if (overflow) this.note('commandOverflow');
+        },
         onClose: (status, stdout) => {
           this.status = status;
           if (
@@ -84,7 +99,8 @@ export class LaunchReport {
         },
       });
     } catch (cause) {
-      if (cause instanceof Error && cause.message === commandOutputLimitDetail)
+      if (this.unfinished) this.note('commandCleanup', cause);
+      else if (cause instanceof Error && cause.message === commandOutputLimitDetail)
         this.note('commandOverflow', cause);
       else if (this.status !== undefined) this.note('commandFailure', cause);
       else this.causes.push(cause);
@@ -112,6 +128,7 @@ export class LaunchReport {
 
   private outcome(): string {
     if (this.launcher === 'verification') return 'Verification daemon launch failed';
+    if (this.status === undefined && this.unfinished) return 'The launcher did not close';
     if (this.launcher === 'namespace') {
       return this.status === undefined
         ? 'the fake Coinbase namespace launcher could not run'
