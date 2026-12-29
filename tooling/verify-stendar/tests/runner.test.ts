@@ -2153,7 +2153,7 @@ describe('verify-stendar verification launch groups', () => {
           capability: () => ({ kind: 'available', elevate: [] }),
           open: async (input) => {
             attempts++;
-            if (attempts > 1) throw new Error('second opening attempted');
+            if (attempts > 1) throw new Error('private exchange error');
             const controller = new AbortController();
             const opening = openFakeCoinbaseWorld({
               ...input,
@@ -2182,8 +2182,10 @@ describe('verify-stendar verification launch groups', () => {
       expect(result.summary.cleanup).toBe(stubborn ? 'unresolved-launch' : 'released');
       if (stubborn) expect(result.summary.leftRunning).toContain(pid);
       expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
-        stubborn ? 'incomplete daemon cleanup' : 'second opening attempted',
+        stubborn ? 'incomplete daemon cleanup' : 'the fake Coinbase exchange did not open',
       );
+      for (const file of ['summary.json', 'manifest.json', 'second.result.json'])
+        expect(readFileSync(join(evidence, file), 'utf8')).not.toContain('private exchange error');
     },
   );
 
@@ -2268,9 +2270,26 @@ describe('verify-stendar verification launch groups', () => {
     expect(existsSync(scratch)).toBe(false);
   });
 
-  it.each(['present', 'absent', 'unreadable', 'missing stat'])(
-    'blocks a second mount after partial namespace launch with PID record %s',
-    async (observation) => {
+  it.each([
+    ...['present', 'absent', 'unreadable', 'missing stat'].map((observation) => ({
+      observation,
+      status: 73,
+      reason: 'daemon did not start',
+    })),
+    { observation: 'absent', status: 64, reason: 'missing launch plan' },
+    { observation: 'absent', status: 71, reason: 'hosts file mount failed' },
+    { observation: 'absent', status: 72, reason: 'host resolution failed' },
+    { observation: 'absent', status: 74, reason: 'clock disagreement' },
+    { observation: 'absent', status: 99, reason: 'namespace launcher exited' },
+    { observation: 'absent', status: 'missing', reason: 'namespace launcher could not run' },
+    {
+      observation: 'absent',
+      status: null,
+      reason: 'namespace launcher ended without an exit code',
+    },
+  ])(
+    'blocks a second mount after partial namespace launch with PID record $observation and status $status',
+    async ({ observation, status, reason }) => {
       const recorded = observation !== 'absent';
       const evidence = temporaryDirectory();
       const scratch = temporaryDirectory();
@@ -2309,7 +2328,10 @@ describe('verify-stendar verification launch groups', () => {
               };
             },
             launch: ({ planPath }) => ({
-              command: process.execPath,
+              command:
+                status === 'missing'
+                  ? join(evidence, 'private-launcher-argument')
+                  : process.execPath,
               args: [
                 '--input-type=module',
                 '-e',
@@ -2321,11 +2343,15 @@ describe('verify-stendar verification launch groups', () => {
           child.unref();
           writeFileSync(process.argv[2] + '-' + process.pid, String(child.pid));
           if (process.argv[3] === 'true') writeFileSync(plan.pidFile, String(child.pid));
-          process.exitCode = 73;
+          process.stderr.write('private launcher output ' + plan.hostsFile + ' ' + process.argv[5]);
+          if (process.argv[4] === 'null') process.kill(process.pid, 'SIGTERM');
+          else process.exitCode = Number(process.argv[4]);
         `,
                 planPath,
                 launched,
                 String(recorded),
+                String(status),
+                'private-launcher-argument',
               ],
             }),
           },
@@ -2342,7 +2368,7 @@ describe('verify-stendar verification launch groups', () => {
         .filter((name) => name.startsWith('launched-'))
         .map((name) => readPid(join(evidence, name)));
       pids.forEach(remember);
-      expect(pids).toHaveLength(1);
+      expect(pids).toHaveLength(status === 'missing' ? 0 : 1);
       expect(opened).toEqual([join(scratch, 'first', 'coinbase')]);
       const pid = pids[0]!;
       expect(result.exitCode).toBe(1);
@@ -2355,7 +2381,29 @@ describe('verify-stendar verification launch groups', () => {
           : 'unresolved-launch',
       );
       expect(result.refusedSignals).toEqual(recorded ? [pid] : []);
-      expect(processRunning(pid)).toBe(true);
+      if (status !== 'missing') expect(processRunning(pid)).toBe(true);
+      const summary = readJsonRecord(join(evidence, 'summary.json'));
+      const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+      const first = readJsonRecord(join(evidence, 'first.result.json'));
+      for (const report of [summary, manifest, first]) {
+        const text = JSON.stringify(report);
+        expect(text).not.toContain('private launcher output');
+        expect(text).not.toContain('private-launcher-argument');
+        expect(text).not.toContain(join(scratch, 'first', 'coinbase', 'hosts'));
+      }
+      for (const report of [summary, manifest]) {
+        expect(report.refusedSignals).toEqual(recorded ? [pid] : []);
+        expect(report.cleanup).toBe(result.summary.cleanup);
+      }
+      const failed = result.summary.scenarios[1]?.invariants[0];
+      expect(failed).toMatchObject({ id: 'first', status: 'failed' });
+      expect(failed?.detail).toContain(reason);
+      if (typeof status === 'number') expect(failed?.detail).toContain(`exited ${String(status)}`);
+      if (observation === 'unreadable')
+        expect(failed?.detail).toContain('could not confirm daemon cleanup');
+      expect(manifest.invariants).toContainEqual(failed);
+      expect(manifest.invariants).toContainEqual(passed('completed'));
+      expect(first.invariants).toEqual([failed]);
       expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
         'incomplete daemon cleanup',
       );
@@ -3848,6 +3896,12 @@ describe('verify-stendar runner process release', () => {
       reason: 'certificate preparation was cancelled',
     },
     { phase: 'stalled stop helper', helper: 'kill', exits: false, reason: 'refused a handshake' },
+    ...[true, false].map((exits) => ({
+      phase: `interrupted handshake with ${exits ? 'cooperative' : 'stalled'} shutdown`,
+      helper: 'handshake',
+      exits,
+      reason: 'the run stopped during the fake Coinbase exchange handshake',
+    })),
   ])(
     'records $phase and completed peer before termination',
     { timeout: 35_000 },
@@ -3870,20 +3924,41 @@ describe('verify-stendar runner process release', () => {
           ].join('\n'),
         );
       }
-      writeFileSync(
-        helper === undefined ? front : join(helpers, helper),
-        [
-          '#!/usr/bin/env node',
-          "import { writeFileSync } from 'node:fs';",
-          "process.on('SIGTERM', () => {",
-          `  writeFileSync(${JSON.stringify(stopped)}, String(process.pid));`,
-          exits ? '  setTimeout(() => process.exit(0), 250);' : '',
-          '});',
-          `writeFileSync(${JSON.stringify(ready)},String(process.pid));`,
-          'setTimeout(()=>undefined, 40000);',
-        ].join('\n'),
-        { mode: 0o700 },
-      );
+      if (helper === 'handshake') {
+        writeFileSync(
+          front,
+          `
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { createServer } from 'node:net';
+          const config = JSON.parse(readFileSync(process.argv.at(-1)));
+          const server = createServer(socket => {
+            socket.once('data', () => writeFileSync(${JSON.stringify(ready)}, String(process.pid)));
+          });
+          process.stdin.resume().once('end', () => {
+            writeFileSync(${JSON.stringify(stopped)}, String(process.pid));
+            ${exits ? 'server.close();' : ''}
+          });
+          server.listen(0, config.bindAddress, () => {
+            console.log(JSON.stringify({ kind: 'listening', port: server.address().port, pid: process.pid }));
+          });
+          setTimeout(() => process.exit(1), 40000).unref();
+        `,
+        );
+      } else
+        writeFileSync(
+          helper === undefined ? front : join(helpers, helper),
+          [
+            '#!/usr/bin/env node',
+            "import { writeFileSync } from 'node:fs';",
+            "process.on('SIGTERM', () => {",
+            `  writeFileSync(${JSON.stringify(stopped)}, String(process.pid));`,
+            exits ? '  setTimeout(() => process.exit(0), 250);' : '',
+            '});',
+            `writeFileSync(${JSON.stringify(ready)},String(process.pid));`,
+            'setTimeout(()=>undefined, 40000);',
+          ].join('\n'),
+          { mode: 0o700 },
+        );
       const harness = spawnLifetimeHarness({
         evidence,
         scratch,
@@ -3920,7 +3995,8 @@ describe('verify-stendar runner process release', () => {
           expect(report.cleanup).toBe('unresolved-launch');
           expect(report.cleanupDetail).toEqual(matching.stringContaining(reason));
           if (helper === 'kill') expect(report.cleanupDetail).toContain('stop command');
-          if (helper === undefined) expect(report.cleanupDetail).toContain('cleanup deadline');
+          if (helper === undefined || helper === 'handshake')
+            expect(report.cleanupDetail).toContain('cleanup deadline');
           else
             expect(report.cleanupDetail).toContain(
               `could not confirm exit of fake Coinbase helper process ${String(pid)}`,
