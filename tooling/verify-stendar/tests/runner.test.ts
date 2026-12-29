@@ -1370,7 +1370,7 @@ describe('verify-stendar installed build', () => {
                 JSON.stringify(process.execPath) +
                 ' -e ' +
                 JSON.stringify(
-                  "process.on('SIGTERM',()=>{});process.stderr.write('x'.repeat(1048577));process.exitCode=7;",
+                  "const timer=setTimeout(()=>process.exit(1),5000);process.once('SIGTERM',()=>clearTimeout(timer));process.stderr.write('x'.repeat(1048577));process.exitCode=7;",
                 ) +
                 '\n',
             );
@@ -2855,7 +2855,8 @@ describe('verify-stendar verification launch groups', () => {
           if (process.argv[6] === 'directory') mkdirSync(plan.pidFile);
           if (process.argv[6] === 'numeric diagnostic') process.stdout.write(String(child.pid)+'\\n');
           if (process.argv[6] === 'receipt and overflow') {
-            process.on('SIGTERM',()=>{});
+            const timer=setTimeout(()=>process.exit(1),5000);
+            process.once('SIGTERM',()=>clearTimeout(timer));
             process.stdout.write('stendar-namespace-pid='+child.pid+'\\n');
             process.stderr.write('x'.repeat(1048577));
           }
