@@ -6473,21 +6473,99 @@ describe('verify-stendar verification launch groups', () => {
     }
   });
 
-  it.each(['exchange', 'stdout', 'stderr'])(
-    'reports an unavailable private mount %s log before startup',
+  it.each(['stdout', 'stderr', 'refused'])(
+    'retains the identified verification daemon through %s log closure failure',
+    async (mode) => {
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const pidFile = join(scratch, 'launched');
+      const signals = join(evidence, 'signals');
+      const refused = mode === 'refused';
+      const stream = refused ? 'stdout' : mode;
+      const path = join(evidence, 'first.daemon.' + stream + '.log');
+      let closed = false;
+      const close = fs.closeSync;
+      const spy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        const fail = !closed && realpathSync('/proc/self/fd/' + String(fd)) === path;
+        close(fd);
+        if (fail) {
+          closed = true;
+          throw new Error('private close failure ' + path);
+        }
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_PID_FILE: pidFile,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            ...(refused ? { STENDAR_VERIFY_HEALTH_NONCE: 'wrong' } : {}),
+          },
+          scenarios: [
+            verificationScenario('first', ['first'], async () => [passed('first')]),
+            ...(refused
+              ? [
+                  {
+                    ...scenario('next', ['next'], async () => [passed('next')]),
+                    daemon: { kind: 'production-entry-own-installation' as const },
+                  },
+                ]
+              : []),
+          ],
+        });
+        const pid = await waitForPid(pidFile);
+        remember(pid);
+        expect(closed).toBe(true);
+        expect(result.exitCode).toBe(1);
+        const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+        expect(detail).toContain('could not close the daemon log');
+        expectLaunchReports(evidence, 'first', 'first', detail, [
+          scratch,
+          evidence,
+          'private close failure',
+        ]);
+        expect(processRunning(pid)).toBe(refused);
+        expect(result.refusedSignals).toEqual(refused ? [pid] : []);
+        if (refused) {
+          expect(detail).toContain('could not confirm daemon cleanup');
+          expect(existsSync(signals)).toBe(false);
+          expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+            'installation blocked',
+          );
+        } else expect(readFileSync(signals, 'utf8').trim()).toBe('SIGTERM ' + String(pid));
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+        if (existsSync(pidFile)) remember(readPid(pidFile));
+      }
+    },
+  );
+
+  it.each(['exchange', 'stdout', 'stderr', 'close stdout', 'close stderr', 'close refused'])(
+    'reports an unavailable private mount %s log during startup',
     async (mode) => {
       const scratch = temporaryDirectory();
       const evidence = temporaryDirectory();
       const exchange = mode === 'exchange';
+      const closing = mode.startsWith('close ');
+      const refused = mode === 'close refused';
+      const pidFile = join(scratch, 'first', 'coinbase', 'daemon.pid');
+      const signals = join(evidence, 'signals');
       const path = join(
         evidence,
         exchange ? 'first.coinbase.log' : 'first.daemon.' + mode + '.log',
       );
-      mkdirSync(path);
+      if (!closing) mkdirSync(path);
       writeFileSync(join(evidence, 'mount'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
       const result = await runVerifier(
         {
           ...groupInput(packageRoot, evidence, scratch),
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            ...(refused ? { STENDAR_VERIFY_HEALTH_NONCE: 'wrong' } : {}),
+          },
           requiredEndStates: [],
           scenarios: [
             {
@@ -6519,18 +6597,49 @@ describe('verify-stendar verification launch groups', () => {
               '--input-type=module',
               '-e',
               `
+          import fs from 'node:fs';
+          import {syncBuiltinESMExports} from 'node:module';
           process.env.PATH=process.argv[2];
+          if(process.argv[3]){
+            const plan=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));
+            const target=process.argv[3]==='close stderr'?plan.stderrLog:plan.stdoutLog;
+            const close=fs.closeSync;
+            fs.closeSync=(fd)=>{
+              const fail=fs.realpathSync('/proc/self/fd/'+fd)===target;
+              close(fd);
+              if(fail)throw new Error('private close failure '+target);
+            };
+            syncBuiltinESMExports();
+          }
           process.argv.splice(1,0,'launcher');
           await import('./dist/fake-coinbase/namespace-daemon-program.js');
         `,
               planPath,
               evidence,
+              closing ? mode : '',
             ],
           }),
         },
       );
       expect(result.exitCode).toBe(1);
       const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      if (closing) {
+        const pid = await waitForPid(pidFile);
+        remember(pid);
+        expect(detail).toContain('could not close the daemon log');
+        expectLaunchReports(evidence, 'first', 'first', detail, [
+          scratch,
+          evidence,
+          'private close failure',
+        ]);
+        expect(processRunning(pid)).toBe(refused);
+        expect(result.refusedSignals).toEqual(refused ? [pid] : []);
+        if (refused) {
+          expect(detail).toContain('could not confirm daemon cleanup');
+          expect(existsSync(signals)).toBe(false);
+        } else expect(readFileSync(signals, 'utf8').trim()).toBe('SIGTERM ' + String(pid));
+        return;
+      }
       expect(detail).toContain(
         exchange
           ? 'could not open the exchange log'
@@ -7648,7 +7757,12 @@ describe('verify-stendar verification launch groups', () => {
       ]);
       expect(existsSync(signals)).toBe(false);
       expect(launched).toHaveLength(1);
-      expect(result.summary.scenarios[0]?.invariants[0]?.detail).toBe('stendar setup exited 4');
+      const detail = 'stendar setup exited 4. The verifier could not observe the daemon process';
+      expect(result.summary.scenarios[0]?.invariants[0]?.detail).toBe(detail);
+      expectLaunchReports(evidence, 'setup', 'started', detail, [
+        scratch,
+        'cannot observe launched process',
+      ]);
       expect(result.summary.runtime.daemonPid).toBeNull();
       expect(result.exitCode).toBe(1);
       expect(result.refusedSignals).toEqual([rejected]);
@@ -8963,7 +9077,7 @@ describe('verify-stendar runner process release', () => {
         evidence,
         'first',
         'first',
-        'the fake Coinbase namespace launcher exited 0. The namespace launcher did not deliver the admission connection',
+        'the fake Coinbase namespace launcher exited 0. The namespace launcher did not deliver the admission connection. The verifier could not confirm daemon cleanup',
         [scratch],
       );
     } finally {
