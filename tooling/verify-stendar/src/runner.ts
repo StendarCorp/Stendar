@@ -45,6 +45,7 @@ import {
   recordProcess,
   signalProcess,
 } from '@stendar/control/resources/process-signal';
+import { replaceStateFileSync } from '@stendar/control/resources/state-file';
 import { defectOnRejection } from '@stendar/control/resources';
 
 import { delay } from './bounded-io.js';
@@ -611,45 +612,37 @@ function evidenceJson(
   );
 }
 
-function writeSummaryFiles(
-  evidenceRoot: string,
-  summary: VerifierSummary,
-  secrets: readonly string[],
-  inspected: boolean,
-): VerifierSummary {
-  const redacted = summarySchema.parse(JSON.parse(evidenceJson(summary, secrets)));
-  writeFileSync(join(evidenceRoot, 'summary.json'), `${JSON.stringify(redacted, null, 2)}\n`, {
-    mode: 0o600,
-  });
-  writeFileSync(
-    join(evidenceRoot, 'manifest.json'),
-    `${JSON.stringify(
-      {
-        schemaVersion: 1,
-        runId: basename(evidenceRoot),
-        recordedAt: new Date().toISOString(),
-        result: redacted.result,
-        detail: redacted.detail,
-        runtime: {
-          baseUrl: redacted.runtime.baseUrl,
-          daemonPid: redacted.runtime.daemonPid,
-          startupNonce: redacted.runtime.startupNonce,
-        },
-        verificationRuntimes: redacted.verificationRuntimes,
-        cleanup: redacted.cleanup,
-        cleanupDetail: redacted.cleanupDetail,
-        refusedSignals: redacted.refusedSignals,
-        leftRunning: redacted.leftRunning,
-        coveredFeatures: redacted.scenarios.map((scenario) => scenario.name),
-        invariants: redacted.scenarios.flatMap((scenario) => scenario.invariants),
-        secrets: { includedInEvidence: inspected ? false : null },
-      },
-      null,
-      2,
-    )}\n`,
-    { mode: 0o600 },
-  );
-  return redacted;
+function publishReport(root: string, name: string, contents: string): boolean {
+  if (basename(name) !== name) return false;
+  const path = join(root, name);
+  try {
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (file && !file.isFile()) return false;
+    return (
+      replaceStateFileSync({ path, contents: contents + '\n', mode: 0o600 }).kind === 'replaced'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function manifestFor(summary: VerifierSummary, runId: string, inspected: boolean) {
+  return {
+    schemaVersion: 1,
+    runId,
+    recordedAt: new Date().toISOString(),
+    result: summary.result,
+    detail: summary.detail,
+    runtime: summary.runtime,
+    verificationRuntimes: summary.verificationRuntimes,
+    cleanup: summary.cleanup,
+    cleanupDetail: summary.cleanupDetail,
+    refusedSignals: summary.refusedSignals,
+    leftRunning: summary.leftRunning,
+    coveredFeatures: summary.scenarios.map((scenario) => scenario.name),
+    invariants: summary.scenarios.flatMap((scenario) => scenario.invariants),
+    secrets: { includedInEvidence: inspected ? false : null },
+  };
 }
 
 function finishSummary(
@@ -663,18 +656,40 @@ function finishSummary(
 ): VerifierSummary {
   const leak = 'generated secret remained in evidence';
   const unreadable = 'The verifier could not inspect or redact all evidence';
-  const failures = new Map<string | undefined, Set<string>>();
-  const record = (owner: string | undefined, reason: string) => {
-    const issues = failures.get(owner) ?? new Set<string>();
-    issues.add(reason);
-    failures.set(owner, issues);
-  };
+  const publication = 'The verifier could not publish all reports';
+  const reasons = new Set<string>();
   const rows = new Map(summary.scenarios.map((row) => [row.name, row]));
+  const record = (owner: string | undefined, reason: string) => {
+    reasons.add(reason);
+    if (owner === undefined) return;
+    const scenario = scenarios.find((row) => row.name === owner);
+    const recorded = scenarioResults.get(owner);
+    if (!scenario || !recorded) return;
+    const invariants = rows.get(owner)?.invariants ?? completeInvariants(scenario, recorded);
+    rows.set(owner, {
+      name: owner,
+      invariants: invariants.map((row) => ({
+        ...row,
+        status: 'failed',
+        detail:
+          row.detail?.split('. ').includes(reason) === true
+            ? row.detail
+            : [row.detail, reason].filter(present).join('. '),
+      })),
+    });
+  };
+  const runId = basename(evidenceRoot);
+  if (redactText(runId, secrets) !== runId) record(undefined, leak);
+  evidenceJson(manifestFor(summary, runId, true), secrets, () => record(undefined, leak));
   evidenceJson(summary, secrets, () => record(undefined, leak));
   for (const [name, recorded] of scenarioResults) {
     const invariants = rows.get(name)?.invariants ?? recorded;
     evidenceJson({ name, invariants }, secrets, () => record(name, leak));
   }
+  const required = new Set([
+    ...owners.keys(),
+    ...scenarios.flatMap((scenario) => scenario.artifacts),
+  ]);
   const production = scenarios.filter((scenario) => scenario.daemon.kind === 'production-entry');
   const shared = production.length === 1 ? production[0]?.name : undefined;
   const checkLog = (root: string, owner: string | undefined) => {
@@ -706,40 +721,42 @@ function finishSummary(
   inspectAndRedactEvidence(
     evidenceRoot,
     secrets,
+    required,
     (name) => record(owners.get(name), leak),
     (name) => record(name === undefined ? undefined : owners.get(name), unreadable),
   );
-  let next = summary;
-  const reasons = new Set([...failures.values()].flatMap((issues) => [...issues]));
-  if (reasons.size) {
-    for (const scenario of scenarios) {
-      const recorded = scenarioResults.get(scenario.name);
-      const issues = failures.get(scenario.name);
-      if (!issues || !recorded) continue;
-      const invariants =
-        rows.get(scenario.name)?.invariants ?? completeInvariants(scenario, recorded);
-      rows.set(scenario.name, {
-        name: scenario.name,
-        invariants: invariants.map((row) => ({
-          ...row,
-          status: 'failed',
-          detail: [row.detail, ...issues].filter(present).join('. '),
-        })),
-      });
-    }
-    next = {
-      ...summary,
-      result: 'failed',
-      detail: [summary.detail, ...reasons].filter(present).join('. '),
-      scenarios: scenarios.flatMap(({ name }) => rows.get(name) ?? []),
-    };
-  }
+  const publish = (name: string, value: unknown) =>
+    publishReport(evidenceRoot, name, evidenceJson(value, secrets));
   for (const [name, recorded] of scenarioResults) {
-    const invariants = rows.get(name)?.invariants ?? recorded;
-    const sanitized = evidenceJson({ name, invariants }, secrets);
-    writeFileSync(join(evidenceRoot, name + '.result.json'), sanitized + '\n', { mode: 0o600 });
+    const write = () =>
+      publish(name + '.result.json', { name, invariants: rows.get(name)?.invariants ?? recorded });
+    if (!write()) {
+      record(name, publication);
+      write();
+    }
   }
-  return writeSummaryFiles(evidenceRoot, next, secrets, !reasons.has(unreadable));
+  const finalize = (): VerifierSummary => {
+    const result: VerifierSummary =
+      reasons.size === 0
+        ? summary
+        : {
+            ...summary,
+            result: 'failed',
+            detail: [summary.detail, ...reasons].filter(present).join('. '),
+            scenarios: scenarios.flatMap(({ name }) => rows.get(name) ?? []),
+          };
+    return summarySchema.parse(JSON.parse(evidenceJson(result, secrets)));
+  };
+  const result = finalize();
+  const manifest = (row: VerifierSummary) => manifestFor(row, runId, !reasons.has(unreadable));
+  const savedSummary = publish('summary.json', result);
+  const savedManifest = publish('manifest.json', manifest(result));
+  if (savedSummary && savedManifest) return result;
+  record(undefined, publication);
+  const failed = finalize();
+  publish('summary.json', failed);
+  publish('manifest.json', manifest(failed));
+  return failed;
 }
 
 export async function runVerifier(
@@ -1083,7 +1100,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
   const pids = new Set<number>();
-  let primary: Error | undefined;
+  const failures = new Map<string, Error>();
 
   const execute = async ({
     installation,
@@ -1143,6 +1160,11 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
         )
       ) {
         state.blockLaunches();
+        if (result) report.note('missingRecord');
+      }
+      if (launch && result && result.status !== 2 && report.failed) {
+        const failure = report.failure();
+        failures.set(failure.message, failure);
       }
       if (stop) {
         current = undefined;
@@ -1161,13 +1183,13 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
     if (!result || uncertain) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
-      if (!stop) primary = failure;
-      else if (primary !== undefined)
-        throw new AggregateError([primary, failure], primary.message + '. ' + failure.message, {
-          cause: primary,
-        });
-      throw failure;
+      failures.set(failure.message, failure);
+      if (failures.size === 1) throw failure;
+      throw new AggregateError([...failures.values()], [...failures.keys()].join('. '), {
+        cause: failure,
+      });
     }
+    if (stop) failures.clear();
     return result;
   };
   const command: ScenarioContext['runCliInInstallation'] = async (input) => {
@@ -1186,7 +1208,6 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
     try {
       return await pending;
     } finally {
-      if (stop) primary = undefined;
       pending = undefined;
     }
   };

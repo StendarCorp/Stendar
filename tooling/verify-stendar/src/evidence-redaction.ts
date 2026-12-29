@@ -48,6 +48,7 @@ export function redactText(text: string, secrets: readonly string[]): string {
 export function inspectAndRedactEvidence(
   evidenceRoot: string,
   secrets: readonly string[],
+  required: ReadonlySet<string>,
   onLeak: (name: string) => void,
   onFailure: (name?: string) => void,
 ): void {
@@ -56,13 +57,15 @@ export function inspectAndRedactEvidence(
     names = readdirSync(evidenceRoot);
   } catch {
     onFailure();
-    return;
+    names = [...required].filter(
+      (name) => name !== '' && !name.includes('/') && name !== '.' && name !== '..',
+    );
   }
   for (const name of names) {
     try {
       const path = join(evidenceRoot, name);
       const file = lstatSync(path);
-      if (file.isDirectory()) continue;
+      if (file.isDirectory() && !required.has(name)) continue;
       if (!file.isFile()) {
         onFailure(name);
         continue;
