@@ -1606,6 +1606,77 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it.each(['nested stop', 'ordinary command'])(
+    'bounds an inherited pipe after an exited %s without external cancellation',
+    { timeout: 25000 },
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const leader = join(scratch, 'leader');
+      const holder = join(scratch, 'holder');
+      const nested = mode === 'nested stop';
+      const program = [
+        "const fs=require('node:fs')",
+        "const holder=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},14000)'],{detached:true,stdio:['ignore','inherit','ignore']})",
+        'fs.writeFileSync(' + JSON.stringify(leader) + ',String(process.pid))',
+        'fs.writeFileSync(' + JSON.stringify(holder) + ',String(holder.pid))',
+        'holder.unref()',
+        "process.stdout.write('private-held-output');process.exitCode=7",
+      ].join(';');
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        installedBin: release.bin,
+        build: 'installed',
+        scenarios: [
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+          scenario('outer', ['nested'], async (context) => {
+            if (nested) {
+              writeFileSync(
+                release.program,
+                '#!/bin/sh\nexec ' +
+                  JSON.stringify(process.execPath) +
+                  ' -e ' +
+                  JSON.stringify(program) +
+                  '\n',
+              );
+              await context.runCliInInstallation({
+                installation: 'custody-installation',
+                args: ['daemon', 'stop'],
+              });
+            } else await context.runProduct(process.execPath, ['-e', program], {}, 600);
+            return [passed('nested')];
+          }),
+          {
+            ...scenario('next', ['next'], async () => [passed('next')]),
+            daemon: { kind: 'production-entry-own-installation' },
+          },
+        ],
+      });
+      remember(readPid(holder));
+      expect(processRunning(readPid(leader))).toBe(false);
+      expect(processRunning(readPid(holder))).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('installation blocked');
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain(
+        (nested ? 'Nested installation stop' : 'Scenario command') + ' exited 7',
+      );
+      expect(detail).toContain('The command cleanup could not be confirmed');
+      expectLaunchReports(evidence, 'outer', 'nested', detail, [
+        scratch,
+        release.root,
+        'private-held-output',
+      ]);
+      for (const file of ['summary.json', 'manifest.json']) {
+        const report = readJsonRecord(join(evidence, file));
+        expect(report.cleanup).toBe('unresolved-launch');
+        expect(report.leftRunning).toEqual([]);
+      }
+    },
+  );
+
   it('keeps cleanup uncertain without listing an exited command as a survivor', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
@@ -2965,15 +3036,20 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each([
-    { setup: 7, first: 0, final: 0 },
-    { setup: 2, first: 4, final: 0 },
-    { setup: 7, first: 4, final: 0 },
-    { setup: 2, first: 0, final: 0 },
-    { setup: 2, first: 0, final: 4 },
-  ])(
-    'retains nested setup exit $setup and intermediate stop $first across final cleanup $final',
-    async ({ setup, first, final }) => {
+  it.each(
+    [false, true].flatMap((published) =>
+      [
+        { setup: 2, first: 4, final: 0 },
+        { setup: 2, first: 4, final: 4 },
+        { setup: 2, first: 0, final: 4 },
+        { setup: 2, first: 0, final: 0 },
+        { setup: 7, first: 0, final: 0 },
+        { setup: 7, first: 4, final: 0 },
+      ].map((row) => ({ ...row, published })),
+    ),
+  )(
+    'retains nested setup exit $setup and intermediate stop $first across final cleanup $final with publication $published',
+    async ({ setup, first, final, published }) => {
       const release = fakeInstalledRelease();
       const evidence = temporaryDirectory();
       const unsafe = setup !== 2 || first !== 0 || final !== 0;
@@ -2997,6 +3073,7 @@ describe('verify-stendar installed build', () => {
             };
             try {
               await run(['setup'], setup);
+              if (published) context.writeEvidence('setup.json', 'recorded');
               await run(['daemon', 'stop'], first);
               return [passed('nested')];
             } finally {
@@ -3014,6 +3091,7 @@ describe('verify-stendar installed build', () => {
         ],
       });
       expect(result.exitCode).toBe(unsafe ? 1 : 0);
+      if (published) expect(readFileSync(join(evidence, 'setup.json'), 'utf8')).toBe('recorded\n');
       if (!unsafe) {
         expect(calls).toEqual([2, 0, 0]);
         expect(result.summary.cleanup).toBe('released');
@@ -3126,7 +3204,7 @@ describe('verify-stendar installed build', () => {
               if (mode === 'status') {
                 writeFileSync(
                   release.program,
-                  `#!/bin/sh\nexec "${process.execPath}" -e "process.exitCode=9;process.stdout.write('x'.repeat(1100000))"\n`,
+                  `#!/bin/sh\nexec "${process.execPath}" -e "process.on('SIGTERM',()=>process.exit(9));setTimeout(()=>process.exit(8),5000);process.stdout.write('x'.repeat(1100000))"\n`,
                 );
                 await run(['daemon', 'status']);
               } else if (mode === 'evidence') {
@@ -3453,7 +3531,9 @@ describe('verify-stendar installed build', () => {
         evidence,
         'outer',
         'nested',
-        mode === 'throwing' ? 'scenario failed. ' + expected : expected,
+        mode === 'throwing'
+          ? 'scenario failed. Nested installation command exited 0. ' + expected
+          : expected + '. Nested installation command exited 0',
         ['scenario assertion failed', 'private-stop-output', scratch],
       );
       if (mode !== 'cancelled') {
