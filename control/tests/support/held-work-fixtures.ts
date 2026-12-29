@@ -28,6 +28,19 @@ export const makePlanUnreadable = async (harness: FinancialHarness, { record }: 
   );
 };
 
+export const damageId = (harness: FinancialHarness, { record }: ActionRow) =>
+  harness.write((context) => {
+    for (const statement of [
+      'COMMIT',
+      'PRAGMA foreign_keys = OFF',
+      'PRAGMA ignore_check_constraints = ON',
+      `UPDATE stendar_actions_records SET id = 'a damaged ID' WHERE id = '${record.id}'`,
+      'BEGIN IMMEDIATE',
+    ]) {
+      harness.access.execute(context, statement);
+    }
+  });
+
 export const makeScopeUnclear = (harness: FinancialHarness, stopId: string) =>
   damageStopFacts(harness, `UPDATE ${restrictionsTable} SET scope_key = 'unclear' WHERE id = ?`, [
     stopId,

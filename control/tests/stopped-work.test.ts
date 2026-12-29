@@ -1,5 +1,6 @@
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
 import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import { matching } from '../../tests/matchers.js';
 import {
@@ -7,9 +8,16 @@ import {
   removeFinancialDatabases,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
-import { dependencies, globalScope, resume } from './support/emergency-stop-fixtures.js';
+import {
+  dependencies,
+  globalScope,
+  human,
+  resume,
+  stopInput,
+} from './support/emergency-stop-fixtures.js';
 import {
   allowEnding,
+  damageId,
   idsIn,
   makePlanUnreadable,
   makeScopeUnclear,
@@ -25,6 +33,17 @@ const endingRounds = (harness: FinancialHarness) => {
   const { endHeldWork } = makeStoppedWork(dependencies(harness));
   return () => Effect.runPromise(endHeldWork);
 };
+
+const refusingReadsOf = (
+  { access }: FinancialHarness,
+  refusedId: string,
+): FinancialHarness['access'] => ({
+  ...access,
+  queryRows: (context, sql, parameters) => {
+    if (parameters?.includes(refusedId) === true) throw new Error('refused');
+    return access.queryRows(context, sql, parameters);
+  },
+});
 
 afterEach(removeFinancialDatabases);
 
@@ -208,6 +227,102 @@ describe('ending the work that a stop holds', () => {
 
       expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([unreadable.record.id]);
       expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
+    });
+  });
+
+  it('leaves an action that cannot be read, ends the others on both sides and on the next page, and ends it once it can be read', async () => {
+    await withStops(async (harness) => {
+      const ids = (await waitingActions(harness, roundCap + 1)).map(({ record }) => record.id);
+      const refused = ids[1];
+      if (refused === undefined) throw new Error('expected an action');
+      await stopEndingNothing(harness);
+      const others = ids.filter((id) => id !== refused);
+      let access = refusingReadsOf(harness, refused);
+      const { endHeldWork } = makeStoppedWork({
+        ...dependencies(harness),
+        access: {
+          execute: (context, sql, parameters) => access.execute(context, sql, parameters),
+          queryRows: (context, sql, parameters) => access.queryRows(context, sql, parameters),
+        },
+      });
+
+      await Effect.runPromise(endHeldWork);
+      await Effect.runPromise(endHeldWork);
+
+      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([refused]);
+      expect(await idsIn(harness, 'cancelled')).toStrictEqual(others);
+
+      ({ access } = harness);
+      await Effect.runPromise(endHeldWork);
+      expect(await idsIn(harness, 'cancelled')).toStrictEqual(ids);
+    });
+  }, 60_000);
+
+  it('answers a stop with the others and says that more may wait when one action cannot be read', async () => {
+    await withStops(async (harness) => {
+      const ids = (await waitingActions(harness, 3)).map(({ record }) => record.id);
+      const refused = ids[1];
+      if (refused === undefined) throw new Error('expected an action');
+      const { emergencyStop } = makeEmergencyStop({
+        ...dependencies(harness),
+        access: refusingReadsOf(harness, refused),
+      });
+
+      expect(
+        await Effect.runPromise(emergencyStop(stopInput(human, globalScope, 'stop-key-1'))),
+      ).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: ids.filter((id) => id !== refused),
+        coversUnlistedActions: true,
+      });
+      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([refused]);
+    });
+  });
+
+  it('ends the others when the ID of a waiting action is damaged', async () => {
+    await withStops(async (harness) => {
+      const [damaged, held] = await waitingActions(harness, 2);
+      if (damaged === undefined) throw new Error('expected an action');
+      await stopEndingNothing(harness);
+      await damageId(harness, damaged);
+
+      await endingRounds(harness)();
+
+      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual(['a damaged ID']);
+      expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
+    });
+  });
+
+  it('names an action that the loop ended while a stop was still cancelling', async () => {
+    await withStops(async (harness) => {
+      const waiting = await waitingActions(harness, 2);
+      const { resource } = harness;
+      const { endHeldWork } = makeStoppedWork(dependencies(harness));
+      const stopsIn = () =>
+        harness.query(
+          "SELECT id FROM stendar_authority_emergency_restrictions WHERE event = 'stop'",
+        );
+      const write: typeof resource.write = (operation) =>
+        Effect.gen(function* () {
+          if ((yield* Effect.promise(stopsIn)).length === 1) yield* endHeldWork;
+          return yield* resource.write(operation);
+        });
+      const { emergencyStop } = makeEmergencyStop({
+        ...dependencies(harness),
+        resource: { ...resource, write },
+      });
+
+      expect(
+        await Effect.runPromise(emergencyStop(stopInput(human, globalScope, 'stop-key-1'))),
+      ).toMatchObject({
+        cancelledActionIds: waiting.map(({ record }) => record.id),
+        coversUnlistedActions: false,
+      });
+      expect(
+        await harness.query(
+          "SELECT id FROM stendar_audit_records WHERE event_type = 'action.execution.ended'",
+        ),
+      ).toHaveLength(2);
     });
   });
 

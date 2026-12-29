@@ -8,6 +8,7 @@ import {
 import { dependencies } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
   idsIn,
+  makeScopeUnclear,
   refuseEnding,
   stopEndingNothing,
   waitingActions,
@@ -61,6 +62,18 @@ describe('warnings about work that a stop holds and that cannot be ended', () =>
       await harness.execute(hide);
       expect(await warningsOfRound()).toHaveLength(1);
       await harness.execute(show);
+    });
+  });
+
+  it('warns once, not for each action, while a stop cannot be read', async () => {
+    await withStops(async (harness) => {
+      await waitingActions(harness, 3);
+      const { id } = await stopEndingNothing(harness);
+      await makeScopeUnclear(harness, id);
+      const warningsOfRound = warningsOfRounds(harness);
+
+      expect(await warningsOfRound()).toStrictEqual([undefined]);
+      expect(await warningsOfRound()).toStrictEqual([]);
     });
   });
 });

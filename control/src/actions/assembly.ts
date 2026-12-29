@@ -1336,14 +1336,14 @@ export const listExpiringActionIds = (
     readonly after: string;
     readonly limit: number;
   },
-): readonly ActionId[] =>
+): readonly string[] =>
   input.access
     .queryRows(
       context,
       `SELECT id FROM ${recordsTable} WHERE state IN (${sqlList(EXPIRING_ACTION_STATES)}) AND id > ? ORDER BY id LIMIT ?`,
       [input.after, input.limit],
     )
-    .map((row) => row.decode('action', (columns) => actionId(String(columns.id))));
+    .map((row) => row.decode('action', (columns) => String(columns.id)));
 
 export const isExpiringState = (
   state: ActionState,

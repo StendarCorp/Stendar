@@ -6,7 +6,12 @@ import {
   readStoredPlan,
 } from '../actions/assembly.js';
 import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
-import { isSurelyFree, stopHolding, stopQuestion } from '../authority/emergency/assembly.js';
+import {
+  isSurelyFree,
+  isUnreadableStop,
+  stopHolding,
+  stopQuestion,
+} from '../authority/emergency/assembly.js';
 import {
   MAXIMUM_LISTED_CANCELLED_ACTIONS,
   type EmergencyRestrictionId,
@@ -21,6 +26,7 @@ import {
 import { holdingFailures } from './outcome-recording.js';
 
 export const WAITING_ACTIONS_IN_A_ROUND = 100;
+const PAGES_BEFORE_THE_ANSWER = 10;
 
 export interface EndedWork {
   readonly actionIds: readonly ActionId[];
@@ -36,6 +42,15 @@ type Ending = { readonly kind: 'ended'; readonly id: ActionId } | { readonly kin
 
 const endedElsewhere = { kind: 'elsewhere' } as const satisfies Ending;
 const notEnded = { kind: 'failed' } as const;
+
+const mayBeHeld = (question: ReturnType<typeof stopQuestion>, id: string): boolean => {
+  try {
+    return !isSurelyFree(question(id));
+  } catch (cause) {
+    if (isUnreadableStop(cause)) throw cause;
+    return true;
+  }
+};
 
 export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies): StoppedWork => {
   const { resource, access, clock } = dependencies;
@@ -61,7 +76,7 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
       }),
     );
 
-  const endOnContext = (context: TransactionContext, id: ActionId, recordedAt: string): Ending => {
+  const endOnContext = (context: TransactionContext, id: string, recordedAt: string): Ending => {
     const action = readActionRow(context, access, id);
     if (action === null) return endedElsewhere;
     const { record } = action;
@@ -84,7 +99,7 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
     return { kind: 'ended', id: record.id };
   };
 
-  const end = (id: ActionId) =>
+  const end = (id: string) =>
     Effect.andThen(
       Effect.yieldNow,
       warningOnce(
@@ -115,7 +130,7 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
             const waiting = listExpiringActionIds(context, { access, after, limit });
             const question = stopQuestion(context, access, stopId);
             return {
-              held: waiting.filter((id) => !isSurelyFree(question(id))),
+              held: waiting.filter((id) => mayBeHeld(question, id)),
               last: waiting.length < limit ? '' : (waiting.at(-1) ?? ''),
             };
           },
@@ -132,20 +147,29 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
   return {
     endFirstWorkOf: (stopId) =>
       Effect.gen(function* () {
-        const held: ActionId[] = [];
+        const held: string[] = [];
         let after = '';
+        let pages = 0;
         do {
+          yield* Effect.yieldNow;
           const page = yield* waitingPage(after, stopId);
           if (page === null) return { actionIds: [], isComplete: false };
           held.push(...page.held);
           after = page.last;
-        } while (after !== '' && held.length <= MAXIMUM_LISTED_CANCELLED_ACTIONS);
+          pages += 1;
+        } while (
+          after !== '' &&
+          pages < PAGES_BEFORE_THE_ANSWER &&
+          held.length <= MAXIMUM_LISTED_CANCELLED_ACTIONS
+        );
         const first = held.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS);
         const endings = yield* Effect.forEach(first, end);
         return {
           actionIds: endings.flatMap((ending) => (ending.kind === 'ended' ? [ending.id] : [])),
           isComplete:
-            held.length === first.length && endings.every(({ kind }) => kind !== 'failed'),
+            after === '' &&
+            held.length === first.length &&
+            endings.every(({ kind }) => kind !== 'failed'),
         };
       }),
     endHeldWork: Effect.gen(function* () {

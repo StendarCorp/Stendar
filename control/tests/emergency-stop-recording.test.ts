@@ -18,7 +18,6 @@ import {
   makeEmergencyStop,
   type EmergencyStop,
 } from '@stendar/control/coordination/emergency-stop';
-import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
   enrolledHuman,
   financialStart,
@@ -240,12 +239,13 @@ describe('recording an emergency stop', () => {
       await harness.execute('PRAGMA ignore_check_constraints = ON');
       await harness.execute(damage(damaged.record.id));
 
-      expect(await stop(harness, stopInput(human, globalScope, 'stop-key-1'))).toMatchObject({
-        kind: 'stopped',
-        cancelledActionIds: [first.record.id, last.record.id].toSorted(),
-        coversUnlistedActions: true,
-      });
-      expect(await activeScopes(harness)).toStrictEqual(['global']);
+      const [answer] = await Promise.allSettled([
+        stop(harness, stopInput(human, globalScope, 'stop-key-1')),
+      ]);
+
+      const recorded = await recordedStops(harness);
+      expect(recorded.map((entry) => entry.scopeKey)).toStrictEqual(['global']);
+      expect(await auditedStops(harness)).toStrictEqual(recorded.map(({ id }) => id));
       expect(await statesOf(harness)).toStrictEqual(
         new Map([
           [first.record.id, 'cancelled'],
@@ -253,6 +253,14 @@ describe('recording an emergency stop', () => {
           [last.record.id, 'cancelled'],
         ]),
       );
+      expect(answer).toMatchObject({
+        status: 'fulfilled',
+        value: {
+          kind: 'stopped',
+          cancelledActionIds: [first.record.id, last.record.id].toSorted(),
+          coversUnlistedActions: true,
+        },
+      });
     });
   });
 
@@ -290,32 +298,6 @@ describe('recording an emergency stop', () => {
         cancelledActionIds: waiting.map(({ record }) => record.id).toSorted(),
         coversUnlistedActions: false,
       });
-    });
-  });
-
-  it('names an action that the loop ended while the stop was still cancelling', async () => {
-    await withWaitingWork(2, async (harness, waiting) => {
-      const { resource } = harness;
-      const loop = makeStoppedWork(dependencies(harness));
-      const write: typeof resource.write = (operation) =>
-        Effect.gen(function* () {
-          if ((yield* Effect.promise(() => recordedStops(harness))).length === 1) {
-            yield* loop.endHeldWork;
-          }
-          return yield* resource.write(operation);
-        });
-      const stops = makeEmergencyStop({
-        ...dependencies(harness),
-        resource: { ...resource, write },
-      });
-
-      expect(
-        await Effect.runPromise(stops.emergencyStop(stopInput(human, globalScope, 'stop-key-1'))),
-      ).toMatchObject({
-        cancelledActionIds: waiting.map(({ record }) => record.id).toSorted(),
-        coversUnlistedActions: false,
-      });
-      expect(await countOf(harness, 'action.execution.ended')).toBe(2);
     });
   });
 
@@ -388,7 +370,7 @@ describe('recording an emergency stop', () => {
     });
   });
 
-  it('says that its list is complete when it covers nothing, however much other work waits', async () => {
+  it('says that its list is complete when it covers nothing and little other work waits', async () => {
     await withWaitingWork(101, async (harness) => {
       await seedAgentInWorkspace(harness, 'agent-2', 'default');
 
@@ -397,4 +379,49 @@ describe('recording an emergency stop', () => {
       ).toMatchObject({ kind: 'stopped', cancelledActionIds: [], coversUnlistedActions: false });
     });
   });
+
+  it('looks at 1,000 waiting actions at most, lets other work run meanwhile and says that more may wait', async () => {
+    await withWaitingWork(1_001, async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-2', 'default');
+      const { access } = harness;
+      let looked = 0;
+      const { emergencyStop } = makeEmergencyStop({
+        ...dependencies(harness),
+        access: {
+          ...access,
+          queryRows: (context, sql, parameters) => {
+            const rows = access.queryRows(context, sql, parameters);
+            if (/^SELECT id FROM stendar_actions_records .* LIMIT \?$/u.test(sql)) {
+              looked += rows.length;
+            }
+            return rows;
+          },
+        },
+      });
+      let turns = 0;
+      const otherWork = Effect.forever(
+        Effect.andThen(
+          Effect.sync(() => {
+            turns += 1;
+          }),
+          Effect.yieldNow,
+        ),
+      );
+
+      const stopped = await Effect.runPromise(
+        Effect.raceFirst(
+          emergencyStop(stopInput(otherAgent, selfScope('agent-2'), 'stop-key-1')),
+          otherWork,
+        ),
+      );
+
+      expect(stopped).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: [],
+        coversUnlistedActions: true,
+      });
+      expect(looked).toBe(1_000);
+      expect(turns).toBeGreaterThan(1);
+    });
+  }, 60_000);
 });

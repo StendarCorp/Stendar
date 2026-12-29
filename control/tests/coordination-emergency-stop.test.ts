@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -95,6 +97,15 @@ const pairPhone = (harness: FinancialHarness) =>
       recordedAt: iso(financialStart),
     });
   });
+
+setFlagsFromString('--expose-gc');
+const collectGarbage: unknown = runInNewContext('gc');
+
+const liveHeapBytes = (): number => {
+  if (typeof collectGarbage !== 'function') throw new Error('expected a garbage collector');
+  Reflect.apply(collectGarbage, undefined, []);
+  return process.memoryUsage().heapUsed;
+};
 
 const stopAs = (principal: unknown, scope: EmergencyScope) => (harness: FinancialHarness) =>
   stop(harness, stopInput(principal, scope, 'stop-key-1'));
@@ -1165,6 +1176,56 @@ describe('emergency stop audit records', () => {
       ).toStrictEqual(sortedIds(others).map((id) => ({ id })));
     });
   });
+
+  it('keeps no plan in memory after it has read it, in the answer to the stop and in the round after it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      const covered = await waitingActions(harness, 160);
+      const others = [];
+      for (let index = 0; index < 60; index += 1) {
+        others.push(await pendingAction(harness, { principal: otherAgent }));
+      }
+      const planCharacters = 200_000;
+      await harness.execute('UPDATE stendar_actions_plans SET preview_json = ?', [
+        JSON.stringify({ summary: 'é'.repeat(planCharacters) }),
+      ]);
+      const { access } = harness;
+      const heapAtEachRead: number[] = [];
+      const measured: ReturnType<typeof dependencies> = {
+        ...dependencies(harness),
+        access: {
+          ...access,
+          queryRows: (context, sql, parameters) => {
+            if (sql.includes('FROM stendar_actions_plans')) heapAtEachRead.push(liveHeapBytes());
+            return access.queryRows(context, sql, parameters);
+          },
+        },
+      };
+      const heapBefore = liveHeapBytes();
+
+      const result = await Effect.runPromise(
+        makeEmergencyStop(measured).emergencyStop(
+          stopInput(agent, selfScope('agent-1'), 'stop-key-1'),
+        ),
+      );
+      const { endHeldWork } = makeStoppedWork(measured);
+      await Effect.runPromise(endHeldWork);
+      await Effect.runPromise(endHeldWork);
+
+      if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
+      expect(result.cancelledActionIds).toStrictEqual(sortedIds(covered).slice(0, 100));
+      expect(await endedAudits(harness)).toStrictEqual(
+        sortedIds(covered).map((actionId) => endedByStop(actionId, result.restriction.id)),
+      );
+      expect(
+        await harness.query(
+          "SELECT id FROM stendar_actions_records WHERE state = 'awaiting_approval' ORDER BY id",
+        ),
+      ).toStrictEqual(sortedIds(others).map((id) => ({ id })));
+      expect(heapAtEachRead).toHaveLength(covered.length);
+      expect(Math.max(...heapAtEachRead) - heapBefore).toBeLessThan(10 * planCharacters);
+    });
+  }, 60_000);
 });
 
 describe('emergency stop and resume replays', () => {
