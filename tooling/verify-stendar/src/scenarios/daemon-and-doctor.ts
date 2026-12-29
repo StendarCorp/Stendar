@@ -272,12 +272,14 @@ const custodyEndState = async (
     inspectOutput(result);
     return result;
   };
-  let restartOutcome: string | undefined;
+  // Keep the current step's safe outcome until its checks and evidence are complete.
+  let observation: string | undefined;
   const exercise = async () => {
     const setup = await run([...verifierSetupArguments, '--unlock-secret-fd', '3'], {
       input: `${context.passphrase}\n`,
       inputDescriptor: `${unlockPassphrase}\n`,
     });
+    observation = `setup exited ${String(setup.status)}`;
     context.writeEvidence('06-custody-setup.json', setup.stdout);
     const custody = readCustodyRecord(join(installationRoot, 'config'));
     const recorded =
@@ -285,40 +287,40 @@ const custodyEndState = async (
     results.push(
       recorded
         ? passed('daemon-custody-setup-descriptor')
-        : failed(
-            'daemon-custody-setup-descriptor',
-            `setup exited ${String(setup.status)} with custody ${custody.kind}`,
-          ),
+        : failed('daemon-custody-setup-descriptor', `${observation} with custody ${custody.kind}`),
     );
+    observation = undefined;
     const stopped = await run(['daemon', 'stop']);
     const refused = await run(['daemon', 'start', '--automation']);
+    observation = `a start without the unlock passphrase exited ${String(refused.status)}`;
     const afterRefusal = await run(['daemon', 'status']);
+    observation += ` and left ${reportedRunState(afterRefusal.stdout)}`;
     context.writeEvidence('07-restart-refused.json', refused.stdout);
     results.push(
       stopped.status === 0 &&
         refused.status === rejectionExitCode &&
         daemonRunState(afterRefusal.stdout) === 'stopped'
         ? passed('daemon-restart-requires-unlock')
-        : failed(
-            'daemon-restart-requires-unlock',
-            `a start without the unlock passphrase exited ${String(refused.status)}`,
-          ),
+        : failed('daemon-restart-requires-unlock', observation),
     );
+    observation = undefined;
     const locked = await run(['daemon', 'start', '--locked']);
+    observation = `a locked start exited ${String(locked.status)}`;
     const whileLocked = await run(['daemon', 'status']);
+    observation += ` and left ${reportedRunState(whileLocked.stdout)}`;
     context.writeEvidence('11-locked-start.json', locked.stdout);
     results.push(
       locked.status === 0 &&
         resultKind(locked.stdout) === 'locked' &&
         daemonRunState(whileLocked.stdout) === 'locked'
         ? passed('daemon-locked-start-without-passphrase')
-        : failed(
-            'daemon-locked-start-without-passphrase',
-            `a locked start exited ${String(locked.status)} and left ${reportedRunState(whileLocked.stdout)}`,
-          ),
+        : failed('daemon-locked-start-without-passphrase', observation),
     );
+    observation = undefined;
     const pipedUnlock = await run(['daemon', 'unlock'], { input: `${unlockPassphrase}\n` });
+    observation = `a piped unlock exited ${String(pipedUnlock.status)}`;
     const afterPipedUnlock = await run(['daemon', 'status']);
+    observation += ` and left ${reportedRunState(afterPipedUnlock.stdout)}`;
     context.writeEvidence('12-unlock-piped.json', pipedUnlock.stdout);
     const stoppedLocked = await run(['daemon', 'stop']);
     const afterLockedStop = await run(['daemon', 'status']);
@@ -328,17 +330,17 @@ const custodyEndState = async (
         stoppedLocked.status === 0 &&
         daemonRunState(afterLockedStop.stdout) === 'stopped'
         ? passed('daemon-unlock-refuses-piped-passphrase')
-        : failed(
-            'daemon-unlock-refuses-piped-passphrase',
-            `a piped unlock exited ${String(pipedUnlock.status)} and left ${reportedRunState(afterPipedUnlock.stdout)}`,
-          ),
+        : failed('daemon-unlock-refuses-piped-passphrase', observation),
     );
+    observation = undefined;
     const wrongStartedAt = Date.now();
     const wrong = await run(['daemon', 'start', '--unlock-secret-fd', '3', '--automation'], {
       inputDescriptor: `${wrongUnlockPassphrase}\n`,
     });
     const wrongElapsed = Date.now() - wrongStartedAt;
+    observation = `a start with a wrong unlock passphrase exited ${String(wrong.status)} after ${String(wrongElapsed)} ms`;
     const afterWrong = await run(['daemon', 'status']);
+    observation += ` and left ${reportedRunState(afterWrong.stdout)}`;
     context.writeEvidence('09-restart-wrong-unlock.json', wrong.stdout);
     results.push(
       wrong.status === rejectionExitCode &&
@@ -346,17 +348,15 @@ const custodyEndState = async (
         wrongElapsed < rejectedUnlockBoundMilliseconds &&
         daemonRunState(afterWrong.stdout) !== 'running'
         ? passed('daemon-wrong-unlock-rejected')
-        : failed(
-            'daemon-wrong-unlock-rejected',
-            `a start with a wrong unlock passphrase exited ${String(wrong.status)} after ${String(wrongElapsed)} ms`,
-          ),
+        : failed('daemon-wrong-unlock-rejected', observation),
     );
+    observation = undefined;
     const restarted = await run(['daemon', 'start', '--unlock-secret-fd', '3', '--automation'], {
       inputDescriptor: `${unlockPassphrase}\n`,
     });
-    restartOutcome = `a start with the unlock passphrase exited ${String(restarted.status)}`;
+    observation = `a start with the unlock passphrase exited ${String(restarted.status)}`;
     const again = await run(verifierSetupArguments);
-    restartOutcome += `. The repeated setup exited ${String(again.status)}`;
+    observation += `. The repeated setup exited ${String(again.status)}`;
     context.writeEvidence('08-restart.json', restarted.stdout);
     results.push(
       restarted.status === 0 &&
@@ -364,7 +364,7 @@ const custodyEndState = async (
         again.status === 0 &&
         resultKind(again.stdout) === 'initialized'
         ? passed('daemon-restart-through-descriptor')
-        : failed('daemon-restart-through-descriptor', restartOutcome),
+        : failed('daemon-restart-through-descriptor', observation),
     );
   };
   let interruption: Error | undefined;
@@ -381,7 +381,7 @@ const custodyEndState = async (
     ...(unreadable ? ['The verifier could not read the final custody logs'] : []),
     ...(interruption ? [failureDetail(interruption)] : []),
   ];
-  const detail = [restartOutcome, ...failures].filter(Boolean).join('. ');
+  const detail = [observation, ...failures].filter(Boolean).join('. ');
   results.push(
     verdict('daemon-unlock-passphrase-unprinted', [
       ...(exposed ? ['an output carried the unlock passphrase'] : []),
