@@ -424,7 +424,12 @@ const walkThrough = async (
     walk.outputs.stopped(await walk.installation.close());
   }
   results.push(
-    walk.outputs.inspect(secretsUnprinted, layout.state, [walk.secrets.login, walk.secrets.unlock]),
+    walk.outputs.inspect(
+      secretsUnprinted,
+      layout.state,
+      [walk.secrets.login, walk.secrets.unlock],
+      results.some((row) => row.id === setupStep.id && row.status === 'passed'),
+    ),
   );
   return results;
 };

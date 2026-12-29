@@ -307,7 +307,12 @@ export class InstalledOutputs {
     else this.complete = false;
   }
 
-  inspect(id: string, state: string, secrets: readonly string[]): InvariantResult {
+  inspect(
+    id: string,
+    state: string,
+    secrets: readonly string[],
+    setupConfirmed: boolean,
+  ): InvariantResult {
     const exposed = (text: string) => secrets.some((secret) => text.includes(secret));
     let leaked = this.printed.some(exposed);
     let unreadable = false;
@@ -326,6 +331,7 @@ export class InstalledOutputs {
       ...(leaked ? ['an output or log carried a passphrase'] : []),
       ...(unreadable ? ['an installed log could not be inspected'] : []),
       ...(this.complete ? [] : ['installed command output was incomplete']),
+      ...(setupConfirmed ? [] : ['installed setup was not confirmed']),
     ]);
   }
 }
@@ -347,6 +353,7 @@ const releaseLifecycle = async (
     'release-uninstall-keeps-state-and-config',
   );
   const results: InvariantResult[] = [];
+  let setupConfirmed = false;
   try {
     const install = await runRecorded(context, outputs, {
       command: source,
@@ -420,6 +427,7 @@ const releaseLifecycle = async (
         inputDescriptor: `${unlock}\n`,
       }),
     );
+    setupConfirmed = setup.status === 0;
     const refused = await runRecorded(context, outputs, {
       command: linked,
       args: ['uninstall'],
@@ -428,9 +436,7 @@ const releaseLifecycle = async (
     context.writeEvidence(artifacts.refusedUninstall, commandEvidence(refused));
     results.push(
       verdict('release-uninstall-refuses-running-daemon', [
-        ...(setup.status === 0
-          ? []
-          : [`setup in the installed home exited ${String(setup.status)}`]),
+        ...(setupConfirmed ? [] : [`setup in the installed home exited ${String(setup.status)}`]),
         ...(refused.status === rejectionExitCode &&
         resultField(refused.stdout, 'kind') === 'uninstall-refused' &&
         resultField(refused.stdout, 'reason') === 'daemon-running'
@@ -517,7 +523,14 @@ const releaseLifecycle = async (
   } finally {
     outputs.stopped(await installation.close());
   }
-  results.push(outputs.inspect('release-install-secrets-unprinted', layout.state, [login, unlock]));
+  results.push(
+    outputs.inspect(
+      'release-install-secrets-unprinted',
+      layout.state,
+      [login, unlock],
+      setupConfirmed,
+    ),
+  );
   return results;
 };
 

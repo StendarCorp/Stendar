@@ -637,7 +637,9 @@ async function releaseDaemon(
       state.record('leftRunning', daemon.pid);
   } catch (cause) {
     state.record('leftRunning', daemon.pid);
-    throw reportedFailure('The verifier could not confirm daemon release', { cause });
+    const failure = reportedFailure('The verifier could not confirm daemon release', { cause });
+    state.cleanupDetails.add(failure.message);
+    throw failure;
   }
 }
 
@@ -1626,8 +1628,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const results = async (rows: readonly InvariantResult[]) => {
     const detail = await finish();
     if (detail === undefined) return rows;
-    if (!installedStop) throw reportedFailure(detail);
     const failed = rows.some((row) => row.status === 'failed');
+    if (!installedStop && !failed) throw reportedFailure(detail);
     return rows.map((row) => {
       if (row.status !== 'failed' && (failed || installedInvariant !== row.id)) return row;
       const reason = row.detail;
@@ -2641,11 +2643,9 @@ async function runAfterStop(
     if (context.signal.aborted) return;
     commands.begin(scenario);
     try {
-      const produced = await commands.invoke(() =>
-        run(scenarioTools(context, scenario.name, evidenceOwners)),
+      const produced = await commands.results(
+        await commands.invoke(() => run(scenarioTools(context, scenario.name, evidenceOwners))),
       );
-      const failure = await commands.finish();
-      if (failure !== undefined) throw reportedFailure(failure);
       const current = scenarioResults.get(scenario.name) ?? [];
       const failedEarlier = new Set(
         current.filter((result) => result.status === 'failed').map((result) => result.id),

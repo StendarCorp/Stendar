@@ -240,7 +240,12 @@ export async function driveTerminal(options: {
   let stopping: Disposable | undefined;
   const finished = Promise.withResolvers<void>();
   phase?.children.add({
-    close: () => finished.promise,
+    close: async () => {
+      await finished.promise;
+      await Promise.all(stops);
+      if (signalFailure)
+        throw new Error('Terminal group cleanup was not confirmed', { cause: signalFailure });
+    },
     pids: () => [child.pid, ownedCommand?.pid],
   });
   if (signal.aborted) onAbort();
