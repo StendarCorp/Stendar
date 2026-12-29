@@ -355,6 +355,55 @@ describe('ending the work that a stop holds', () => {
     });
   });
 
+  it.each([['the stops cannot be read'], ['the clock gives no answer']])(
+    'names no action and says that more may wait when %s after its first cancellation, and the loop ends the rest',
+    async (failure) => {
+      await withStops(async (harness) => {
+        const ids = (await waitingActionsNewestFirst(harness, 3)).map(({ record }) => record.id);
+        const { access, clock } = harness;
+        let isRefusing = false;
+        const refuses = (what: string) => isRefusing && failure === what;
+        const { emergencyStop } = makeEmergencyStop({
+          ...dependencies(harness),
+          access: {
+            execute: (context, sql, parameters) => {
+              access.execute(context, sql, parameters);
+              if (sql === 'RELEASE ended_action') isRefusing = true;
+            },
+            queryRows: (context, sql, parameters) => {
+              if (refuses('the stops cannot be read') && sql.includes(`FROM ${restrictionsTable}`))
+                throw new Error('refused');
+              return access.queryRows(context, sql, parameters);
+            },
+          },
+          clock: {
+            ...clock,
+            wallClockNow: () =>
+              Effect.suspend(() =>
+                refuses('the clock gives no answer')
+                  ? Effect.die(new Error('refused'))
+                  : clock.wallClockNow(),
+              ),
+          },
+        });
+
+        const answer = await Effect.runPromise(
+          emergencyStop(stopInput(human, globalScope, 'stop-key-1')),
+        );
+
+        expect(answer).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: [],
+          coversUnlistedActions: true,
+        });
+        expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids.slice(0, 1));
+        expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual(ids.slice(1));
+        await endingRounds(harness)();
+        expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids);
+      });
+    },
+  );
+
   it.each([
     ['still waits', false],
     ['was ended by the loop meanwhile', true],

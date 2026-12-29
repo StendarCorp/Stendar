@@ -2,6 +2,7 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
+  markTrustedTimeBehind,
   removeFinancialDatabases,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
@@ -114,6 +115,61 @@ describe('warnings about work that a stop holds and that cannot be ended', () =>
       });
     },
   );
+
+  it.each([
+    ['before a round', 0],
+    ['during a round', 1],
+  ])(
+    'warns once and tries no further action when the clock gives no answer %s, and ends the work once it does',
+    async (_, answersThatWork) => {
+      await withStops(async (harness) => {
+        const ids = (await waitingActionsNewestFirst(harness, 3)).map(({ record }) => record.id);
+        await stopEndingNothing(harness);
+        const { clock, resource } = harness;
+        let answersLeft = answersThatWork;
+        let writes = 0;
+        const warningsOfRound = warningsOfRounds({
+          ...harness,
+          clock: {
+            ...clock,
+            wallClockNow: () =>
+              Effect.suspend(() => {
+                answersLeft -= 1;
+                return answersLeft < 0 ? Effect.die(new Error('refused')) : clock.wallClockNow();
+              }),
+          },
+          resource: {
+            ...resource,
+            write: (operation) => {
+              writes += 1;
+              return resource.write(operation);
+            },
+          },
+        });
+
+        expect(await warningsOfRound()).toStrictEqual([undefined]);
+        expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(
+          ids.slice(0, answersThatWork),
+        );
+        expect(writes).toBe(answersThatWork + 1);
+        expect(await warningsOfRound()).toStrictEqual([]);
+        answersLeft = Infinity;
+        expect(await warningsOfRound()).toStrictEqual([]);
+        expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids);
+      });
+    },
+  );
+
+  it('ends the work without a warning while the clock answers but is not trusted', async () => {
+    await withStops(async (harness) => {
+      const ids = (await waitingActionsNewestFirst(harness, 3)).map(({ record }) => record.id);
+      await stopEndingNothing(harness);
+      await markTrustedTimeBehind(harness);
+
+      expect(await warningsOfRounds(harness)()).toStrictEqual([]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids);
+    });
+  });
 
   it('leaves work that no stop holds, without a warning, when it could not be read at first', async () => {
     await withStops(async (harness) => {
