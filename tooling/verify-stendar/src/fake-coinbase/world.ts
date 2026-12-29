@@ -115,8 +115,9 @@ export const stopFront = async (input: {
   const launcherPid = input.front.pid;
   if (launcherPid === undefined) return;
   const confirmExchangeExit = () => {
-    if (input.pid === undefined || input.pid === launcherPid) return true;
-    if (!processMayRun(input.pid)) return true;
+    if (input.pid === launcherPid || (input.pid === undefined && !input.elevate.length))
+      return true;
+    if (input.pid !== undefined && !processMayRun(input.pid)) return true;
     throw exchangeError(
       'the verifier could not confirm exchange process exit after the launcher ended',
     );

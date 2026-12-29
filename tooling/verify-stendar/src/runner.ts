@@ -193,10 +193,8 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
     const program = realpathSync(cli);
     release = { bin, root: dirname(dirname(program)), program };
     realpathSync(mcp);
-  } catch (cause) {
-    return refused(
-      `${bin} holds no stendar and stendar-mcp-stdio launchers (${causeMessage(cause)})`,
-    );
+  } catch {
+    return refused('the installed launchers could not be resolved');
   }
   let daemon: ProductLaunch;
   try {
@@ -204,10 +202,8 @@ function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
       input.daemonEntry === undefined
         ? releaseDaemonLaunch(release)
         : entryLaunch(resolve(input.root, input.daemonEntry));
-  } catch (cause) {
-    return refused(
-      `${release.root} has no local-runtime entry beside its CLI (${causeMessage(cause)})`,
-    );
+  } catch {
+    return refused('the local runtime could not be resolved beside the installed CLI');
   }
   return {
     kind: 'resolved',
@@ -416,13 +412,15 @@ function planEvidence(scenarios: readonly ScenarioModule[]) {
     for (const log of logNames) runner.set(log, owner);
   }
   const declared = new Set(artifacts.keys());
+  const claimed = new Set<string>();
   const claim = (name: string, owner: string) => {
     const previous = artifacts.get(name);
     if (runner.has(name) || (previous !== undefined && previous !== owner))
       throw new Error('The evidence destination is already reserved');
     artifacts.set(name, owner);
+    claimed.add(name);
   };
-  return { runner, artifacts, declared, shared, claim };
+  return { runner, artifacts, declared, claimed, shared, claim };
 }
 
 type EvidenceOwners = ReturnType<typeof planEvidence>;
@@ -715,23 +713,33 @@ function finishSummary(
   const publication = 'The verifier could not publish all reports';
   const reasons = new Set<string>();
   const rows = new Map(summary.scenarios.map((row) => [row.name, row]));
-  const record = (owner: string | undefined, reason: string, detail = reason) => {
+  const record = (
+    owner: string | undefined,
+    reason: string,
+    detail = reason,
+    unclaimed = false,
+  ) => {
     reasons.add(reason);
     if (owner === undefined) return;
     const scenario = scenarios.find((row) => row.name === owner);
     const recorded = scenarioResults.get(owner);
     if (!scenario || !recorded) return;
     const invariants = rows.get(owner)?.invariants ?? completeInvariants(scenario, recorded);
+    const keepCompleted = unclaimed && invariants.some((row) => row.status === 'failed');
     rows.set(owner, {
       name: owner,
-      invariants: invariants.map((row) => ({
-        ...row,
-        status: 'failed',
-        detail:
-          row.detail?.split('. ').includes(detail) === true
-            ? row.detail
-            : [row.detail, detail].filter(present).join('. '),
-      })),
+      invariants: invariants.map((row) =>
+        keepCompleted && row.status === 'passed'
+          ? row
+          : {
+              ...row,
+              status: 'failed',
+              detail:
+                row.detail?.split('. ').includes(detail) === true
+                  ? row.detail
+                  : [row.detail, detail].filter(present).join('. '),
+            },
+      ),
     });
   };
   const runId = basename(evidenceRoot);
@@ -775,6 +783,7 @@ function finishSummary(
         missing === true && name !== undefined && declared.has(name)
           ? 'missing evidence artifact ' + name
           : unreadable,
+        missing === true && name !== undefined && !owners.claimed.has(name),
       ),
   );
   const incomplete = 'The verifier could not confirm correction of all reports';
@@ -855,6 +864,8 @@ async function verify(
   else if (input.signal !== undefined)
     stopping = addAbortListener(input.signal, AsyncLocalStorage.bind(abort));
   const scenarioResults = new Map<string, InvariantResult[]>();
+  for (const { name } of selection.selected)
+    if (scenarioNamePattern.test(name)) scenarioResults.set(name, []);
   const evidenceOwners = planEvidence(executionScenarios(selection.selected, selection.registry));
   const runtimes = new Map<LaunchGroup, DaemonHandle>();
   const collected = (failed: boolean, detail?: string): VerifierSummary => {
@@ -933,7 +944,6 @@ async function verify(
     } else if (entrypoints.kind === 'refused') {
       summary = { ...blankSummary(selection, entrypoints.detail), detail: entrypoints.detail };
     } else {
-      for (const scenario of selection.selected) scenarioResults.set(scenario.name, []);
       const groupFailed = await Effect.runPromise(
         runProgram(
           input,
@@ -1198,13 +1208,13 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
           run.selectedNames,
           outcome.context,
           outcome.daemon.pid,
+          outcome.commands,
           state,
           run.scenarioResults,
           run.evidenceOwners,
         ),
       catch: (cause) => cause,
-    });
-
+    }).pipe(Effect.ensuring(defectOnRejection(outcome.commands.close)));
     return outcome;
   });
 }
@@ -1215,6 +1225,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
   let owner: ScenarioModule | undefined;
+  let offline = false;
+  let installedStop: (() => Promise<ProductCommandResult>) | undefined;
   let settling: Promise<string | undefined> | undefined;
   const pids = new Set<number>();
   const failures = new Map<string, Error>();
@@ -1223,12 +1235,15 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
 
   const executeOrdinary: typeof runProductCommand = async (options) => {
     signal.throwIfAborted();
-    if (closing || settling || incompleteCleanup(state) !== undefined)
+    if ((closing && !offline) || settling || incompleteCleanup(state) !== undefined)
       throw new Error('scenario command blocked by cleanup');
     const report = new LaunchReport('Scenario command');
     const result = await report.command({
       ...options,
       signal: AbortSignal.any([signal, phase.signal]),
+      timeoutMs: offline
+        ? Math.min(options.timeoutMs ?? daemonShutdownMilliseconds, daemonShutdownMilliseconds)
+        : options.timeoutMs,
       cleanupSignal: state.deadline.signal,
     });
     if (!('kind' in result)) return result;
@@ -1247,21 +1262,29 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     return result;
   };
 
-  const execute = async ({
-    installation,
-    args,
-    input,
-    inputDescriptor,
-  }: Parameters<ScenarioContext['runCliInInstallation']>[0]) => {
+  const execute = async (
+    {
+      installation,
+      args,
+      input,
+      inputDescriptor,
+    }: Parameters<ScenarioContext['runCliInInstallation']>[0],
+    home?: string,
+  ) => {
     const scratchRoot = join(group.scratchRoot, installation);
-    const directory = join(scratchRoot, 'state');
+    const directory =
+      home === undefined ? join(scratchRoot, 'state') : join(home, '.local', 'state', 'stendar');
     const stop = args[0] === 'daemon' && args[1] === 'stop';
     const launch =
       args[0] === 'setup' || (args[0] === 'daemon' && ['start', 'unlock'].includes(args[1] ?? ''));
     const previous = readCliRecord(directory);
     if (previous.kind === 'present' && 'pid' in previous.record) pids.add(previous.record.pid);
     const report = new LaunchReport(
-      stop ? 'Nested installation stop' : 'Nested installation command',
+      home !== undefined
+        ? 'Installed home stop'
+        : stop
+          ? 'Nested installation stop'
+          : 'Nested installation command',
     );
     if (launch && previous.kind === 'unreadable') {
       state.blockLaunches();
@@ -1272,16 +1295,21 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     }
     let result: ProductCommandResult | undefined;
     try {
-      for (const name of ['config', 'state', 'cli-state'])
-        mkdirSync(join(scratchRoot, name), { recursive: true, mode: 0o700 });
+      if (home === undefined)
+        for (const name of ['config', 'state', 'cli-state'])
+          mkdirSync(join(scratchRoot, name), { recursive: true, mode: 0o700 });
       const outcome = await report.command({
         command: run.entrypoints.cli.command,
         args: [...run.entrypoints.cli.args, ...args],
         cwd: run.input.root,
         env: {
           ...inheritedProcessEnvironment(),
-          ...cliCompileCache(scratchRoot, run.workspaceGate),
-          ...localRuntimeBindings({ scratchRoot, startupNonce: randomUUID() }),
+          ...(home === undefined
+            ? {
+                ...cliCompileCache(scratchRoot, run.workspaceGate),
+                ...localRuntimeBindings({ scratchRoot, startupNonce: randomUUID() }),
+              }
+            : { HOME: home, PATH: '/usr/bin:/bin' }),
         },
         input,
         ...(inputDescriptor === undefined
@@ -1360,10 +1388,36 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     }
     return result;
   };
+  const trackInstalledHome: ScenarioContext['trackInstalledHome'] = (home) => {
+    signal.throwIfAborted();
+    if (
+      !run.entrypoints.installedRelease ||
+      group.kind !== 'production-entry' ||
+      closing ||
+      settling ||
+      installedStop ||
+      current !== undefined ||
+      pending ||
+      dirname(home) !== group.scratchRoot ||
+      !scenarioNamePattern.test(basename(home)) ||
+      incompleteCleanup(state) !== undefined
+    )
+      throw new Error('the installed home cannot be registered for cleanup');
+    let stopped: Promise<ProductCommandResult> | undefined;
+    installedStop = () =>
+      (stopped ??= execute({ installation: basename(home), args: ['daemon', 'stop'] }, home));
+    return installedStop;
+  };
   const command: ScenarioContext['runCliInInstallation'] = async (input) => {
     if (group.kind !== 'production-entry' || !scenarioNamePattern.test(input.installation))
       throw new Error('nested installations require the shared production group');
-    if (closing || settling || pending || (current !== undefined && current !== input.installation))
+    if (
+      closing ||
+      settling ||
+      installedStop ||
+      pending ||
+      (current !== undefined && current !== input.installation)
+    )
       throw new Error('nested installations must run one at a time');
     const stop = input.args[0] === 'daemon' && input.args[1] === 'stop';
     if (!stop) {
@@ -1381,6 +1435,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   };
   const begin = (scenario: ScenarioModule) => {
     owner = scenario;
+    offline = closing;
+    installedStop = undefined;
     phase = new AbortController();
     settling = undefined;
     failures.clear();
@@ -1391,6 +1447,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       await Promise.allSettled(commands);
     }
     await pending?.catch(() => undefined);
+    if (installedStop) await installedStop().catch(() => undefined);
     if (current !== undefined) {
       try {
         await execute({ installation: current, args: ['daemon', 'stop'] });
@@ -1406,10 +1463,11 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const finish = () => (settling ??= drain());
   const close = async () => {
     closing = true;
+    offline = false;
     const detail = await finish();
     if (owner && detail !== undefined) failScenario(owner, detail, run.scenarioResults, true);
   };
-  return { command, runCommand, begin, finish, close };
+  return { command, trackInstalledHome, runCommand, begin, finish, close };
 }
 
 function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
@@ -1902,6 +1960,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         signal,
         cacheCli: run.workspaceGate,
         runCommand: commands.runCommand,
+        trackInstalledHome: commands.trackInstalledHome,
         runCliInInstallation: commands.command,
         cli: run.entrypoints.cli,
         mcp: run.entrypoints.mcp,
@@ -1993,7 +2052,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         catch: (cause) => cause,
       });
       if (!daemon.ready) return yield* Effect.fail(new Error(unavailableAfterRestart));
-      return { daemon: daemon.current, context };
+      return { daemon: daemon.current, context, commands };
     }),
   );
 }
@@ -2367,6 +2426,7 @@ async function runAfterStop(
   selectedNames: ReadonlySet<string>,
   context: ScenarioContext,
   daemonPid: number,
+  commands: ReturnType<typeof phaseCommands>,
   state: ReleaseState,
   scenarioResults: Map<string, InvariantResult[]>,
   evidenceOwners: EvidenceOwners,
@@ -2396,8 +2456,12 @@ async function runAfterStop(
       );
       continue;
     }
+    if (context.signal.aborted) return;
+    commands.begin(scenario);
     try {
       const produced = await run(scenarioTools(context, scenario.name, evidenceOwners));
+      const failure = await commands.finish();
+      if (failure !== undefined) throw new Error(failure);
       const current = scenarioResults.get(scenario.name) ?? [];
       const failedEarlier = new Set(
         current.filter((result) => result.status === 'failed').map((result) => result.id),
@@ -2406,7 +2470,13 @@ async function runAfterStop(
       scenarioResults.set(scenario.name, current);
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'scenario failed';
-      failScenario(scenario, detail, scenarioResults, true);
+      const cleanup = await commands.finish();
+      failScenario(
+        scenario,
+        cleanup === undefined || cleanup === detail ? detail : detail + '. ' + cleanup,
+        scenarioResults,
+        true,
+      );
     }
   }
 }

@@ -114,6 +114,7 @@ export interface ScenarioContext {
     args: readonly string[],
     input?: string,
   ): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }>;
+  trackInstalledHome(home: string): () => Promise<ProductCommandResult>;
   runCliInInstallation(input: {
     readonly installation: string;
     readonly args: readonly string[];

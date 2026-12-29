@@ -132,6 +132,7 @@ export function createScenarioTools(options: {
   readonly secrets: string[];
   readonly scriptCommand: string;
   readonly runCommand: typeof runProductCommand;
+  readonly trackInstalledHome: ScenarioContext['trackInstalledHome'];
   readonly runCliInInstallation: ScenarioContext['runCliInInstallation'];
   readonly restartDaemon: ScenarioContext['restartDaemon'];
   readonly enrollThroughDescriptor?: ScenarioContext['enrollThroughDescriptor'];
@@ -225,6 +226,7 @@ export function createScenarioTools(options: {
     },
     runCliResult: runResult,
     runCliInInstallation: AsyncLocalStorage.bind(options.runCliInInstallation),
+    trackInstalledHome: options.trackInstalledHome,
     startCli: (args, { input, inputDescriptor }) => {
       let stdout = '';
       const result = options.runCommand({

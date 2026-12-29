@@ -12,6 +12,7 @@ type Launcher =
   | 'stendar setup'
   | 'stendar daemon start'
   | 'verification'
+  | 'Installed home stop'
   | 'Scenario command'
   | 'Nested installation command'
   | 'Nested installation stop';

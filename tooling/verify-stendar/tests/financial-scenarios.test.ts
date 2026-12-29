@@ -71,6 +71,7 @@ const contextAnswering = (answerInvoke: () => CliResult): ScenarioContext => ({
   runCli: unused,
   runCliWithOutputDescriptor: unused,
   runCliInInstallation: unused,
+  trackInstalledHome: unused,
   startCli: unused,
   runProduct: unused,
   runProductWithInput: unused,

@@ -281,6 +281,7 @@ const releaseLifecycle = async (
   context.rememberSecret(unlock);
   const outputs: ProductCommandResult[] = [];
   const source = join(release.root, 'bin', 'stendar');
+  const stop = context.trackInstalledHome(layout.home);
   const results: InvariantResult[] = [];
   try {
     const install = await runRecorded(context, outputs, {
@@ -436,11 +437,7 @@ const releaseLifecycle = async (
       ]),
     );
   } finally {
-    await runRecorded(context, outputs, {
-      command: source,
-      args: ['daemon', 'stop'],
-      home: layout.home,
-    });
+    outputs.push(await stop());
   }
   const logs = ['daemon-stderr.log', 'runtime.log']
     .map((name) => join(layout.state, name))

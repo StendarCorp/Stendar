@@ -393,6 +393,7 @@ const walkThrough = async (
   context.rememberSecret(walk.secrets.login);
   context.rememberSecret(walk.secrets.unlock);
   const results: InvariantResult[] = [];
+  const stop = context.trackInstalledHome(layout.home);
   try {
     for (const step of steps) {
       const result = await step
@@ -404,7 +405,8 @@ const walkThrough = async (
       if (result.status === 'failed') break;
     }
   } finally {
-    await runCommand(walk, 'stendar', ['daemon', 'stop']);
+    const stopped = await stop();
+    walk.printed.push(stopped.stdout, stopped.stderr);
   }
   const logs = ['daemon-stderr.log', 'runtime.log']
     .map((name) => join(layout.state, name))
