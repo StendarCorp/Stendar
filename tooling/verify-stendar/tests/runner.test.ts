@@ -2873,6 +2873,11 @@ describe('verify-stendar installed build', () => {
     'final live',
     'final output',
     'final log',
+    'final early echo stop',
+    'final exit echo stop',
+    'final prelog',
+    'final unreadable',
+    'final late log stop',
     'unset wrong code',
     'unset missing hint',
     'unset valid',
@@ -2961,20 +2966,34 @@ describe('verify-stendar installed build', () => {
                             action === 'status'
                               ? JSON.stringify(response)
                               : '{"runState":"stopped"}',
-                          stderr: '',
+                          stderr:
+                            start && mode === 'final early echo stop'
+                              ? 'unlock passphrase rejected ' + input.inputDescriptor
+                              : '',
                           descriptor: '',
                         };
                       }
+                      if (command === 'setup' && mode === 'final prelog')
+                        writeFileSync(join(state, 'runtime.log'), secrets[0] ?? '');
+                      if (action === 'stop' && mode === 'final prelog')
+                        writeFileSync(join(state, 'runtime.log'), '');
                       if (command === 'setup')
                         writeFileSync(
                           release.program,
                           '#!/bin/sh\necho private-rejection\nexit 2\n',
                         );
-                      if (action === 'stop' && mode.includes('stop'))
+                      if (action === 'stop' && mode.includes('stop')) {
+                        const echo =
+                          mode === 'final exit echo stop'
+                            ? 'echo ' + JSON.stringify(secrets[0]) + ' >&2; '
+                            : '';
                         writeFileSync(
                           release.program,
-                          original.replace('"$@" ;;', '"$@" ; exit 4 ;;').replace('exec ', ''),
+                          original
+                            .replace('"$@" ;;', '"$@" ; ' + echo + 'exit 4 ;;')
+                            .replace('exec ', ''),
                         );
+                      }
                       if (action === 'stop' && mode === 'final live')
                         writeFileSync(join(state, 'false-success'), '1');
                       if (action === 'stop' && mode === 'final overflow')
@@ -2994,6 +3013,10 @@ describe('verify-stendar installed build', () => {
                         calls.push(answer.status);
                         if (action === 'stop' && mode === 'final output')
                           return { ...answer, stdout: secrets[0] ?? '' };
+                        if (action === 'stop' && mode === 'final unreadable') {
+                          mkdirSync(join(state, 'daemon-stderr.log'));
+                          writeFileSync(join(state, 'runtime.log'), secrets[1] ?? '');
+                        }
                         if (action === 'stop' && mode === 'final log')
                           writeFileSync(join(state, 'daemon-stderr.log'), secrets[1] ?? '');
                         if (start) {
@@ -3003,6 +3026,8 @@ describe('verify-stendar installed build', () => {
                         }
                         return answer;
                       } finally {
+                        if (action === 'stop' && mode === 'final late log stop')
+                          writeFileSync(join(state, 'runtime.log'), secrets[0] ?? '');
                         writeFileSync(release.program, original);
                       }
                     },
@@ -3054,11 +3079,13 @@ describe('verify-stendar installed build', () => {
           const message =
             result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
           expect(secrets.length).toBeGreaterThanOrEqual(2);
-          expect(message).toContain(
-            blocked
-              ? 'could not inspect all custody output'
-              : 'an output carried the unlock passphrase',
-          );
+          if (blocked || mode === 'final unreadable')
+            expect(message).toContain('could not inspect all custody output');
+          if (!blocked || (mode.startsWith('final ') && mode.includes('stop')))
+            expect(message).toContain('an output carried the unlock passphrase');
+          if (mode.includes('stop')) expect(message).toContain('Nested installation stop exited 4');
+          if (mode === 'final unreadable')
+            expect(message).toContain('could not read the final custody logs');
           if (mode === 'final overflow')
             expect(message).toContain('output exceeded the byte limit');
           expectLaunchReports(evidence, module.name, key, message, [...secrets, scratch]);
