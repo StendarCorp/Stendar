@@ -272,7 +272,6 @@ const custodyEndState = async (
     inspectOutput(result);
     return result;
   };
-  // Keep the current step's safe outcome until its checks and evidence are complete.
   let observation: string | undefined;
   const exercise = async () => {
     const setup = await run([...verifierSetupArguments, '--unlock-secret-fd', '3'], {
