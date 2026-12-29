@@ -2530,6 +2530,203 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
+  it.each(['trace.txt', 'owner.daemon.stdout.log', 'daemon.stdout.log'])(
+    'protects another file before opening %s for output',
+    async (file) => {
+      const evidence = temporaryDirectory();
+      const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+      dirs.push(scratch);
+      const original = join(temporaryDirectory(), 'other');
+      writeFileSync(original, 'original contents');
+      const linked = join(evidence, file);
+      fs.linkSync(original, linked);
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        releaseScratch: true,
+        requiredEndStates: [],
+        scenarios: [
+          file === 'daemon.stdout.log'
+            ? scenario('owner', ['owner'], async () => [passed('owner')])
+            : verificationScenario('owner', ['owner'], async (context) => {
+                context.writeEvidence('trace.txt', context.daemonToken);
+                return [passed('owner')];
+              }),
+          verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      expect(readFileSync(original, 'utf8')).toBe('original contents');
+      expect(fs.statSync(linked).nlink).toBe(2);
+      expect(fs.statSync(linked).ino).toBe(fs.statSync(original).ino);
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(scratch)).toBe(false);
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail;
+      expect(detail).toMatch(
+        /could not (write evidence|record the launcher log|confirm daemon startup)/,
+      );
+      expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
+        result.summary.scenarios[0],
+      );
+      expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+        passed('peer'),
+      ]);
+      expect(JSON.stringify(result.summary)).not.toContain(evidence);
+    },
+  );
+
+  it('removes sensitive content when listing and replacing evidence both fail', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+    dirs.push(scratch);
+    const names = ['trace.txt', 'owner.daemon.stderr.log'];
+    const paths = names.map((name) => join(evidence, name));
+    const rename = fs.renameSync;
+    const list = fs.readdirSync;
+    let inspecting = false;
+    const refused = new Set<string>();
+    const listSpy = vi
+      .spyOn(fs, 'readdirSync')
+      .mockImplementation((...args: Parameters<typeof list>) => {
+        if (args[0] !== evidence) return list(...args);
+        inspecting = true;
+        throw new Error('private listing failure');
+      });
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (inspecting && paths.includes(String(to))) {
+        refused.add(String(to));
+        throw new Error('private rename failure');
+      }
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      const secret = 'synthetic-evidence-test-material';
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        releaseScratch: true,
+        requiredEndStates: [],
+        scenarios: [
+          verificationScenario('owner', ['owner'], async (context) => {
+            context.rememberSecret(secret);
+            context.writeEvidence('trace.txt', secret);
+            fs.appendFileSync(join(evidence, 'owner.daemon.stderr.log'), secret);
+            return [passed('owner')];
+          }),
+          verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      expect(refused).toEqual(new Set(paths));
+      for (const path of paths) {
+        expect(readFileSync(path, 'utf8')).not.toContain(secret);
+        expect(readFileSync(path, 'utf8')).toContain('[redacted]');
+      }
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(scratch)).toBe(false);
+      expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain('generated secret');
+      expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+        passed('peer'),
+      ]);
+      expect(JSON.stringify(result.summary)).not.toContain('private');
+    } finally {
+      listSpy.mockRestore();
+      renameSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it.each(
+    ['owner.result.json', 'summary.json', 'manifest.json']
+      .flatMap((file) => ['rename', 'close', 'sync and truncate'].map((fault) => ({ file, fault })))
+      .concat(['summary.json', 'manifest.json'].map((file) => ({ file, fault: 'correction' }))),
+  )('reconciles $file after report failure during $fault', async ({ file, fault }) => {
+    const evidence = temporaryDirectory();
+    const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+    dirs.push(scratch);
+    const target = join(evidence, file);
+    if (fault === 'rename')
+      writeFileSync(target, JSON.stringify({ result: 'passed', prior: true }));
+    const close = fs.closeSync;
+    const sync = fs.fsyncSync;
+    const truncate = fs.ftruncateSync;
+    const rename = fs.renameSync;
+    const descriptor = (fd: number) => fs.realpathSync('/proc/self/fd/' + String(fd));
+    let failed = false;
+    let refused = false;
+    const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+      const reject = !failed && fault === 'close' && descriptor(fd) === target;
+      close(fd);
+      if (reject) {
+        failed = true;
+        throw new Error('private close error');
+      }
+    });
+    const syncSpy = vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+      if (
+        !failed &&
+        (fault === 'sync and truncate' || fault === 'correction') &&
+        existsSync(target) &&
+        fs.fstatSync(fd).isDirectory() &&
+        descriptor(fd) === evidence
+      ) {
+        failed = true;
+        throw new Error('private sync error');
+      }
+      sync(fd);
+    });
+    const truncateSpy = vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, length) => {
+      if (
+        failed &&
+        descriptor(fd) === target &&
+        (fault === 'sync and truncate' || fault === 'correction')
+      ) {
+        refused = true;
+        throw new Error('private truncate error');
+      }
+      truncate(fd, length);
+    });
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (
+        to === target &&
+        ((!failed && fault === 'rename') || (failed && fault === 'correction'))
+      ) {
+        failed = true;
+        throw new Error('private rename error');
+      }
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        releaseScratch: true,
+        requiredEndStates: [],
+        scenarios: ['owner', 'peer'].map((name) =>
+          verificationScenario(name, [name], async () => [passed(name)]),
+        ),
+      });
+      expect(failed).toBe(true);
+      if (fault === 'correction' || fault === 'sync and truncate') expect(refused).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.detail).toContain('could not publish');
+      if (fault === 'correction')
+        expect(result.summary.detail).toContain('could not confirm correction');
+      expect(existsSync(scratch)).toBe(false);
+      expect(JSON.stringify(result.summary)).not.toContain('private');
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+      for (const row of result.summary.scenarios)
+        expect(readJsonRecord(join(evidence, row.name + '.result.json'))).toEqual(row);
+      for (const name of ['summary.json', 'manifest.json']) {
+        if (fault === 'correction' && name === file) continue;
+        expect(readJsonRecord(join(evidence, name))).toMatchObject({
+          result: 'failed',
+          detail: result.summary.detail,
+        });
+      }
+    } finally {
+      for (const spy of [closeSpy, syncSpy, truncateSpy, renameSpy]) spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it.each(['registered', 'forbidden'])(
     'applies the evidence policy to a %s manifest run id',
     async (kind) => {
