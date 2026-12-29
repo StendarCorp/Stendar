@@ -3,7 +3,9 @@ import { writeFileSync } from 'node:fs';
 
 import { runUntilTermination } from '@stendar/control/resources/termination';
 
+import { openFakeCoinbaseWorld } from '../dist/fake-coinbase/world.js';
 import {
+  productionScenarios,
   runVerifier,
   verifierCleanupLimitMilliseconds,
   type ScenarioModule,
@@ -20,6 +22,7 @@ if (readyFile === undefined) {
   throw new TypeError('STENDAR_VERIFY_HARNESS_READY must name the ready file');
 }
 
+const front = process.env.STENDAR_VERIFY_HARNESS_FRONT;
 const hold: ScenarioModule = {
   name: 'hold',
   invariantIds: ['hold-steady'],
@@ -36,6 +39,7 @@ const hold: ScenarioModule = {
   daemon: { kind: 'production-entry' },
   phases: {
     mutation: async (context) => {
+      if (front !== undefined) return [{ id: 'hold-steady', status: 'passed' }];
       writeFileSync(readyFile, `${context.daemonPid}\n`);
       if (process.env.STENDAR_VERIFY_HARNESS_RESTART === '1') await context.restartDaemon();
       await new Promise((resolve) => {
@@ -53,7 +57,22 @@ const hold: ScenarioModule = {
 
 await runUntilTermination(
   async (signal) => {
-    const result = await runVerifier({ ...input, signal, scenarios: [hold] });
+    const mounts = productionScenarios.filter(
+      ({ daemon }) => daemon.kind === 'production-entry-fake-coinbase',
+    );
+    const result =
+      front === undefined
+        ? await runVerifier({ ...input, signal, scenarios: [hold] })
+        : await runVerifier(
+            { ...input, signal, requiredEndStates: [], scenarios: [hold, ...mounts] },
+            {
+              capability: () => ({ kind: 'available', elevate: [] }),
+              open: (options) => openFakeCoinbaseWorld({ ...options, programPath: front, port: 0 }),
+              launch: () => {
+                throw new Error('stalled front cannot launch a daemon');
+              },
+            },
+          );
     process.stdout.write(
       `${JSON.stringify({ exitCode: result.exitCode, refusedSignals: result.refusedSignals })}\n`,
     );

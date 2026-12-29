@@ -298,6 +298,7 @@ function spawnLifetimeHarness(input: {
   readonly scratch: string;
   readonly ready: string;
   readonly restart?: boolean;
+  readonly front?: string;
   readonly daemonEnvironment: Record<string, string>;
 }): {
   readonly child: ReturnType<typeof spawn>;
@@ -311,6 +312,7 @@ function spawnLifetimeHarness(input: {
     env: {
       ...inheritedProcessEnvironment(),
       STENDAR_VERIFY_HARNESS_READY: input.ready,
+      STENDAR_VERIFY_HARNESS_FRONT: input.front,
       STENDAR_VERIFY_HARNESS_RESTART: input.restart ? '1' : '0',
       STENDAR_VERIFY_HARNESS_INPUT: JSON.stringify({
         ...baseInput(packageRoot, input.evidence, input.scratch),
@@ -3723,6 +3725,66 @@ describe('verify-stendar detached product processes', () => {
 });
 
 describe('verify-stendar runner process release', () => {
+  it(
+    'records a stalled mount opening and completed peer before termination',
+    { timeout: 35_000 },
+    async () => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const ready = join(evidence, 'front.pid');
+      const front = join(evidence, 'stalled.mjs');
+      const stopped = join(evidence, 'terminated');
+      writeFileSync(
+        front,
+        [
+          "import { writeFileSync } from 'node:fs';",
+          `process.on('SIGTERM',()=>writeFileSync(${JSON.stringify(stopped)}, String(process.pid)));`,
+          `writeFileSync(${JSON.stringify(ready)},String(process.pid));`,
+          'setTimeout(()=>undefined, 40000);',
+        ].join('\n'),
+      );
+      const harness = spawnLifetimeHarness({
+        evidence,
+        scratch,
+        ready,
+        front,
+        daemonEnvironment: {},
+      });
+      remember(harness.child.pid);
+      const pid = await waitForPid(ready, harness.child);
+      remember(pid);
+      const ended = new Promise<number | null>((resolve) => {
+        harness.child.once('exit', resolve);
+      });
+      const start = performance.now();
+      harness.child.kill('SIGTERM');
+      expect(await ended).toBe(1);
+      expect(performance.now() - start).toBeLessThan(19_000);
+      expect(readPid(stopped)).toBe(pid);
+      expect(processRunning(pid)).toBe(true);
+      const peer = passed('hold-steady');
+      const summary = readJsonRecord(join(evidence, 'summary.json'));
+      const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+      for (const report of [summary, manifest]) {
+        expect(report).toMatchObject({
+          result: 'failed',
+          cleanup: 'unresolved-launch',
+          leftRunning: [pid],
+        });
+      }
+      expect(summary.scenarios).toContainEqual({ name: 'hold', invariants: [peer] });
+      expect(manifest.invariants).toContainEqual(peer);
+      expect(readJsonRecord(join(evidence, 'hold.result.json')).invariants).toEqual([peer]);
+      const mounts = productionScenarios.filter(
+        ({ daemon }) => daemon.kind === 'production-entry-fake-coinbase',
+      );
+      expect(mounts.length).toBeGreaterThan(1);
+      expect(mounts.filter(({ name }) => existsSync(join(scratch, name)))).toEqual(
+        mounts.slice(0, 1),
+      );
+    },
+  );
+
   it(
     'persists an unresolved restart before the termination deadline',
     { timeout: 35_000 },

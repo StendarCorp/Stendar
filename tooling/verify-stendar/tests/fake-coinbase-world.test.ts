@@ -113,6 +113,7 @@ const openWorld = async (
     readonly elevate?: readonly string[];
     readonly directory?: string;
     readonly programPath?: string;
+    readonly loopbackAddress?: string;
     readonly signal?: AbortSignal;
     readonly stopDeadlineMilliseconds?: number;
   } = {},
@@ -132,6 +133,9 @@ const openWorld = async (
     port: 0,
     logPath: join(directory, 'front.log'),
     programPath: overrides.programPath ?? frontProgram,
+    ...(overrides.loopbackAddress === undefined
+      ? {}
+      : { loopbackAddress: overrides.loopbackAddress }),
     signal: overrides.signal ?? AbortSignal.timeout(30_000),
     ...(overrides.stopDeadlineMilliseconds === undefined
       ? {}
@@ -213,6 +217,19 @@ describe('Fake Coinbase front stop', () => {
     expect(front.exitCode).toBe(0);
   });
 
+  it('does not signal an announced front after the expired cleanup deadline', async () => {
+    const { front, pid } = await frontThatOutlivesItsLauncher();
+    const request = {
+      front,
+      pid,
+      elevate: [],
+      deadlineMilliseconds: stopDeadlineMilliseconds,
+      cleanupSignal: AbortSignal.abort(),
+    };
+    await expect(stopFront(request)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(processRunning(pid)).toBe(true);
+  });
+
   it('fails naming the announced process when the kill does not end it', async () => {
     const { front, pid } = await frontThatOutlivesItsLauncher();
     const gone = spawn(process.execPath, ['-e', ''], {
@@ -264,11 +281,12 @@ describe('Fake Coinbase front stop', () => {
     directory: string;
     logPath: string;
     opening: Promise<unknown>;
+    message?: string;
   }): Promise<void> =>
     new Promise<void>((resolve, reject) => {
       const announcedYet = (): boolean =>
         existsSync(input.logPath) &&
-        readFileSync(input.logPath, 'utf8').includes(ignoringTermination);
+        readFileSync(input.logPath, 'utf8').includes(input.message ?? ignoringTermination);
       const finish = (outcome: () => void) => {
         watcher.close();
         outcome();
@@ -323,6 +341,36 @@ describe('Fake Coinbase front stop', () => {
       }),
     ).rejects.toThrow(`process ${String(front.pid)}`);
     expect(front.exitCode).toBeNull();
+  });
+
+  it('cancels a stalled handshake during opening', async () => {
+    const directory = worldDirectory();
+    const program = join(directory, 'stall.cjs');
+    writeFileSync(
+      program,
+      `
+      const server = require('node:net').createServer(socket=>{
+        socket.once('data',()=>process.stderr.write('handshake started'));
+      });
+      server.listen(0,'127.0.0.1',()=>process.stdout.write(JSON.stringify({kind:'listening',port:server.address().port,pid:process.pid})));
+      process.stdin.resume().once('end',()=>server.close());
+    `,
+    );
+    const run = new AbortController();
+    const opening = openWorld({
+      directory,
+      programPath: program,
+      signal: run.signal,
+      loopbackAddress: '127.0.0.1',
+    }).catch((cause: unknown) => cause);
+    await announcedInLog({
+      directory,
+      logPath: join(directory, 'front.log'),
+      opening,
+      message: 'handshake started',
+    });
+    run.abort();
+    expect(await opening).toMatchObject({ name: 'AbortError' });
   });
 
   it('keeps the reason the world did not open when it cannot end a front that announced no process id', async () => {
