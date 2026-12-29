@@ -1818,6 +1818,7 @@ function runProgram(
               logPath: join(evidenceRoot, `${scenario.name}.coinbase.log`),
               programPath: resolve(input.root, builtFakeCoinbaseFront),
               signal,
+              cleanupSignal: state.deadline.signal,
             });
           } catch (cause) {
             const pids = unreleasedFrontPids(cause);

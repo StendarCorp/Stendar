@@ -2,17 +2,6 @@ import { execFile } from 'node:child_process';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const runCommand = (command: string, args: readonly string[]): Promise<void> =>
-  new Promise<void>((resolve, reject) => {
-    execFile(command, [...args], (cause) => {
-      if (cause === null) {
-        resolve();
-        return;
-      }
-      reject(cause);
-    });
-  });
-
 export const opensslCommand = 'openssl';
 
 const validityDays = '2';
@@ -27,7 +16,17 @@ export interface FakeCoinbaseTls {
 export const mintFakeCoinbaseTls = async (input: {
   readonly directory: string;
   readonly hosts: readonly [string, ...string[]];
+  readonly signal?: AbortSignal;
 }): Promise<FakeCoinbaseTls> => {
+  const openssl = (args: readonly string[]) => {
+    input.signal?.throwIfAborted();
+    return new Promise<void>((resolve, reject) => {
+      execFile(opensslCommand, args, { signal: input.signal }, (cause) => {
+        if (cause === null) resolve();
+        else reject(cause);
+      });
+    });
+  };
   const inDirectory = (name: string): string => join(input.directory, name);
   const extensionsPath = inDirectory('server.ext');
   const caCertificatePath = inDirectory('ca.crt');
@@ -40,7 +39,7 @@ export const mintFakeCoinbaseTls = async (input: {
     `subjectAltName=${input.hosts.map((host) => `DNS:${host}`).join(',')}\n`,
     { mode: 0o600 },
   );
-  await runCommand(opensslCommand, [
+  await openssl([
     'req',
     '-x509',
     '-newkey',
@@ -59,7 +58,7 @@ export const mintFakeCoinbaseTls = async (input: {
     '-out',
     caCertificatePath,
   ]);
-  await runCommand(opensslCommand, [
+  await openssl([
     'req',
     '-newkey',
     'ec',
@@ -73,7 +72,7 @@ export const mintFakeCoinbaseTls = async (input: {
     '-out',
     requestPath,
   ]);
-  await runCommand(opensslCommand, [
+  await openssl([
     'x509',
     '-req',
     '-in',

@@ -1,5 +1,5 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { addAbortListener } from 'node:events';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { addAbortListener, once } from 'node:events';
 import {
   appendFileSync,
   mkdirSync,
@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { connect, type TLSSocket } from 'node:tls';
+import { connect } from 'node:tls';
 
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
 import {
@@ -97,36 +97,33 @@ const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<Lis
     front.stdout?.on('data', onData);
   });
 
-const frontExited = (front: ChildProcess, deadlineMilliseconds: number): Promise<boolean> =>
-  new Promise<boolean>((resolve) => {
-    if (front.exitCode !== null || front.signalCode !== null) {
-      resolve(true);
-      return;
-    }
-    const onExit = () => {
-      clearTimeout(deadline);
-      resolve(true);
-    };
-    const deadline = setTimeout(() => {
-      front.off('exit', onExit);
-      resolve(false);
-    }, deadlineMilliseconds);
-    front.once('exit', onExit);
-  });
-
 export const stopFront = async (input: {
   readonly front: ChildProcess;
   readonly pid: number | undefined;
   readonly elevate: readonly string[];
   readonly deadlineMilliseconds: number;
+  readonly cleanupSignal?: AbortSignal | undefined;
 }): Promise<void> => {
   const launcherPid = input.front.pid;
   if (launcherPid === undefined) return;
+  const frontExited = async () => {
+    if (input.front.exitCode !== null || input.front.signalCode !== null) return true;
+    const timeout = AbortSignal.timeout(input.deadlineMilliseconds);
+    const signal = input.cleanupSignal ? AbortSignal.any([input.cleanupSignal, timeout]) : timeout;
+    try {
+      await once(input.front, 'exit', { signal });
+      return true;
+    } catch (cause) {
+      if (!timeout.aborted) throw cause;
+      return false;
+    }
+  };
   input.front.stdin?.end();
-  if (await frontExited(input.front, input.deadlineMilliseconds)) return;
+  if (await frontExited()) return;
+  input.cleanupSignal?.throwIfAborted();
   if (input.pid === undefined) {
     input.front.kill('SIGTERM');
-    if (await frontExited(input.front, input.deadlineMilliseconds)) return;
+    if (await frontExited()) return;
     throw new Error(
       `the fake Coinbase exchange announced no process id, and process ${String(launcherPid)}, which this run started it through, did not end after a termination signal. Find the process that holds the HTTPS port and end it.`,
     );
@@ -136,51 +133,59 @@ export const stopFront = async (input: {
     command: killCommand,
     args: ['-s', 'KILL', String(input.pid)],
   });
-  const killed = spawnSync(kill.command, [...kill.args], { stdio: 'ignore' });
-  if (killed.status !== 0) {
-    throw new Error(
-      `the fake Coinbase exchange still runs as process ${String(input.pid)}, and ${kill.command} could not end it (status ${String(killed.status)}). End that process to free the HTTPS port.`,
-      { cause: killed.error },
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      kill.command,
+      kill.args,
+      { signal: input.cleanupSignal, timeout: input.deadlineMilliseconds },
+      (cause) => {
+        if (cause === null) resolve();
+        else
+          reject(
+            new Error(
+              `the fake Coinbase exchange still runs as process ${String(input.pid)}, and ${kill.command} could not end it. End that process to free the HTTPS port.`,
+              { cause },
+            ),
+          );
+      },
     );
-  }
-  if (!(await frontExited(input.front, input.deadlineMilliseconds))) {
+  });
+  if (!(await frontExited())) {
     throw new Error(
       `the fake Coinbase exchange did not end after a kill of process ${String(input.pid)}. End that process to free the HTTPS port.`,
     );
   }
 };
 
-const probeTls = (input: {
+const probeTls = async (input: {
   readonly port: number;
   readonly caCertificatePem: string;
   readonly host: string;
   readonly address: string;
-}): Promise<void> =>
-  new Promise<void>((resolve, reject) => {
-    const socket: TLSSocket = connect({
-      host: input.address,
-      port: input.port,
-      servername: input.host,
-      ca: [input.caCertificatePem],
-      rejectUnauthorized: true,
-    });
-    const deadline = setTimeout(() => {
-      socket.destroy();
-      reject(new Error(`the fake Coinbase exchange did not finish a handshake for ${input.host}`));
-    }, probeTimeoutMilliseconds);
-    socket.once('secureConnect', () => {
-      clearTimeout(deadline);
-      socket.end();
-      resolve();
-    });
-    socket.once('error', (cause) => {
-      clearTimeout(deadline);
-      socket.destroy();
-      reject(
-        new Error(`the fake Coinbase exchange refused a handshake for ${input.host}`, { cause }),
-      );
-    });
+  readonly signal: AbortSignal;
+}): Promise<void> => {
+  input.signal.throwIfAborted();
+  const socket = connect({
+    host: input.address,
+    port: input.port,
+    servername: input.host,
+    ca: [input.caCertificatePem],
+    rejectUnauthorized: true,
   });
+  const timeout = AbortSignal.timeout(probeTimeoutMilliseconds);
+  try {
+    await once(socket, 'secureConnect', { signal: AbortSignal.any([input.signal, timeout]) });
+  } catch (cause) {
+    input.signal.throwIfAborted();
+    if (timeout.aborted)
+      throw new Error(`the fake Coinbase exchange did not finish a handshake for ${input.host}`, {
+        cause,
+      });
+    throw new Error(`the fake Coinbase exchange refused a handshake for ${input.host}`, { cause });
+  } finally {
+    socket.destroy();
+  }
+};
 
 const unreleased = new WeakMap<AggregateError, readonly number[]>();
 
@@ -214,10 +219,15 @@ export const openFakeCoinbaseWorld = async (input: {
   readonly port?: number;
   readonly loopbackAddress?: string;
   readonly stopDeadlineMilliseconds?: number;
+  readonly cleanupSignal?: AbortSignal;
   readonly logPath: string;
   readonly programPath: string;
   readonly signal: AbortSignal;
 }): Promise<FakeCoinbaseWorld> => {
+  const signal = input.cleanupSignal
+    ? AbortSignal.any([input.signal, input.cleanupSignal])
+    : input.signal;
+  if (signal.aborted) throw new Error('the run stopped before the fake Coinbase exchange listened');
   const stateDirectory = join(input.directory, 'state');
   mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
   const [firstHost = '', ...otherHosts] = fakeCoinbaseLiveHosts;
@@ -225,6 +235,7 @@ export const openFakeCoinbaseWorld = async (input: {
   const tls = await mintFakeCoinbaseTls({
     directory: input.directory,
     hosts: [firstHost, ...otherHosts],
+    signal,
   });
   const loopbackAddress = input.loopbackAddress ?? fakeCoinbaseLoopbackAddress();
   const hostsFile = join(input.directory, 'hosts');
@@ -265,6 +276,7 @@ export const openFakeCoinbaseWorld = async (input: {
     command: frontCommand,
     args: frontArguments,
   });
+  signal.throwIfAborted();
   const logFd = openSync(input.logPath, 'a', 0o600);
   let front: ChildProcess;
   try {
@@ -284,14 +296,15 @@ export const openFakeCoinbaseWorld = async (input: {
       front,
       pid: announced?.pid,
       elevate: input.elevate,
+      cleanupSignal: input.cleanupSignal,
       deadlineMilliseconds: input.stopDeadlineMilliseconds ?? stopTimeoutMilliseconds,
     });
   try {
-    announced = await waitForListening(front, input.signal);
+    announced = await waitForListening(front, signal);
     const port = announced.port;
     const caCertificatePem = readFileSync(tls.caCertificatePath, 'utf8');
     for (const host of fakeCoinbaseLiveHosts) {
-      await probeTls({ port, caCertificatePem, host, address: loopbackAddress });
+      await probeTls({ port, caCertificatePem, host, address: loopbackAddress, signal });
     }
     return {
       port,
