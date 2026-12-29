@@ -549,6 +549,9 @@ const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
     return { kind: 'shown', actionId, material: message.material, outcomes: message.outcomes };
   }
   if (message.type === 'error' && message.code === 'not-found') return { kind: 'gone', actionId };
+  if (message.type === 'error' && message.code === 'emergency-stop') {
+    return { kind: 'stopped', actionId };
+  }
   return { kind: 'unreadable', actionId };
 };
 

@@ -1660,6 +1660,60 @@ describe('messaging channel decisions', () => {
     expect(result.action.record.state).toBe('awaiting_approval');
   });
 
+  it.each([
+    ['holds it', recordSelfStop, 'emergency_stop'],
+    [
+      'ended it',
+      (harness: Harness, { record }: ActionRow) =>
+        harness.financial.write((context) =>
+          transitionAction(context, {
+            access: harness.financial.access,
+            actionId: record.id,
+            expectedVersion: record.version,
+            next: { state: 'cancelled', terminalCause: 'emergency_stop', pendingReason: null },
+            recordedAt: iso(financialStart),
+          }),
+        ),
+      'emergency_stop',
+    ],
+    [
+      'may hold it but cannot be read',
+      async (harness: Harness) => {
+        await recordSelfStop(harness);
+        await damageStopFacts(
+          harness.financial,
+          `UPDATE ${restrictionsTable} SET actor_kind = 'x'`,
+          [],
+        );
+      },
+      'reference_retired',
+    ],
+  ] as const)(
+    'answers a tap on a button that no longer works with the stop only when a stop surely %s',
+    async (_case, stop, answer) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const action = await harness.propose('late-edit');
+        const message = sentFor(await deliverOnce(harness), action);
+        await stop(harness, action);
+        await advanceClock(harness, 120_001);
+        await tapsOf(harness, []);
+        const taps = [];
+        for (const button of ['approve', 'reject'] as const) {
+          taps.push(
+            await tap(harness, {
+              reference: referenceOf(message, button),
+              messageId: message.messageId,
+            }),
+          );
+        }
+        return { taps, decisions: await decisionOutcomes(harness, action) };
+      });
+
+      expect(result).toEqual({ taps: [{ kind: answer }, { kind: answer }], decisions: [] });
+    },
+  );
+
   it('refuses an Approve tap beside a stop that cannot be read, and still applies the Reject tap behind it in the batch', async () => {
     const result = await withHarness(async (harness) => {
       await enableApprovals(harness);

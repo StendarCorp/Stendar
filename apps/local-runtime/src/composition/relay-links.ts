@@ -659,7 +659,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           case 'read':
             return answer(result.value);
           case 'not-found':
-            return Effect.succeed(errorMessage(requestId, 'not-found'));
+          case 'emergency-stop':
+            return Effect.succeed(errorMessage(requestId, result.kind));
           case 'relay-disabled':
           case 'unavailable':
             return Effect.succeed(errorMessage(requestId, 'unavailable'));

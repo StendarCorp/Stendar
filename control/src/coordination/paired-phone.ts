@@ -123,7 +123,7 @@ export type PairedPhoneChangeResult =
 
 export type PhoneRead<A> =
   | { readonly kind: 'read'; readonly value: A }
-  | { readonly kind: 'not-found' | 'relay-disabled' | 'unavailable' };
+  | { readonly kind: 'not-found' | 'emergency-stop' | 'relay-disabled' | 'unavailable' };
 
 export interface PairedPhoneReadPort {
   readonly listWaitingProposals: (input: {
@@ -929,9 +929,9 @@ export const makePairedPhonePrograms = (
           return { kind: 'not-found' };
         }
         const action = readActionRow(context, access, actionId);
-        const hold =
-          action === null ? null : stopHolding(context, { access, actionId: action.record.id });
-        if (action === null || hold?.kind !== 'free') return { kind: 'not-found' };
+        if (action === null) return { kind: 'not-found' };
+        const hold = stopHolding(context, { access, actionId: action.record.id });
+        if (hold.kind === 'held') return { kind: 'emergency-stop' };
         const read = materialOf(assignment.material);
         return read.kind === 'material'
           ? {

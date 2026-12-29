@@ -1713,7 +1713,7 @@ describe('what a paired phone may decide on a waiting proposal', () => {
     return read.value;
   };
 
-  it('neither lists nor shows a proposal that a stop holds, also after the resume, and shows a new one', async () => {
+  it('leaves a proposal that a stop holds out of the list and names the stop when it is opened, also after the resume, and shows a new one', async () => {
     const result = await withHarness(async (harness) => {
       const { channelId, phones } = harness;
       const held = await harness.propose('held');
@@ -1731,7 +1731,7 @@ describe('what a paired phone may decide on a waiting proposal', () => {
 
     expect(result).toMatchObject({
       listed: { kind: 'read', value: [{ actionId: result.freshId }] },
-      held: { kind: 'not-found' },
+      held: { kind: 'emergency-stop' },
       fresh: { kind: 'read' },
     });
   });

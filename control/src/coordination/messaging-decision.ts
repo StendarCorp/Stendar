@@ -1,4 +1,4 @@
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
+import { readActionRow, readStoredPlan, showingStop } from '../actions/assembly.js';
 import {
   consumeMessagingReference,
   listMessagingReferencesOnMessage,
@@ -31,7 +31,7 @@ import {
 } from '../lifecycle/assembly.js';
 import { TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS } from '../lifecycle/index.js';
 import type { TransactionContext } from '../resources/index.js';
-import type { AppendAudit } from './execution-start.js';
+import { hasBlockerCode, type AppendAudit } from './execution-start.js';
 import { expireActionWhenDue } from './expiry.js';
 import type {
   FinancialCoordinationAccess,
@@ -164,16 +164,20 @@ export const decideMessagingTap = (
     now,
   });
   if (reference.state === 'consumed') return decidedNothing('already_decided');
+  const action = readActionRow(context, access, reference.actionId);
   if (
     reference.state === 'retired' ||
     reference.runtimeInstanceId !== input.runtimeInstanceId ||
     reference.discontinuityCount !== discontinuityCount
   ) {
-    return decidedNothing('reference_retired');
+    const stopped =
+      action?.record.terminalCause === 'emergency_stop' ||
+      (action !== null &&
+        hasBlockerCode(showingStop(context, access)(action).blocker, ['EMERGENCY_STOP']));
+    return decidedNothing(stopped ? 'emergency_stop' : 'reference_retired');
   }
   if (messagingChannelPaused(channel)) return decidedNothing('not_allowed');
   if (Date.parse(reference.expiresAt) <= nowMilliseconds) return decidedNothing('approval_expired');
-  const action = readActionRow(context, access, reference.actionId);
   if (action === null) return decidedNothing('action_stale');
   if (action.record.state !== 'awaiting_approval') {
     const decision = readProposalDecision(context, { access, actionId: reference.actionId });

@@ -87,7 +87,7 @@ export type NotificationsView =
 
 export type OpenedProposal =
   | {
-      readonly kind: 'reading' | 'gone' | 'unanswered' | 'unreadable';
+      readonly kind: 'reading' | 'gone' | 'stopped' | 'unanswered' | 'unreadable';
       readonly actionId: string;
     }
   | {
@@ -673,6 +673,8 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
         return [paragraph('Reading the terms.')];
       case 'gone':
         return [paragraph('This proposal no longer waits for your decision.')];
+      case 'stopped':
+        return [paragraph(decisionFailure['emergency-stop'])];
       case 'unanswered':
         return [paragraph('Stendar did not answer.'), retry()];
       case 'unreadable':

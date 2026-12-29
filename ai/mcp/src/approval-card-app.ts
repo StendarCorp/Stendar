@@ -31,13 +31,13 @@ const show = (...nodes) => {
 const status = (text, kind) => element('p', 'status ' + kind, text);
 const RETRYABLE = ['not_sent', 'clock_uncertain', 'unknown'];
 const ENDED = ['emergency_stop', 'not_asking'];
-const outcomeOf = (card, next, outcomes) => {
+const outcomeOf = (card, outcomes) => {
   if (card && card.kind === 'decided') return { text: outcomes[card.outcome], kind: 'done', retry: false };
   if (card && card.kind === 'outcome_unknown') return { text: outcomes.outcome_unknown, kind: 'warn', retry: false };
-  if (card && card.kind === 'not_decided' && card.reason === 'above_cap' && next) return { text: outcomes.above_cap, kind: 'warn', retry: false };
+  if (card && card.kind === 'not_decided' && card.reason === 'above_cap') return { text: outcomes.above_cap, kind: 'warn', retry: false };
   if (card && card.kind === 'not_decided' && ENDED.includes(card.reason)) return { text: outcomes[card.reason], kind: 'warn', retry: false };
   if (card && card.kind === 'not_decided' && RETRYABLE.includes(card.reason)) return { text: outcomes.retry, kind: 'warn', retry: true };
-  return { text: next ? outcomes.not_decided : outcomes.nothing_decided, kind: 'warn', retry: false };
+  return { text: outcomes.not_decided, kind: 'warn', retry: false };
 };
 const answer = async (card, decision, buttons, shown) => {
   for (const button of buttons) button.disabled = true;
@@ -54,7 +54,7 @@ const answer = async (card, decision, buttons, shown) => {
       },
     });
     const structured = result && result.structuredContent;
-    outcome = outcomeOf(structured && structured.card, structured && structured.next, card.outcomes);
+    outcome = outcomeOf(structured && structured.card, card.outcomes);
   } catch {
     outcome = { text: card.outcomes.retry, kind: 'warn', retry: true };
   }

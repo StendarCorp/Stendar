@@ -245,7 +245,7 @@ const LIVE_CONTROL_BLOCKER_CODES: readonly unknown[] = [
   'VALUATION_WITHDRAWN',
 ];
 
-const hasBlockerCode = (blocker: ActionRow['blocker'], codes: readonly unknown[]): boolean =>
+export const hasBlockerCode = (blocker: ActionRow['blocker'], codes: readonly unknown[]): boolean =>
   blocker !== null &&
   typeof blocker === 'object' &&
   !Array.isArray(blocker) &&

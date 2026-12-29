@@ -93,7 +93,9 @@ import {
   type CardState,
   createCardVerifier,
   canBeDecided,
+  currentProposal,
   decideCommand,
+  isHeld,
   readCard,
   relayCardAnswer,
   returnedCard,
@@ -1435,10 +1437,6 @@ const humanStep = (command: string, guidance: string): NextStep => ({
   guidance,
 });
 
-const endedOnCard = (card: CardOutcome): boolean =>
-  card.kind === 'decided' ||
-  (card.kind === 'not_decided' && ['emergency_stop', 'not_asking'].includes(card.reason));
-
 const proposalNext = (
   proposal: z.infer<typeof actionProposeContract.output>,
   shownInApp = false,
@@ -1781,8 +1779,14 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     const relayed = await withRuntime(config, signal, async (client) => {
       const relay = await cardSession(client);
       const card = await relayCardAnswer({ relay, state, choice });
-      const asks = !endedOnCard(card) && (await readCard({ ...state, relay })).kind === 'ask';
-      return { card, next: asks ? proposalNext(state.proposal, shownInApp) : null };
+      if (card.kind === 'decided') return { card, next: null };
+      const current = await currentProposal(relay, state.proposal);
+      if (current.kind === 'unreadable') return { card, next: null };
+      const held = card.kind === 'not_decided' && isHeld(current.proposal);
+      return {
+        card: held ? { ...card, reason: 'emergency_stop' as const } : card,
+        next: proposalNext(current.proposal, shownInApp),
+      };
     });
     return 'card' in relayed
       ? relayed

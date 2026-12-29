@@ -1132,7 +1132,10 @@ describe('a paired phone session', () => {
   const establish = async (options: {
     readonly contacts: string[];
     readonly recentDecisions?: readonly RecentDecision[];
-    readonly decision?: Pick<PairedPhoneLinkPrograms, 'beginDecision' | 'decide'>;
+    readonly proposal?: Pick<
+      PairedPhoneLinkPrograms,
+      'readDecisionMaterial' | 'beginDecision' | 'decide'
+    >;
   }) => {
     const daemonKey = await StaticKey.generate();
     const phoneKey = await StaticKey.generate();
@@ -1148,7 +1151,7 @@ describe('a paired phone session', () => {
         readRuntimeToken: () => Effect.succeed(runtimeToken),
         listRecentDecisions: () =>
           Effect.succeed({ kind: 'read', value: [...(options.recentDecisions ?? [])] }),
-        ...options.decision,
+        ...options.proposal,
         recordContact: ({ contactedAt }) =>
           Effect.sync(() => {
             options.contacts.push(contactedAt);
@@ -1273,11 +1276,15 @@ describe('a paired phone session', () => {
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
-  it('tells the phone that an emergency stop holds the proposal, when it asks to decide and when it decides', async () => {
+  it('tells the phone that an emergency stop holds the proposal, when it asks to decide, when it decides and when it opens the proposal', async () => {
     const stopped = () => Effect.succeed({ kind: 'emergency_stop' } as const);
     const { send, answerAt, supervised } = await establish({
       contacts: [],
-      decision: { beginDecision: stopped, decide: stopped },
+      proposal: {
+        beginDecision: stopped,
+        decide: stopped,
+        readDecisionMaterial: () => Effect.succeed({ kind: 'emergency-stop' }),
+      },
     });
 
     await send({
@@ -1293,8 +1300,14 @@ describe('a paired phone session', () => {
       requestId: 'r2',
       challengeId: `ppc_${'0'.repeat(32)}`,
     });
+    await send({
+      version: 1,
+      type: 'read-decision-material',
+      requestId: 'r3',
+      actionId: `act_${'0'.repeat(32)}`,
+    });
 
-    for (const [index, requestId] of ['r1', 'r2'].entries()) {
+    for (const [index, requestId] of ['r1', 'r2', 'r3'].entries()) {
       expect(await answerAt(index + 1)).toEqual({
         kind: 'message',
         message: { version: 1, type: 'error', requestId, code: 'emergency-stop' },

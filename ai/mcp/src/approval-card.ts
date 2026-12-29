@@ -11,7 +11,7 @@ import {
   type McpServer,
   type ServerContext,
 } from '@modelcontextprotocol/server';
-import { actionProposeContract } from '@stendar/control/actions/operations';
+import { actionProposeContract, actionReadContract } from '@stendar/control/actions/operations';
 import {
   proposalCardActionSchema,
   proposalCardAnswerContract,
@@ -126,6 +126,10 @@ export type CardRead =
   | { readonly kind: 'not-asking' | 'no-longer-asking' }
   | { readonly kind: 'unreadable' };
 
+export type CurrentProposal =
+  | { readonly kind: 'read'; readonly proposal: Proposal }
+  | { readonly kind: 'unreadable' };
+
 export type ReturnedCard =
   | { readonly kind: 'card'; readonly state: CardState }
   | { readonly kind: 'no-card' }
@@ -207,7 +211,6 @@ const appOutcomeTexts = (actionId: string) => ({
   not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${posixWord(actionId)}\` to see where it stands.`,
   retry: 'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
   not_decided: `Nothing was decided. Decide with \`${decideCommand(actionId)}\` or in your messaging channel.`,
-  nothing_decided: `Nothing was decided. Run \`stendar actions show ${posixWord(actionId)}\` to see where this action stands.`,
 });
 
 const ClientFactsSchema = z.object({
@@ -280,6 +283,22 @@ export const canBeDecided = (
   proposal.kind === 'accepted' &&
   proposal.action.state === 'awaiting_approval' &&
   !stopCodes.has(proposal.action.blocker?.code ?? '');
+
+export const isHeld = (proposal: Proposal): boolean =>
+  proposal.kind === 'accepted' && proposal.action.blocker?.code === 'EMERGENCY_STOP';
+
+export const currentProposal = async (
+  relay: CardRelay,
+  proposal: Proposal,
+): Promise<CurrentProposal> => {
+  if (proposal.kind !== 'accepted') return { kind: 'unreadable' };
+  const read = await relay(actionReadContract, { actionId: proposal.action.id });
+  if (read.kind !== 'answered') return { kind: 'unreadable' };
+  const current = actionReadContract.output.safeParse(read.output);
+  return current.success && current.data.kind === 'visible'
+    ? { kind: 'read', proposal: { ...proposal, action: current.data.action } }
+    : { kind: 'unreadable' };
+};
 
 export const readCard = async (request: {
   readonly relay: CardRelay;

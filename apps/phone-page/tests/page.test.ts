@@ -1072,6 +1072,25 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('This proposal no longer waits for your decision.');
   }, 60_000);
 
+  it('names the stop when an opened proposal is held by one, and offers no decision', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    harness.stendar.refuse('read-decision-material', 'emergency-stop');
+
+    await harness.page.click(`[data-action-id="${actionId}"]`);
+    await harness.page.waitForText(
+      'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
+    );
+
+    const labels = (await buttonLabels(harness.page)) as string[];
+    expect(labels.filter((label) => ['Approve', 'Reject'].includes(label))).toEqual([]);
+  }, 60_000);
+
   it('reconnects when Stendar goes offline and comes back', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',

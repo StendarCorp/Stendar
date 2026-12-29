@@ -3329,18 +3329,17 @@ const cardServer = (
     readonly answerResponse?: ClientProtocolTransportResponse;
     readonly proposed?: ReturnType<typeof actionDto>;
     readonly read?: unknown;
-    readonly readAgain?: unknown;
+    readonly now?: unknown;
   } = {},
-) => {
-  let reads = 0;
-  return queryServer((request) => {
+) =>
+  queryServer((request) => {
     if (request.kind !== 'invoke') return undefined;
     switch (request.invocation.operation.operationId) {
       case 'action.propose':
         return normalized(acceptedProposal(options.proposed ?? awaitingCardAction, false));
+      case 'action.read':
+        return normalized(options.now ?? { kind: 'visible', action: awaitingCardAction });
       case 'authority.proposal-card.read':
-        reads += 1;
-        if (reads > 1 && options.readAgain !== undefined) return normalized(options.readAgain);
         if (options.read !== undefined) return normalized(options.read);
         return normalized({
           kind: 'asking',
@@ -3368,12 +3367,13 @@ const cardServer = (
         return undefined;
     }
   });
-};
 
 type CardReply = {
   readonly action: 'accept' | 'decline' | 'cancel';
   readonly content?: Readonly<Record<string, string>>;
 };
+
+const APPROVES = { action: 'accept', content: { decision: 'approve' } } as const;
 
 const appExtension = () => ({
   'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] },
@@ -3512,31 +3512,43 @@ describe('stendar_plan_propose approval card', () => {
     },
   );
 
-  it.each([
+  describe.each([
     ['dismissed', { action: 'cancel' }, {}],
-    [
-      'stale',
-      { action: 'accept', content: { decision: 'approve' } },
-      { answered: { kind: 'stale', action: cardAction('awaiting_approval') } },
-    ],
-    ['above_cap', { action: 'accept', content: { decision: 'approve' } }, { approve: 'above_cap' }],
-  ] as const)(
-    'names no decision after a %s card when the proposal no longer asks',
-    async (reason, reply, options) => {
-      const ready = cardServer({
-        ...options,
-        readAgain: { kind: 'not_asking', action: cardAction('awaiting_approval') },
-      });
-      const { client } = await connectCardClient(ready.config, reply);
+    ['unknown', APPROVES, { answered: { kind: 'unknown' } }],
+    ['stale', APPROVES, { answered: { kind: 'stale', action: cardAction('awaiting_approval') } }],
+    ['above_cap', APPROVES, { approve: 'above_cap' }],
+  ] as const)('after a card answer of %s', (reason, reply, options) => {
+    it.each([
+      ['still waits', awaitingCardAction, reason, DECIDE_STEP],
+      ['is held by a stop', heldAction(), 'emergency_stop', null],
+      [
+        'may be held by a stop that cannot be read',
+        heldAction({
+          blocker: { code: 'EMERGENCY_STOP_UNKNOWN', message: 'unknown', details: {} },
+        }),
+        reason,
+        null,
+      ],
+      ['ended', actionDto({ state: 'cancelled', terminalCause: 'approval_expired' }), reason, null],
+      ['cannot be read', null, reason, null],
+    ] as const)(
+      'takes the reason and the next step from the action when it %s',
+      async (_case, action, expected, next) => {
+        const ready = cardServer({
+          ...options,
+          now: action === null ? { kind: 'unknown' } : { kind: 'visible', action },
+        });
+        const { client } = await connectCardClient(ready.config, reply);
 
-      const result = await callPropose(client);
+        const result = await callPropose(client);
 
-      expect(result.structuredContent).toMatchObject({
-        next: null,
-        card: { kind: 'not_decided', reason },
-      });
-    },
-  );
+        expect(result.structuredContent).toMatchObject({
+          next,
+          card: { kind: 'not_decided', reason: expected },
+        });
+      },
+    );
+  });
 
   it('names where the human decides when the runtime finds the card stale', async () => {
     const ready = cardServer({
@@ -3614,12 +3626,19 @@ describe('stendar_plan_propose approval card', () => {
     'sends nobody to decide an action whose card answer is %s, on the form and in the app',
     async (kind) => {
       const answered = { kind, action: cardAction('awaiting_approval') };
-      const form = await connectCardClient(cardServer({ answered }).config, {
+      const now = {
+        kind: 'visible',
+        action:
+          kind === 'emergency_stop'
+            ? heldAction()
+            : actionDto({ state: 'cancelled', terminalCause: 'approval_expired' }),
+      };
+      const form = await connectCardClient(cardServer({ answered, now }).config, {
         action: 'accept',
         content: { decision: 'approve' },
       });
       const app = await connectCardClient(
-        cardServer({ answered }).config,
+        cardServer({ answered, now }).config,
         { action: 'cancel' },
         MODERN,
         APPS_ONLY,
@@ -4023,7 +4042,6 @@ describe('stendar_plan_propose approval card app', () => {
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
           not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
-          nothing_decided: `Nothing was decided. Run \`stendar actions show ${ACTION_ID}\` to see where this action stands.`,
         },
       });
       expect(textOf(result)).not.toContain(card.token);
@@ -4126,13 +4144,12 @@ describe('stendar_plan_propose approval card app', () => {
     ],
     [
       'stale',
-      `Nothing was decided. Run \`stendar actions show ${ACTION_ID}\` to see where this action stands.`,
+      `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
     ],
   ] as const)('says on the card page why an answer decided nothing: %s', async (kind, text) => {
     const { client } = await connectCardClient(
       cardServer({
         answered: { kind, action: cardAction('awaiting_approval') },
-        readAgain: { kind: 'unknown' },
       }).config,
       { action: 'cancel' },
       MODERN,
@@ -4145,6 +4162,27 @@ describe('stendar_plan_propose approval card app', () => {
 
     await vi.waitFor(() => expect(page.statusText()).toBe(text));
     expect(page.button('approve').disabled).toBe(true);
+  });
+
+  it('names the stop on the card page instead of offering another answer when card approvals are off and a stop holds the action', async () => {
+    const { client } = await connectCardClient(
+      cardServer({ answered: { kind: 'unknown' }, now: { kind: 'visible', action: heldAction() } })
+        .config,
+      { action: 'cancel' },
+      MODERN,
+      APPS_ONLY,
+    );
+    const page = openCardPage(client, await callPropose(client));
+    await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+    page.button('reject').click();
+
+    await vi.waitFor(() =>
+      expect(page.statusText()).toBe(
+        'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+      ),
+    );
+    expect(page.button('reject').disabled).toBe(true);
   });
 
   it('lets the human answer again on the card page when the answer never reached the runtime', async () => {

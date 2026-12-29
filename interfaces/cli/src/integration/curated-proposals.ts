@@ -261,6 +261,13 @@ const findListedProposal = (
     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
 
+const goneBy = (connection: CuratedConnection, actionId: string) =>
+  Effect.map(invoke(connection, actionReadContract.operationId, { actionId }), (read) =>
+    record(record(record(read)?.action)?.blocker)?.code === 'EMERGENCY_STOP'
+      ? 'emergency_stop'
+      : 'changed',
+  );
+
 const challengeMaterial = (
   actionId: string,
   item: RecordValue,
@@ -559,7 +566,8 @@ const decideProposal = (
       return report(runtime, proposalAssignmentsListContract, listed.result);
     }
     if (listed.kind === 'missing') {
-      output(runtime, { kind: 'unknown', actionId });
+      const reason = yield* goneBy(connection, actionId);
+      output(runtime, { kind: reason === 'changed' ? 'unknown' : reason, actionId });
       return 2;
     }
     if (listed.kind === 'unfinished') {
@@ -734,15 +742,9 @@ const reviewOne = (
   runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
   shown: WaitingProposal,
-  justListed: boolean,
 ): Effect.Effect<Reviewed, unknown> =>
   Effect.gen(function* () {
     const { actionId, material } = shown;
-    if (!justListed) {
-      const waiting = yield* currentAssignment(connection, shown);
-      if (waiting.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
-      if (waiting.kind !== 'current') return waiting;
-    }
     const answer = yield* answerProposal(runtime, {
       actionId,
       material,
@@ -754,7 +756,8 @@ const reviewOne = (
     if (answer.kind === 'stopped') return { kind: 'stopped', reason: 'stopped_by_person' };
     if (answer.kind === 'skipped') return { kind: 'skipped', reason: 'skipped' };
     const current = yield* currentAssignment(connection, shown);
-    if (current.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+    if (current.kind === 'changed')
+      return { kind: 'skipped', reason: yield* goneBy(connection, actionId) };
     if (current.kind !== 'current') return current;
     const begun = yield* beginDecision(connection, actionId, current.proposal.item);
     if (begun.kind === 'malformed') return begun;
@@ -763,7 +766,8 @@ const reviewOne = (
         return reviewedFrom(begun.result, actionId);
       }
       const reread = yield* currentAssignment(connection, shown);
-      if (reread.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+      if (reread.kind === 'changed')
+        return { kind: 'skipped', reason: yield* goneBy(connection, actionId) };
       if (reread.kind !== 'current') return reread;
       return { kind: 'stopped', reason: 'material_disagreement' };
     }
@@ -804,7 +808,7 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
     case 'skipped':
       return `Skipped ${actionId}. Nothing was decided.`;
     case 'changed':
-      return `Skipped ${actionId}: it changed or ended after this review listed it. Nothing was decided.`;
+      return `Skipped ${actionId}: it changed or ended after its terms were shown. Nothing was decided.`;
     case 'expired':
       return `Skipped ${actionId}: its decision challenge expired before the decision arrived. Nothing was decided.`;
     case 'policy_denied':
@@ -877,7 +881,7 @@ const reviewProposals = (
     if (total === 0) runtime.stderr.write('No proposals wait for your decision.\n');
     for (const [index, shown] of oldestFirst.entries()) {
       runtime.stderr.write(`\nProposal ${index + 1} of ${total}\n`);
-      const reviewed = yield* reviewOne(runtime, connection, shown, index === 0).pipe(
+      const reviewed = yield* reviewOne(runtime, connection, shown).pipe(
         Effect.catchIf(
           (cause): cause is InvocationOutcomeUnknown => cause instanceof InvocationOutcomeUnknown,
           (unknown) =>
