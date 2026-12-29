@@ -37,6 +37,7 @@ const hold: ScenarioModule = {
   phases: {
     mutation: async (context) => {
       writeFileSync(readyFile, `${context.daemonPid}\n`);
+      if (process.env.STENDAR_VERIFY_HARNESS_RESTART === '1') await context.restartDaemon();
       await new Promise((resolve) => {
         const timer = setInterval(() => {
           if (context.signal.aborted) {

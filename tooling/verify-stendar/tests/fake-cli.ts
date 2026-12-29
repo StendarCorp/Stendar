@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { waitForProcessGone } from '../dist/process-ownership.js';
+import { signalProcess } from '@stendar/control/resources/process-signal';
 
 import {
+  readDaemonRunRecord,
   readHostBootIdentity,
   readProcessStartTime,
   writeDaemonRunRecord,
@@ -78,7 +81,25 @@ const launch = (directory: string): number => {
 
 const creates = launcher[0] === 'setup';
 const restarts = launcher[0] === 'daemon' && launcher[1] === 'start';
-if ((!creates && !restarts) || stateDirectory === undefined) {
+const nested = stateDirectory?.endsWith('/custody-installation/state');
+if (nested && stateDirectory) {
+  process.env.STENDAR_LOCAL_RUNTIME_PORT = '0';
+  process.env.STENDAR_VERIFY_DAEMON_PID_FILE = join(stateDirectory, 'ready');
+  appendFileSync(join(stateDirectory, 'caches'), (process.env.NODE_COMPILE_CACHE ?? 'none') + '\n');
+}
+if (nested && stateDirectory && launcher[1] === 'stop') {
+  const result = readDaemonRunRecord(stateDirectory);
+  if (existsSync(join(stateDirectory, 'refuse-stop'))) process.exitCode = 4;
+  else if (
+    result.kind === 'present' &&
+    'pid' in result.record &&
+    !existsSync(join(stateDirectory, 'false-success'))
+  ) {
+    const child = { pid: result.record.pid, startTime: result.record.startTimeTicks };
+    signalProcess(child, 'SIGTERM');
+    if (!(await waitForProcessGone(child, 1000))) process.exitCode = 4;
+  }
+} else if ((!creates && !restarts) || stateDirectory === undefined) {
   process.stderr.write(`fake cli does not handle ${launcher.join(' ')}\n`);
   process.exitCode = 2;
 } else {
