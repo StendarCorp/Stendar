@@ -1,4 +1,5 @@
-import { execFile, type ExecException } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { addAbortListener } from 'node:events';
 import { aborted } from 'node:util';
 
 import { childExit, childRunning } from '@stendar/control/resources/process-signal';
@@ -26,12 +27,19 @@ export async function runExchangeHelper(
   cleanupSignal = signal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const completion = Promise.withResolvers<ExecException | null>();
-  const child = execFile(command, args, { signal }, (cause) => completion.resolve(cause));
+  const completion = Promise.withResolvers<Error | undefined>();
+  const child = spawn(command, args, { signal, stdio: 'ignore' });
+  child.once('error', completion.resolve);
+  const ended = () => completion.resolve(undefined);
+  child.once('exit', ended);
+  using _cancelled = signal && addAbortListener(signal, ended);
   const cause = await completion.promise;
-  if (cause === null) return;
   const cancelled = signal?.aborted === true;
-  const status = typeof cause.code === 'number' ? ` with exit code ${String(cause.code)}` : '';
+  if (!cancelled && cause === undefined && child.exitCode === 0) return;
+  const status =
+    child.pid !== undefined && child.exitCode !== null
+      ? ` with exit code ${String(child.exitCode)}`
+      : '';
   const reason = cancelled ? `${operation} was cancelled` : `${operation} failed${status}`;
   const failure = new Error(reason, { cause });
   if (child.pid === undefined || !childRunning(child)) throw reportExchangeFailure(failure);
@@ -43,5 +51,6 @@ export async function runExchangeHelper(
     `${reason}. The verifier could not confirm exit of fake Coinbase helper process ${String(child.pid)}`,
     { cause },
   );
+  child.unref();
   throw reportExchangeFailure(unresolved, [child.pid]);
 }

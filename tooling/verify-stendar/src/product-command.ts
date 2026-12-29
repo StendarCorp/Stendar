@@ -258,14 +258,23 @@ export async function runProductCommand(options: {
   else child.stdin!.end();
   let status: number | null | undefined;
   let output: string;
+  const completeStdout = () =>
+    child.stdout?.readableEnded === true &&
+    !child.stdout.errored &&
+    stdoutBytes <= maximumStdoutBytes;
   try {
     status = await Promise.race([closed.promise, failed.promise]);
     output = Buffer.concat(stdout).toString('utf8');
-    options.onClose?.(status, stdoutBytes <= maximumStdoutBytes ? output : undefined);
+    options.onClose?.(status, completeStdout() ? output : undefined);
     if (stop) await Promise.race([failed.promise, stop]);
   } catch (cause) {
     const exited = status !== undefined || child.exitCode !== null || child.signalCode !== null;
-    if (status === undefined && exited) options.onClose?.(child.exitCode, undefined);
+    if (status === undefined && exited) {
+      options.onClose?.(
+        child.exitCode,
+        completeStdout() ? Buffer.concat(stdout).toString('utf8') : undefined,
+      );
+    }
     child.unref();
     for (const stream of child.stdio) stream?.destroy();
     options.onUnfinished?.(exited ? undefined : child.pid, overflow);

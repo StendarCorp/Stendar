@@ -153,6 +153,16 @@ const resultKind = (stdout: string): unknown => {
 
 const daemonRunState = (stdout: string): unknown => fieldOf(lastJsonLine(stdout), 'runState');
 
+const reportedRunState = (stdout: string) => {
+  const state = daemonRunState(stdout);
+  return state === 'running' ||
+    state === 'locked' ||
+    state === 'stopped' ||
+    state === 'never_started'
+    ? state
+    : 'an unrecognized state';
+};
+
 const failureCodeOf = (stdout: string): unknown =>
   fieldOf(fieldOf(lastJsonLine(stdout), 'result'), 'code');
 
@@ -277,7 +287,7 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
         ? passed('daemon-locked-start-without-passphrase')
         : failed(
             'daemon-locked-start-without-passphrase',
-            `a locked start exited ${String(locked.status)} and left ${String(daemonRunState(whileLocked.stdout))}`,
+            `a locked start exited ${String(locked.status)} and left ${reportedRunState(whileLocked.stdout)}`,
           ),
       pipedUnlock.status === rejectionExitCode &&
       daemonRunState(afterPipedUnlock.stdout) === 'locked' &&
@@ -286,7 +296,7 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
         ? passed('daemon-unlock-refuses-piped-passphrase')
         : failed(
             'daemon-unlock-refuses-piped-passphrase',
-            `a piped unlock exited ${String(pipedUnlock.status)} and left ${String(daemonRunState(afterPipedUnlock.stdout))}`,
+            `a piped unlock exited ${String(pipedUnlock.status)} and left ${reportedRunState(afterPipedUnlock.stdout)}`,
           ),
       wrong.status === rejectionExitCode &&
       wrong.stderr.includes(rejectedUnlockMessage) &&
