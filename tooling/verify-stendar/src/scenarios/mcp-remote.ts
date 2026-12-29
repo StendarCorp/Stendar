@@ -9,9 +9,10 @@ import { CREDENTIAL_ID_PATTERN, CREDENTIAL_SECRET_PREFIX } from '@stendar/contro
 import { AGENT_REMOTE_TOKEN_PATTERN, AGENT_REMOTE_TOKEN_PREFIX } from '@stendar/control/lifecycle';
 import { z } from 'zod';
 
+import { failureDetail, reportedFailure } from '../failure-detail.js';
 import { delay } from '../bounded-io.js';
 import { inheritedProcessEnvironment } from '../process-environment.js';
-import type { ProductCommandResult } from '../product-command.js';
+import { phaseChildren, type ProductCommandResult } from '../product-command.js';
 import { failed, localRuntimeBindings, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
@@ -328,6 +329,9 @@ const startServer = async (input: {
   readonly cwd: string;
   readonly signal: AbortSignal;
 }): Promise<RunningServer> => {
+  const phase = phaseChildren.getStore();
+  const signal = phase ? AbortSignal.any([input.signal, phase.signal]) : input.signal;
+  signal.throwIfAborted();
   const child: ChildProcessWithoutNullStreams = spawn(
     input.launcher,
     ['--credential', remoteName, '--listen', '127.0.0.1:0'],
@@ -337,8 +341,11 @@ const startServer = async (input: {
   const exited = new Promise<'exited'>((done) => {
     child.once('close', () => done('exited'));
   });
-  const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+  const shutdown = async () => {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
+      await exited;
+      return;
+    }
     child.kill('SIGTERM');
     const grace = new AbortController();
     const outcome = await Promise.race([
@@ -350,7 +357,13 @@ const startServer = async (input: {
     child.kill('SIGKILL');
     await exited;
   };
-  addAbortListener(input.signal, () => void stop());
+  let stopping: Promise<void> | undefined;
+  const stop = () => (stopping ??= shutdown());
+  phase?.children.add({ close: stop, pids: () => [child.pid] });
+  const listener = addAbortListener(signal, () => {
+    void stop().catch(() => undefined);
+  });
+  void exited.then(() => listener[Symbol.dispose]());
   const errored = new Promise<Error>((done) => {
     child.once('error', done);
   });
@@ -367,16 +380,21 @@ const startServer = async (input: {
     listened,
     errored,
     exited,
-    delay(startupBudgetMs, AbortSignal.any([budget.signal, input.signal])).then(
-      () => 'timeout' as const,
-    ),
+    delay(startupBudgetMs, AbortSignal.any([budget.signal, signal])).then(() => 'timeout' as const),
   ]);
   budget.abort();
   if (outcome instanceof URL) return { url: outcome, log: () => log, stop };
   await stop();
-  if (outcome instanceof Error) throw outcome;
-  if (outcome === 'exited') throw new Error(`stendar-mcp-http exited before it listened\n${log}`);
-  throw new Error(`stendar-mcp-http did not start\n${log}`);
+  if (outcome instanceof Error)
+    throw reportedFailure('stendar-mcp-http could not start', { cause: outcome });
+  const status = child.exitCode;
+  const exit = status === null ? 'ended without an exit code' : 'exited ' + String(status);
+  const detail = 'stendar-mcp-http ' + exit + ' before it listened';
+  throw reportedFailure(
+    outcome === 'exited' ? detail : 'stendar-mcp-http startup timed out. ' + detail,
+    { cause: log },
+    status,
+  );
 };
 
 const capabilitiesCall = async (url: URL, token: string | undefined): Promise<unknown> => {
@@ -434,7 +452,7 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
   if (release === undefined) return notReached('the run named no installed release');
   const home = dirname(dirname(release.bin));
   if (join(home, '.local', 'bin') !== release.bin) {
-    return notReached(`${release.bin} is not the .local/bin directory of a home`);
+    return notReached('the installed release is not in the .local/bin directory of a home');
   }
   const bindings = localRuntimeBindings({
     scratchRoot: context.scratchRoot,
@@ -518,8 +536,9 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
       doctor,
     };
   } catch (error) {
-    context.writeEvidence(artifacts.server, server?.log() ?? String(error));
-    return notReached(`stendar-mcp-http could not be driven: ${String(error)}`);
+    const detail = failureDetail(error, 'stendar-mcp-http could not be driven');
+    context.writeEvidence(artifacts.server, server?.log() ?? detail);
+    return notReached(detail);
   } finally {
     await server?.stop();
     rmSync(unitPath, { force: true });

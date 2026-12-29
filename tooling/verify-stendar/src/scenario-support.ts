@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 
-import { reportedFailure } from './failure-detail.js';
+import { reportedFailure, failureDetail, failedCommandStatus } from './failure-detail.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
 import type { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';
@@ -213,6 +213,12 @@ export function createScenarioTools(options: {
         ...(exitTimeoutMs === undefined ? {} : { exitTimeoutMs }),
         ...(onOutput === undefined ? {} : { onOutput }),
         signal: options.signal,
+      }).catch((cause: unknown) => {
+        throw reportedFailure(
+          failureDetail(cause, 'The terminal interaction failed'),
+          { cause },
+          failedCommandStatus(cause),
+        );
       });
     },
     runCli: async (args, input) => {

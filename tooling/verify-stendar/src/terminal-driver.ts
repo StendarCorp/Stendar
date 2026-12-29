@@ -35,6 +35,14 @@ export interface TerminalResult {
   readonly transcript: string;
 }
 
+const earlyExits = new WeakMap<Error, TerminalResult>();
+
+export function terminalExitBeforePrompt(error: unknown) {
+  return error instanceof Error && error.cause instanceof Error
+    ? earlyExits.get(error.cause)
+    : undefined;
+}
+
 export const defaultScriptCommand = 'script';
 
 export function utilLinuxScriptAvailable(scriptCommand: string): boolean {
@@ -259,17 +267,20 @@ export async function driveTerminal(options: {
             `${failure.message}; ${signalFailure.message}`,
           );
     }
-    if (next < options.steps.length) {
-      const printed = reportedTailOf(Buffer.concat(stdout).toString('utf8'));
-      throw new Error(
-        `${missingPrompt('before the command exited').message}; stdout ended with ${printed}`,
-      );
-    }
-    return {
+    const result = {
       status,
       stdout: Buffer.concat(stdout).toString('utf8'),
       transcript: transcript(),
     };
+    if (next < options.steps.length) {
+      const printed = reportedTailOf(result.stdout);
+      const error = new Error(
+        `${missingPrompt('before the command exited').message}; stdout ended with ${printed}`,
+      );
+      if (next === 0 && status !== null && status !== 0) earlyExits.set(error, result);
+      throw error;
+    }
+    return result;
   } catch (cause) {
     if (status === undefined || !(cause instanceof Error)) throw cause;
     const outcome = status === null ? 'ended without an exit code' : 'exited ' + String(status);

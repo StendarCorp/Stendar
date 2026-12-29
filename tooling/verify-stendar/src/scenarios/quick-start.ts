@@ -8,7 +8,11 @@ import type { ProductCommandResult } from '../product-command.js';
 import { failed, fileText, parsedJson, verdict } from '../scenario-support.js';
 import { failureDetail } from '../failure-detail.js';
 import { InstalledOutputs, releaseStamp, resultField } from './release-install.js';
-import type { TerminalResult, TerminalStep } from '../terminal-driver.js';
+import {
+  terminalExitBeforePrompt,
+  type TerminalResult,
+  type TerminalStep,
+} from '../terminal-driver.js';
 import type {
   InstalledRelease,
   InvariantResult,
@@ -124,37 +128,39 @@ const runPrompted = async (
   args: readonly string[],
   steps: readonly TerminalStep[],
 ): Promise<TerminalResult> => {
-  return walk.outputs.capture(() =>
-    walk.context.runTerminal({
-      command: 'stendar',
-      args,
-      environment: userEnvironment(walk),
-      steps,
-    }),
-  );
+  return walk.outputs.capture(async () => {
+    try {
+      return await walk.context.runTerminal({
+        command: 'stendar',
+        args,
+        environment: userEnvironment(walk),
+        steps,
+      });
+    } catch (cause) {
+      const refusal = terminalExitBeforePrompt(cause);
+      if ((args[0] === 'mcp' || args[0] === 'doctor') && refusal && clockUncertain(refusal))
+        return refusal;
+      throw cause;
+    }
+  });
 };
 
-const clockUncertainCode = 'CLOCK_UNCERTAIN';
-
-const clockUncertain = (outcome: TerminalResult | Error): boolean =>
-  outcome instanceof Error
-    ? outcome.message.includes(clockUncertainCode)
-    : resultField(outcome.stdout, 'code') === clockUncertainCode;
+const clockUncertain = (outcome: TerminalResult): boolean =>
+  outcome.status === 2 &&
+  resultField(outcome.stdout, 'kind') === 'command-failed' &&
+  resultField(outcome.stdout, 'code') === 'CLOCK_UNCERTAIN';
 
 const retryWhileClockUncertain = async (
   context: ScenarioContext,
   run: () => Promise<TerminalResult>,
 ): Promise<TerminalResult> => {
   const deadline = Date.now() + clockRetryDeadlineMs;
-  const attempt = (): Promise<TerminalResult | Error> =>
-    run().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
-  let outcome = await attempt();
+  let outcome = await run();
   while (clockUncertain(outcome) && Date.now() < deadline && !context.signal.aborted) {
     await delay(clockRetryPauseMs, context.signal);
     context.signal.throwIfAborted();
-    outcome = await attempt();
+    outcome = await run();
   }
-  if (outcome instanceof Error) throw outcome;
   return outcome;
 };
 
@@ -378,16 +384,17 @@ const walkThrough = async (
   release: InstalledRelease,
   layout: QuickStartHome,
 ): Promise<readonly InvariantResult[]> => {
+  const outputs = new InstalledOutputs();
   const walk: Walk = {
     context,
     release,
     layout,
-    version: releaseStamp(release, layout.home).version,
+    version: await releaseStamp(context, release, layout.home, outputs),
     secrets: {
       login: `quick start login ${randomBytes(18).toString('base64url')}`,
       unlock: `quick start unlock ${randomBytes(18).toString('base64url')}`,
     },
-    outputs: new InstalledOutputs(),
+    outputs,
     installation: context.trackInstalledHome(layout.home, 'quick-start-daemon-restart'),
   };
   context.rememberSecret(walk.secrets.login);

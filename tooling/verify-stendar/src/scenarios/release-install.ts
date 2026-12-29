@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -15,7 +14,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 
-import { failureDetail } from '../failure-detail.js';
+import { failureDetail, reportedFailure } from '../failure-detail.js';
 import { processCommandLine } from '../process-ownership.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, passed, unparsed, verdict } from '../scenario-support.js';
@@ -67,22 +66,35 @@ const freshHome = (context: ScenarioContext, name: string): HomeLayout => {
   return homeLayout(home);
 };
 
-export const releaseStamp = (
+export const releaseStamp = async (
+  context: ScenarioContext,
   release: InstalledRelease,
   home: string,
-): { readonly version: string; readonly commit: string } => {
-  const printed = execFileSync(release.program, ['--version'], {
-    encoding: 'utf8',
-    env: { HOME: home, PATH: installPath, LANG: 'C.UTF-8' },
-    timeout: stampBoundMilliseconds,
-  });
-  const stamped = releaseStampLine.exec(printed.split('\n')[0] ?? '');
+  outputs: InstalledOutputs,
+): Promise<string> => {
+  const printed = await outputs.capture(() =>
+    context.runProduct(
+      release.program,
+      ['--version'],
+      { HOME: home, PATH: installPath, LANG: 'C.UTF-8' },
+      stampBoundMilliseconds,
+    ),
+  );
+  if (printed.status !== 0)
+    throw reportedFailure(
+      printed.status === null
+        ? 'stendar --version ended without an exit code'
+        : 'stendar --version exited ' + String(printed.status),
+      { cause: printed },
+      printed.status,
+    );
+  const stamped = releaseStampLine.exec(printed.stdout.split('\n')[0] ?? '');
   const version = stamped?.[1];
   const commit = stamped?.[2];
   if (version === undefined || commit === undefined) {
-    throw new Error(`${release.program} --version printed no release stamp`);
+    throw reportedFailure('stendar --version printed no release stamp');
   }
-  return { version, commit };
+  return version;
 };
 
 const nextVersion = (version: string): string => {
@@ -212,18 +224,18 @@ const olderVersionRefusal = async (
   context: ScenarioContext,
   release: InstalledRelease,
   outputs: InstalledOutputs,
+  version: string,
 ): Promise<InvariantResult> => {
   const id = 'release-install-refuses-older';
   const layout = freshHome(context, 'release-older-home');
-  const stamp = releaseStamp(release, layout.home);
-  const newerVersion = nextVersion(stamp.version);
+  const newerVersion = nextVersion(version);
   try {
     const newer = await runRecorded(context, outputs, {
       command: join(release.root, 'bin', 'stendar'),
       args: ['install'],
       home: layout.home,
     });
-    renameSync(join(layout.releases, stamp.version), join(layout.releases, newerVersion));
+    renameSync(join(layout.releases, version), join(layout.releases, newerVersion));
     rmSync(layout.current, { force: true });
     symlinkSync(join('releases', newerVersion), layout.current);
     const older = await runRecorded(context, outputs, {
@@ -236,18 +248,18 @@ const olderVersionRefusal = async (
       JSON.stringify({ newer: commandRecord(newer), older: commandRecord(older) }),
     );
     return verdict(id, [
-      ...(newer.status === 0 ? [] : [`installing ${stamp.version} exited ${String(newer.status)}`]),
+      ...(newer.status === 0 ? [] : [`installing ${version} exited ${String(newer.status)}`]),
       ...(older.status === rejectionExitCode &&
       resultField(older.stdout, 'kind') === 'install-refused' &&
       resultField(older.stdout, 'reason') === 'older-version'
         ? []
-        : [`installing ${stamp.version} over ${newerVersion} exited ${String(older.status)}`]),
+        : [`installing ${version} over ${newerVersion} exited ${String(older.status)}`]),
       ...(existsSync(layout.current) &&
       realpathSync(layout.current) === realpathSync(join(layout.releases, newerVersion))
         ? []
         : ['current no longer points at the newer release']),
-      ...(existsSync(join(layout.releases, stamp.version))
-        ? [`the refused ${stamp.version} release was copied`]
+      ...(existsSync(join(layout.releases, version))
+        ? [`the refused ${version} release was copied`]
         : []),
     ]);
   } finally {
@@ -274,12 +286,12 @@ export class InstalledOutputs {
   private readonly printed: string[] = [];
   private complete = true;
 
-  async capture<T extends { readonly stdout: string; readonly stderr?: string }>(
-    action: () => Promise<T>,
-  ): Promise<T> {
+  async capture<
+    T extends { readonly stdout: string; readonly stderr?: string; readonly transcript?: string },
+  >(action: () => Promise<T>): Promise<T> {
     try {
       const result = await action();
-      this.printed.push(result.stdout, result.stderr ?? '');
+      this.printed.push(result.stdout, result.stderr ?? result.transcript ?? '');
       return result;
     } catch (cause) {
       this.complete = false;
@@ -320,12 +332,12 @@ const releaseLifecycle = async (
   release: InstalledRelease,
   layout: HomeLayout,
 ): Promise<readonly InvariantResult[]> => {
-  const { version } = releaseStamp(release, layout.home);
+  const outputs = new InstalledOutputs();
+  const version = await releaseStamp(context, release, layout.home, outputs);
   const login = `verify login ${randomBytes(18).toString('base64url')}`;
   const unlock = `verify unlock ${randomBytes(18).toString('base64url')}`;
   context.rememberSecret(login);
   context.rememberSecret(unlock);
-  const outputs = new InstalledOutputs();
   const source = join(release.root, 'bin', 'stendar');
   const installation = context.trackInstalledHome(
     layout.home,
@@ -384,7 +396,7 @@ const releaseLifecycle = async (
       ]),
     );
 
-    results.push(await olderVersionRefusal(context, release, outputs));
+    results.push(await olderVersionRefusal(context, release, outputs, version));
 
     const linked = join(layout.bin, 'stendar');
     const setup = await installation.observe('setup', () =>
