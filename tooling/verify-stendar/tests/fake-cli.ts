@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { waitForProcessGone } from '../dist/process-ownership.js';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 
 import {
+  daemonRunRecordPath,
   readDaemonRunRecord,
   readHostBootIdentity,
   readProcessStartTime,
@@ -65,6 +66,10 @@ const launch = (directory: string): number => {
     startedAt: new Date().toISOString(),
     end: failed ? { kind: 'failed_to_start', reason: 'untyped' } : { kind: 'started' },
   });
+  if (process.env.STENDAR_VERIFY_FAKE_RECORD_FAILURE === (creates ? 'setup' : 'restart')) {
+    writeFileSync(daemonRunRecordPath(directory), 'private invalid record');
+    return 4;
+  }
   if (exited) child.ref();
   if (failed || fault === 'error after start') return 4;
   if (fault === 'late success') {

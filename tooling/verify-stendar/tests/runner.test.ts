@@ -6655,116 +6655,152 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
-  it.each(['stubborn', 'cooperative', 'unannounced wrapper', 'certificate pipe'])(
-    'allows another mount only after a failed opening was cleaned up, %s',
-    async (mode) => {
-      const wrapper = mode === 'unannounced wrapper';
-      const certificate = mode === 'certificate pipe';
-      const stubborn = mode === 'stubborn';
-      const unresolved = stubborn || wrapper;
-      const evidence = temporaryDirectory();
-      const pidFile = join(evidence, 'front.pid');
-      const launcher = join(evidence, 'wrapper.sh');
-      writeFileSync(launcher, '"$@" </dev/null &\nread line\nexit 0\n');
-      const programPath = join(evidence, 'front.mjs');
-      writeFileSync(
-        programPath,
-        [
-          "import { writeFileSync } from 'node:fs';",
-          stubborn ? "process.on('SIGTERM', () => undefined);" : '',
-          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
-          'setTimeout(() => undefined, 15000);',
-        ].join('\n'),
-      );
-      let attempts = 0;
-      const result = await runVerifier(
-        {
-          ...groupInput(packageRoot, evidence, temporaryDirectory()),
-          requiredEndStates: [],
-          scenarios: [
-            verificationScenario('peer', ['peer'], async () => [passed('peer')]),
-            ...['first', 'second'].map(
-              (name): ScenarioModule => ({
-                ...scenario(name, [name], async () => [passed(name)]),
-                daemon: {
-                  kind: 'production-entry-fake-coinbase',
-                  coinbaseConfiguration: coinbaseConfiguration(),
-                },
-              }),
-            ),
-          ],
-        },
-        {
-          capability: () => ({ kind: 'available', elevate: wrapper ? ['/bin/sh', launcher] : [] }),
-          open: async (input) => {
-            attempts++;
-            if (attempts > 1) throw new Error('private exchange error');
-            if (certificate) {
-              const helper = temporaryDirectory();
-              writeFileSync(
-                join(helper, 'openssl'),
-                '#!/bin/sh\nsleep 8 & echo $! > ' +
-                  JSON.stringify(pidFile) +
-                  '\necho private-helper >&2; exit 7\n',
-                { mode: 0o700 },
-              );
-              vi.stubEnv('PATH', helper + ':' + (process.env.PATH ?? ''));
-              try {
-                return await openFakeCoinbaseWorld({ ...input, port: 0, programPath });
-              } finally {
-                vi.unstubAllEnvs();
-              }
+  it.each([
+    'stubborn',
+    'cooperative',
+    'unannounced wrapper',
+    'certificate pipe',
+    'close stubborn',
+    'close cooperative',
+  ])('allows another mount only after a failed opening was cleaned up, %s', async (mode) => {
+    const wrapper = mode === 'unannounced wrapper';
+    const certificate = mode === 'certificate pipe';
+    const closing = mode.startsWith('close ');
+    const stubborn = mode.endsWith('stubborn');
+    const unresolved = stubborn || wrapper;
+    const evidence = temporaryDirectory();
+    const pidFile = join(evidence, 'front.pid');
+    const launcher = join(evidence, 'wrapper.sh');
+    writeFileSync(launcher, '"$@" </dev/null &\nread line\nexit 0\n');
+    const programPath = join(evidence, 'front.mjs');
+    writeFileSync(
+      programPath,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        stubborn ? "process.on('SIGTERM', () => undefined);" : '',
+        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        'setTimeout(() => undefined, 15000);',
+      ].join('\n'),
+    );
+    let attempts = 0;
+    const result = await runVerifier(
+      {
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        requiredEndStates: [],
+        scenarios: [
+          verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+          ...['first', 'second'].map(
+            (name): ScenarioModule => ({
+              ...scenario(name, [name], async () => [passed(name)]),
+              daemon: {
+                kind: 'production-entry-fake-coinbase',
+                coinbaseConfiguration: coinbaseConfiguration(),
+              },
+            }),
+          ),
+        ],
+      },
+      {
+        capability: () => ({ kind: 'available', elevate: wrapper ? ['/bin/sh', launcher] : [] }),
+        open: async (input) => {
+          attempts++;
+          if (attempts > 1) throw new Error('private exchange error');
+          if (certificate) {
+            const helper = temporaryDirectory();
+            writeFileSync(
+              join(helper, 'openssl'),
+              '#!/bin/sh\nsleep 8 & echo $! > ' +
+                JSON.stringify(pidFile) +
+                '\necho private-helper >&2; exit 7\n',
+              { mode: 0o700 },
+            );
+            vi.stubEnv('PATH', helper + ':' + (process.env.PATH ?? ''));
+            try {
+              return await openFakeCoinbaseWorld({ ...input, port: 0, programPath });
+            } finally {
+              vi.unstubAllEnvs();
             }
-            const controller = new AbortController();
-            const opening = openFakeCoinbaseWorld({
-              ...input,
-              signal: controller.signal,
-              port: 0,
-              programPath,
-              stopDeadlineMilliseconds: 200,
+          }
+          if (closing) {
+            const close = fs.closeSync;
+            const spy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+              const fail = realpathSync('/proc/self/fd/' + String(fd)) === input.logPath;
+              close(fd);
+              if (fail) throw new Error('private exchange log failure ' + input.logPath);
             });
-            const abort = waitForPid(pidFile).then((pid) => {
-              remember(pid);
-              controller.abort();
-            });
-            const [world] = await Promise.all([opening, abort]);
-            return world;
-          },
-          launch: () => {
-            throw new Error('unexpected launch');
-          },
+            syncBuiltinESMExports();
+            try {
+              return await openFakeCoinbaseWorld({
+                ...input,
+                port: 0,
+                programPath,
+                stopDeadlineMilliseconds: 1000,
+              });
+            } finally {
+              spy.mockRestore();
+              syncBuiltinESMExports();
+            }
+          }
+          const controller = new AbortController();
+          const opening = openFakeCoinbaseWorld({
+            ...input,
+            signal: controller.signal,
+            port: 0,
+            programPath,
+            stopDeadlineMilliseconds: 200,
+          });
+          const abort = waitForPid(pidFile).then((pid) => {
+            remember(pid);
+            controller.abort();
+          });
+          const [world] = await Promise.all([opening, abort]);
+          return world;
         },
-      );
-      const pid = readPid(pidFile);
-      if (certificate) {
-        remember(pid);
-        const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
-        expect(detail).toContain('certificate preparation failed with exit code 7');
-        expectLaunchReports(evidence, 'first', 'first', detail, ['private-helper', pidFile]);
-      }
-      expect(processRunning(pid)).toBe(unresolved || certificate);
-      expect(result.exitCode).toBe(1);
-      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
-      expect(attempts).toBe(unresolved ? 1 : 2);
-      expect(result.summary.cleanup).toBe(unresolved ? 'unresolved-launch' : 'released');
-      if (stubborn) expect(result.summary.leftRunning).toContain(pid);
-      if (wrapper) {
-        expect(result.summary.leftRunning).toEqual([]);
-        const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
-        expect(detail).toContain('stopped before the fake Coinbase exchange listened');
-        expect(detail).toContain('could not confirm exchange process exit');
-        expectLaunchReports(evidence, 'first', 'first', detail, [launcher]);
-      }
-      expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
-        includedInEvidence: unresolved ? null : false,
-      });
-      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
-        unresolved ? 'incomplete daemon cleanup' : 'the fake Coinbase exchange did not open',
-      );
-      for (const file of ['summary.json', 'manifest.json', 'second.result.json'])
-        expect(readFileSync(join(evidence, file), 'utf8')).not.toContain('private exchange error');
-    },
-  );
+        launch: () => {
+          throw new Error('unexpected launch');
+        },
+      },
+    );
+    const pid = readPid(pidFile);
+    if (closing) {
+      remember(pid);
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(result.summary.leftRunning ?? []).toEqual(stubborn ? [pid] : []);
+      expect(detail).toContain('could not close the exchange log');
+      if (stubborn) expect(detail).toContain('did not end after a termination signal');
+      expectLaunchReports(evidence, 'first', 'first', detail, [
+        'private exchange log failure',
+        evidence,
+      ]);
+    }
+    if (certificate) {
+      remember(pid);
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('certificate preparation failed with exit code 7');
+      expectLaunchReports(evidence, 'first', 'first', detail, ['private-helper', pidFile]);
+    }
+    expect(processRunning(pid)).toBe(unresolved || certificate);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+    expect(attempts).toBe(unresolved ? 1 : 2);
+    expect(result.summary.cleanup).toBe(unresolved ? 'unresolved-launch' : 'released');
+    if (stubborn) expect(result.summary.leftRunning).toContain(pid);
+    if (wrapper) {
+      expect(result.summary.leftRunning).toEqual([]);
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('stopped before the fake Coinbase exchange listened');
+      expect(detail).toContain('could not confirm exchange process exit');
+      expectLaunchReports(evidence, 'first', 'first', detail, [launcher]);
+    }
+    expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
+      includedInEvidence: unresolved ? null : false,
+    });
+    expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
+      unresolved ? 'incomplete daemon cleanup' : 'the fake Coinbase exchange did not open',
+    );
+    for (const file of ['summary.json', 'manifest.json', 'second.result.json'])
+      expect(readFileSync(join(evidence, file), 'utf8')).not.toContain('private exchange error');
+  });
 
   it('blocks verification launches when the production daemon cannot be released', async () => {
     const evidence = temporaryDirectory();
@@ -7426,8 +7462,12 @@ describe('verify-stendar verification launch groups', () => {
         expect(before).toMatchObject({ kind: 'present', record: { pid: initial } });
         if ('observation' in failure) expect(rejected).toBe(replacement);
         const stale = fault === 'stale record';
-        if (stale) expect(readDaemonRunRecord(state)).toEqual(before);
-        else
+        if (stale) {
+          expect(readDaemonRunRecord(state)).toEqual(before);
+          const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+          expect(detail).toContain('no new readable record');
+          expectLaunchReports(evidence, 'restart', 'stopped', detail, [scratch, evidence]);
+        } else
           expect(readDaemonRunRecord(state)).toMatchObject({
             kind: 'present',
             record: { pid: replacement },
@@ -7715,6 +7755,66 @@ describe('verify-stendar verification launch groups', () => {
       } finally {
         remember(observed);
         for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
+  it.each(['setup', 'restart'])(
+    'retains a rejected %s with both an unreadable record and a blocked launcher log',
+    async (mode) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const signals = join(evidence, 'signals');
+      const log = join(evidence, 'daemon.stdout.log');
+      const setup = mode === 'setup';
+      if (setup) mkdirSync(log);
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          daemonEnvironment: {
+            STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+            STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+            STENDAR_VERIFY_FAKE_RECORD_FAILURE: mode,
+          },
+          scenarios: [
+            scenario('first', ['ready'], async (context) => {
+              fs.renameSync(log, join(evidence, 'setup.log'));
+              mkdirSync(log);
+              await context.restartDaemon();
+              return [passed('ready')];
+            }),
+            verificationScenario('next', ['next'], async () => [passed('next')]),
+          ],
+        });
+        await expect.poll(() => readEnvironmentLog(launches).length).toBe(setup ? 1 : 2);
+        const launched = readEnvironmentLog(launches);
+        expect(launched.every((row) => !row.config)).toBe(true);
+        expect(processRunning(Number(launched.at(-1)?.pid))).toBe(true);
+        if (setup) expect(existsSync(signals)).toBe(false);
+        else
+          expect(readFileSync(signals, 'utf8').trim()).toBe('SIGTERM ' + String(launched[0]?.pid));
+        expect(readDaemonRunRecord(join(scratch, 'state')).kind).toBe('unreadable');
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+          'incomplete daemon cleanup',
+        );
+        const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+        expect(detail).toContain(
+          setup ? 'stendar setup exited 4' : 'stendar daemon start exited 4',
+        );
+        expect(detail).toContain('could not record the launcher log');
+        expect(detail).toContain('daemon record is unreadable');
+        expectLaunchReports(evidence, 'first', 'ready', detail, [
+          scratch,
+          evidence,
+          'private invalid record',
+          'EISDIR',
+        ]);
+      } finally {
+        for (const { pid } of readEnvironmentLog(launches)) remember(pid);
       }
     },
   );
