@@ -1233,7 +1233,7 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
 function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const { state, signal } = run;
   let current: string | undefined;
-  let pendingLaunch: LaunchReport | undefined;
+  let latestLaunch: { report: LaunchReport; published: boolean } | undefined;
   let publicationFailure: Error | undefined;
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
@@ -1247,9 +1247,9 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let phase = new AbortController();
   let children = new Set<PhaseChild>();
   let running: Promise<readonly InvariantResult[]> | undefined;
-  const retainPendingLaunch = () => {
-    if (!pendingLaunch) return;
-    const failure = pendingLaunch.failure();
+  const retainLaunch = (cleanup = false) => {
+    if (!latestLaunch || (latestLaunch.published && !cleanup)) return;
+    const failure = latestLaunch.report.failure();
     failures.set(failure.message, failure);
   };
   const tools = (context: ScenarioContext, scenario: string): ScenarioContext => {
@@ -1259,12 +1259,13 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     return {
       ...context,
       writeEvidence: (name, body) => {
-        const launch = pendingLaunch;
-        pendingLaunch = undefined;
+        const launch = latestLaunch?.published === false ? latestLaunch.report : undefined;
         try {
           write(name, body);
+          if (latestLaunch) latestLaunch.published = true;
         } catch (cause) {
           if (launch) {
+            latestLaunch = undefined;
             const reason = failureDetail(cause, 'The verifier could not write evidence');
             publicationFailure = reportedFailure(reason + '. ' + launch.failure().message, {
               cause,
@@ -1290,7 +1291,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       action,
     );
     return running.catch((cause: unknown) => {
-      retainPendingLaunch();
+      retainLaunch();
       throw cause;
     });
   };
@@ -1349,7 +1350,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           : 'Nested installation command',
     );
     let confirmedRetry = false;
-    if (launch) pendingLaunch = undefined;
+    if (launch) latestLaunch = undefined;
     if (launch && previous.kind === 'unreadable') {
       state.blockLaunches();
       report.note('previousRecord');
@@ -1421,7 +1422,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           if (missing && report.exitStatus !== undefined) report.note('missingRecord');
           if (unconfirmed) report.note('nestedCleanup');
         }
-        pendingLaunch = result ? report : undefined;
+        if (result) latestLaunch = { report, published: false };
         if (result && report.failed && (!rejected || missing || unconfirmed)) {
           const failure = report.failure();
           failures.set(failure.message, failure);
@@ -1448,6 +1449,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
       failures.set(failure.message, failure);
+      if (stop) retainLaunch(true);
       if (home !== undefined && result) return result;
       if (failures.size === 1) throw failure;
       throw reportedFailure([...failures.keys()].join('. '), {
@@ -1531,8 +1533,10 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
               ? 'Installed restart'
               : 'Installed intermediate stop',
         );
+        if (operation !== 'stop') latestLaunch = undefined;
         const previous = snapshot();
         if (previous.kind === 'unreadable') {
+          if (operation === 'stop') retainLaunch(true);
           state.blockLaunches();
           report.note('previousRecord');
           const failure = report.failure();
@@ -1575,11 +1579,12 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
             }
           }
           if (!result || report.failed) {
+            if (operation === 'stop') retainLaunch(true);
             const error = report.failure();
             failures.set(error.message, error);
             throw error;
           }
-          pendingLaunch = report;
+          latestLaunch = { report, published: false };
           return result;
         } finally {
           active = undefined;
@@ -1621,7 +1626,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     children = new Set();
     running = undefined;
     settling = undefined;
-    pendingLaunch = undefined;
+    latestLaunch = undefined;
     publicationFailure = undefined;
     failures.clear();
   };
@@ -1664,7 +1669,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       }
     }
     if (publicationFailure) failures.set(publicationFailure.message, publicationFailure);
-    if (failures.size > 0 || signal.aborted) retainPendingLaunch();
+    if (failures.size > 0 || signal.aborted) retainLaunch();
     if (failures.size === 0) return undefined;
     const detail = [...failures.keys()].join('. ');
     if (incompleteCleanup(state) !== undefined) state.cleanupDetails.add(detail);
@@ -1679,7 +1684,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   };
   const results = async (rows: readonly InvariantResult[]) => {
     const failed = rows.some((row) => row.status === 'failed');
-    if (failed) retainPendingLaunch();
+    if (failed) retainLaunch();
     const detail = await finish();
     if (detail === undefined) return rows;
     if (!installedStop && !failed) throw reportedFailure(detail);

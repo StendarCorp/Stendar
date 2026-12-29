@@ -173,6 +173,14 @@ export async function runProductCommand(options: {
     stop ??= terminateChild(child, failed.reject);
   };
   const expired = () => failed.reject(new Error('command cleanup deadline expired'));
+  let streamDeadline: NodeJS.Timeout | undefined;
+  const boundStreams = () => {
+    streamDeadline = setTimeout(() => {
+      terminate();
+      void stop?.then(expired);
+    }, terminationGraceMs);
+  };
+  child.once('exit', boundStreams);
   using _deadline =
     options.cleanupSignal === undefined
       ? undefined
@@ -265,6 +273,8 @@ export async function runProductCommand(options: {
   } finally {
     stopping?.[Symbol.dispose]();
     if (timeout !== undefined) clearTimeout(timeout);
+    child.off('exit', boundStreams);
+    clearTimeout(streamDeadline);
   }
   if (overflow) {
     throw new Error(commandOutputLimitDetail);
