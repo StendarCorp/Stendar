@@ -2916,7 +2916,13 @@ describe('verify-stendar installed build', () => {
         expect(result.summary.cleanup).toBe(
           mode.includes('stop') ? 'unresolved-launch' : 'released',
         );
-        if (mode === 'normal' || mode.includes('write') || mode.includes('stop'))
+        if (mode.includes('write')) {
+          const id = 'daemon-restart-requires-unlock';
+          const detail =
+            result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+          expect(detail).toContain('could not inspect or redact all evidence');
+          expectLaunchReports(evidence, module.name, id, detail, [scratch]);
+        } else if (mode === 'normal' || mode === 'stop')
           expect(result.summary.scenarios[0]?.invariants).toContainEqual(
             passed('daemon-restart-requires-unlock'),
           );

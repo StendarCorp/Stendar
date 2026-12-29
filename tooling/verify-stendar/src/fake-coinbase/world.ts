@@ -158,13 +158,13 @@ export const stopFront = async (input: {
     const report = exchangeReport(cause);
     if (report?.pids) throw cause;
     throw exchangeError(
-      `the fake Coinbase exchange ${report?.detail ?? 'stop command failed'} for process ${String(input.pid)}. End that process to free the HTTPS port.`,
+      `the fake Coinbase exchange ${report?.detail ?? 'stop command failed'} for process ${String(input.pid)}.`,
       cause,
     );
   }
   if (!(await frontExited())) {
     throw exchangeError(
-      `the fake Coinbase exchange did not end after a kill of process ${String(input.pid)}. End that process to free the HTTPS port.`,
+      `the fake Coinbase exchange did not end after a kill of process ${String(input.pid)}.`,
     );
   }
 };
@@ -227,12 +227,21 @@ function unreleasedFront(
     detail = `${opening}. Cleanup failed because ${cleanup}`;
   }
   const failure = new AggregateError(errors, detail, { cause: errors[0] });
-  const pids = [
-    front.exitCode === null && front.signalCode === null ? front.pid : undefined,
+  const pids = new Set([
+    front.pid,
     announced?.pid,
     ...errors.flatMap((error) => exchangeReport(error)?.pids ?? []),
-  ];
-  return reportExchangeFailure(failure, [...new Set(pids.filter((pid) => pid !== undefined))]);
+  ]);
+  const survivors = [...pids].filter((pid): pid is number => {
+    if (pid === undefined) return false;
+    if (pid === front.pid && (front.exitCode !== null || front.signalCode !== null)) return false;
+    try {
+      return processMayRun(pid);
+    } catch {
+      return true;
+    }
+  });
+  return reportExchangeFailure(failure, survivors);
 }
 
 export const openFakeCoinbaseWorld = async (input: {

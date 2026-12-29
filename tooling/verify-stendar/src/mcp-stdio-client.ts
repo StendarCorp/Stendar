@@ -174,10 +174,10 @@ function detachedStdioTransport(input: {
           transport.onerror?.(error);
         });
         started.once('spawn', () => resolve());
-        void managed.closed.then(() => {
+        started.once('exit', () => {
           if (child === started) child = undefined;
-          transport.onclose?.();
         });
+        void managed.closed.then(() => transport.onclose?.());
         started.stdin.on('error', (error) => transport.onerror?.(error));
         started.stderr.on('data', input.onStderr);
         started.stdout.on('data', (chunk: Buffer) => {
