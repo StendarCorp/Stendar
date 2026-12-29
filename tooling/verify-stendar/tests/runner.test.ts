@@ -1896,6 +1896,7 @@ describe('verify-stendar installed build', () => {
         'followup and stop',
         'failed setup',
         'false stop',
+        'unreadable stop',
         'slow stop',
         'setup write',
         'setup write and stop',
@@ -1926,6 +1927,7 @@ describe('verify-stendar installed build', () => {
       });
       const survives = ![
         'released',
+        'unreadable stop',
         'terminal restart',
         'setup write',
         'setup write and stop',
@@ -1948,6 +1950,7 @@ describe('verify-stendar installed build', () => {
       const scratch = temporaryDirectory();
       const command = join(evidence, 'stop');
       const called = join(evidence, 'called');
+      const unreadableStop = mode === 'unreadable stop';
       const echo = mode === 'prompt echo';
       let login = '';
       const failedWrite = mode.includes(' write');
@@ -2025,6 +2028,11 @@ describe('verify-stendar installed build', () => {
           '  daemon) if [ "$2" = start ]; then echo private-terminal >&2; exit 8; fi',
           '    if [ "$2" = stop ]; then',
           '    echo "$HOME" >> ' + JSON.stringify(called),
+          unreadableStop
+            ? '    echo private-record > "' +
+              daemonRunRecordPath('$HOME/.local/state/stendar') +
+              '"'
+            : '',
           mode === 'slow stop'
             ? '    echo $$ > ' + JSON.stringify(stopping) + '; trap "" TERM; exec sleep 16'
             : mode === 'failed setup'
@@ -2335,13 +2343,32 @@ describe('verify-stendar installed build', () => {
         return;
       }
       expect(readFileSync(called, 'utf8')).toBe(
-        (home + '\n').repeat(mode === 'false stop' ? 2 : 1),
+        (home + '\n').repeat(mode === 'false stop' || unreadableStop ? 2 : 1),
       );
       expect(processRunning(Number(child?.pid))).toBe(survives);
       if (mode === 'unpublished') {
         expect(result.summary.cleanup).toBe('unresolved-launch');
         expect(result.summary.cleanupDetail).toContain('no new readable record');
         expect(readJsonRecord(join(evidence, 'manifest.json')).cleanup).toBe('unresolved-launch');
+        return;
+      }
+      if (unreadableStop) {
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        expect(result.summary.leftRunning).toEqual([]);
+        expect(processRunning(Number(child?.pid))).toBe(false);
+        expect(launches).toEqual(['setup']);
+        const key = name + '-secrets-unprinted';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
+        expect(detail).toContain(
+          'Installed intermediate stop exited 0. The new daemon record is unreadable',
+        );
+        expect(detail).toContain(
+          'Installed home stop exited 0. The previous daemon record is unreadable. The new daemon record is unreadable',
+        );
+        expect(detail).toContain('installed daemon shutdown was not confirmed');
+        expectLaunchReports(evidence, name, key, detail, [home, passphrase, 'private-record']);
         return;
       }
       if (mode === 'false stop' || mode === 'failed setup') {
@@ -3809,6 +3836,14 @@ describe('verify-stendar installed build', () => {
       const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
       expect(detail).toContain('Nested installation command exited 2');
       expect(detail).toContain('cleanup could not be confirmed');
+      if (record === 'unreadable') {
+        expect(detail).toContain(
+          'Nested installation command exited 2. The new daemon record is unreadable',
+        );
+        expect(detail).toContain(
+          'Nested installation stop exited 0. The previous daemon record is unreadable. The new daemon record is unreadable',
+        );
+      }
       expectLaunchReports(evidence, 'outer', 'nested', detail, [scratch, 'fake daemon']);
     },
   );
@@ -6652,6 +6687,98 @@ describe('verify-stendar verification launch groups', () => {
         'ENOTDIR',
       ]);
       expect(result.summary.cleanup).toBe(exchange ? 'not-acquired' : 'unresolved-launch');
+    },
+  );
+
+  it.each(
+    ['missing', 'invalid'].flatMap((launcher) =>
+      ['close', 'append', 'both'].map((fault) => ({ launcher, fault })),
+    ),
+  )(
+    'preserves the $launcher exchange launcher and $fault log failures',
+    async ({ launcher, fault }) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const target = join(evidence, 'front.coinbase.log');
+      const open = fs.openSync;
+      const close = fs.closeSync;
+      let first: number | undefined;
+      let opened = false;
+      let closed = false;
+      let refused = false;
+      const opening = vi
+        .spyOn(fs, 'openSync')
+        .mockImplementation((...args: Parameters<typeof open>) => {
+          if (args[0] !== target) return open(...args);
+          if (opened && fault !== 'close' && !refused) {
+            refused = true;
+            throw new Error('private append failure ' + target);
+          }
+          const fd = open(...args);
+          if (!opened) first = fd;
+          opened = true;
+          return fd;
+        });
+      const closing = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        close(fd);
+        if (fd !== first) return;
+        first = undefined;
+        closed = true;
+        if (fault !== 'append') throw new Error('private close failure ' + target);
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = await runVerifier(
+          {
+            ...groupInput(packageRoot, evidence, scratch),
+            requiredEndStates: [],
+            scenarios: [
+              {
+                ...scenario('front', ['front'], async () => [passed('front')]),
+                daemon: {
+                  kind: 'production-entry-fake-coinbase',
+                  coinbaseConfiguration: coinbaseConfiguration(),
+                },
+              },
+            ],
+          },
+          {
+            capability: () => ({
+              kind: 'available',
+              elevate: [launcher === 'missing' ? join(scratch, 'private-unavailable') : ''],
+            }),
+            open: openFakeCoinbaseWorld,
+            launch: () => {
+              throw new Error('unexpected daemon launch');
+            },
+          },
+        );
+        const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.cleanup).toBe('not-acquired');
+        expect(result.refusedSignals).toEqual([]);
+        expect(result.summary.leftRunning ?? []).toEqual([]);
+        expect(closed).toBe(true);
+        expect(detail).toContain('exchange could not be started');
+        if (fault !== 'append') expect(detail).toContain('could not close the exchange log');
+        if (fault !== 'close') {
+          expect(refused).toBe(true);
+          expect(detail).toContain('could not write the exchange log');
+          expect(readFileSync(target, 'utf8')).toBe('');
+        } else expect(readFileSync(target, 'utf8')).toContain('front-failed');
+        expectLaunchReports(evidence, 'front', 'front', detail, [
+          scratch,
+          evidence,
+          'private-unavailable',
+          'private append',
+          'private close',
+          'ENOENT',
+        ]);
+      } finally {
+        opening.mockRestore();
+        closing.mockRestore();
+        syncBuiltinESMExports();
+      }
     },
   );
 
