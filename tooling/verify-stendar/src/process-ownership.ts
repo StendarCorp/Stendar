@@ -8,6 +8,8 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 
+import { delay } from './bounded-io.js';
+
 export type ProcessIdentity = RecordedProcess;
 
 export type { ProcessFileRead };
@@ -43,13 +45,13 @@ export function processCommandLine(pid: number): readonly string[] | undefined {
 export async function waitForProcessGone(
   owned: ProcessIdentity,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (signal?.aborted === true) break;
     if (!processRunning(owned)) return true;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
+    await delay(25, signal);
   }
   return !processRunning(owned);
 }

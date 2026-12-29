@@ -104,6 +104,9 @@ function createEvidenceWriter(evidenceRoot: string): (name: string, body: string
   };
 }
 
+export const cliCompileCache = (scratchRoot: string, enabled = false) =>
+  enabled ? { NODE_COMPILE_CACHE: join(scratchRoot, 'cli-compile-cache') } : {};
+
 export function createScenarioTools(options: {
   readonly root: string;
   readonly scratchRoot: string;
@@ -121,6 +124,7 @@ export function createScenarioTools(options: {
   readonly installedRelease?: InstalledRelease;
   readonly secrets: string[];
   readonly scriptCommand: string;
+  readonly runCliInInstallation: ScenarioContext['runCliInInstallation'];
   readonly restartDaemon: ScenarioContext['restartDaemon'];
   readonly enrollThroughDescriptor?: ScenarioContext['enrollThroughDescriptor'];
   readonly readVenueRecord?: ScenarioContext['readVenueRecord'];
@@ -131,9 +135,7 @@ export function createScenarioTools(options: {
   const writeEvidence = createEvidenceWriter(options.evidenceRoot);
   const cliEnv: NodeJS.ProcessEnv = {
     ...inheritedProcessEnvironment(),
-    ...(options.cacheCli === true
-      ? { NODE_COMPILE_CACHE: join(options.scratchRoot, 'cli-compile-cache') }
-      : {}),
+    ...cliCompileCache(options.scratchRoot, options.cacheCli),
     ...localRuntimeBindings({
       scratchRoot: options.scratchRoot,
       startupNonce: options.startupNonce,
@@ -214,29 +216,7 @@ export function createScenarioTools(options: {
       return result.stdout;
     },
     runCliResult: runResult,
-    runCliInInstallation: async ({ installation, args, input, inputDescriptor }) => {
-      if (!evidenceNamePattern.test(installation)) {
-        throw new Error(`invalid installation name ${installation}`);
-      }
-      const installationRoot = join(options.scratchRoot, installation);
-      for (const name of ['config', 'state', 'cli-state']) {
-        mkdirSync(join(installationRoot, name), { recursive: true, mode: 0o700 });
-      }
-      return runProductCommand({
-        command: options.cli.command,
-        args: cliArgs(args),
-        cwd: options.root,
-        env: {
-          ...inheritedProcessEnvironment(),
-          ...localRuntimeBindings({ scratchRoot: installationRoot, startupNonce: randomUUID() }),
-        },
-        input,
-        ...(inputDescriptor === undefined
-          ? {}
-          : { descriptor: { kind: 'input' as const, content: inputDescriptor } }),
-        signal: options.signal,
-      });
-    },
+    runCliInInstallation: options.runCliInInstallation,
     startCli: (args, { input, inputDescriptor }) => {
       let stdout = '';
       const result = runProductCommand({

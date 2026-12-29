@@ -1711,7 +1711,7 @@ describe('verify-stendar verification launch groups', () => {
             await released.promise;
             if (name === 'd') controller.abort();
             const interrupted = Promise.withResolvers<void>();
-            const listener = addAbortListener(context.signal, interrupted.resolve);
+            const listener = addAbortListener(context.signal, () => interrupted.resolve());
             await interrupted.promise;
             listener[Symbol.dispose]();
             return [passed(name)];
@@ -1742,7 +1742,11 @@ describe('verify-stendar verification launch groups', () => {
       ...baseInput(packageRoot, evidence, temporaryDirectory()),
       scenarioNames: ['beta'],
       scenarios: [
-        scenario('alpha', ['a'], async () => [passed('a')]),
+        scenario('alpha', ['a'], async (context) => {
+          const detail = 'registered "diagnostic" value';
+          context.rememberSecret(detail);
+          return [{ ...passed('a'), detail }];
+        }),
         scenario('beta', ['b'], async () => [passed('b')], ['alpha']),
       ],
     });
@@ -1751,7 +1755,7 @@ describe('verify-stendar verification launch groups', () => {
     expect(existsSync(join(evidence, 'alpha.result.json'))).toBe(true);
     expect(readJsonRecord(join(evidence, 'alpha.result.json'))).toEqual({
       name: 'alpha',
-      invariants: [passed('a')],
+      invariants: [{ ...passed('a'), detail: '[redacted]' }],
     });
   });
 
