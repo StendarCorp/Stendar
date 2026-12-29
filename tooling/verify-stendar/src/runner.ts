@@ -56,6 +56,7 @@ import {
   type DescriptorAdmission,
 } from './descriptor-enrollment.js';
 import { runProductCommand, type ProductCommandResult } from './product-command.js';
+import { LaunchReport } from './launch-report.js';
 import {
   ownershipMatches,
   processCommandLine,
@@ -71,8 +72,8 @@ import {
   type HostRedirectCapability,
 } from './fake-coinbase/privilege.js';
 import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
-import { exchangeError, exchangeReport } from './fake-coinbase/helper.js';
-import { namespaceDaemonLaunch, namespaceExitDetail } from './fake-coinbase/namespace-daemon.js';
+import { exchangeReport } from './fake-coinbase/helper.js';
+import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
 import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
@@ -273,6 +274,19 @@ function readCliRecord(directory: string): ReadDaemonRunRecord {
     return readDaemonRunRecord(directory);
   } catch {
     return { kind: 'unreadable' };
+  }
+}
+
+function readNamespacePid(file: string) {
+  try {
+    const pid = Number(readFileSync(file, 'utf8').trim());
+    return Number.isSafeInteger(pid) && pid > 0
+      ? { kind: 'recorded' as const, pid }
+      : { kind: 'invalid' as const };
+  } catch (cause) {
+    return cause instanceof Error && 'code' in cause && cause.code === 'ENOENT'
+      ? { kind: 'absent' as const, cause }
+      : { kind: 'unreadable' as const, cause };
   }
 }
 
@@ -1204,7 +1218,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       const launchInNamespace = async (
         startupNonce: string,
         start: DaemonStart,
-      ): Promise<DaemonHandle> => {
+        report: LaunchReport,
+      ): Promise<DaemonHandle | undefined> => {
         const namespace = group.namespace;
         if (namespace === undefined) {
           throw new Error('this group runs no daemon in a fake Coinbase mount namespace');
@@ -1281,34 +1296,41 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             env: inheritedProcessEnvironment(),
             signal: start.signal,
           });
-          appendFileSync(
-            join(run.evidenceRoot, `${group.logName}.launcher.log`),
-            `${launched.stdout}${launched.stderr}`,
-            { mode: 0o600 },
-          );
-          if (launched.status !== 0) throw exchangeError(namespaceExitDetail(launched.status));
-          const pid = Number(readFileSync(pidFile, 'utf8').trim());
-          if (!Number.isSafeInteger(pid) || pid <= 0) {
-            throw exchangeError('the namespace launcher recorded no daemon pid');
+          report.complete(launched, join(run.evidenceRoot, group.logName));
+          if (launched.status !== 0) return undefined;
+          const record = readNamespacePid(pidFile);
+          switch (record.kind) {
+            case 'recorded':
+              pendingPid = record.pid;
+              break;
+            case 'absent':
+              return report.note('absentPid', record.cause);
+            case 'invalid':
+              return report.note('invalidPid');
+            case 'unreadable':
+              return report.note('unreadablePid', record.cause);
           }
-          pendingPid = pid;
+          const { pid } = record;
+          if (report.failed) return undefined;
           const startTime = await waitForStartTime(pid, start.signal, readStartTime);
           if (!present(startTime)) {
-            throw exchangeError('daemon start time was not proved');
+            return report.note('startTime');
           }
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
           if (entry === undefined) {
-            throw exchangeError(
-              'the daemon in the mount namespace does not run the expected entry',
-            );
+            return report.note('unexpectedEntry');
           }
           if (connected !== undefined) {
             admission = admitThroughDescriptor(await connected);
           }
           return handle(pid, startTime, startupNonce, entry);
         } finally {
-          admissionServer?.close();
-          rmSync(admissionSocketPath, { force: true });
+          try {
+            admissionServer?.close();
+            rmSync(admissionSocketPath, { force: true });
+          } catch (cause) {
+            report.note('admissionCleanup', cause);
+          }
         }
       };
       const launchThroughCli = async (
@@ -1316,6 +1338,9 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         start: DaemonStart,
       ): Promise<DaemonHandle> => {
         const launcher = start.kind === 'create' ? setupArguments : daemonStartArguments;
+        const report = new LaunchReport(
+          start.kind === 'create' ? 'stendar setup' : 'stendar daemon start',
+        );
         state.unresolved = true;
         const directory = join(group.scratchRoot, 'state');
         const previous = readCliRecord(directory);
@@ -1342,23 +1367,15 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             state.unresolved = false;
           }
         }
-        appendFileSync(join(run.evidenceRoot, `${group.logName}.stdout.log`), result.stdout, {
-          mode: 0o600,
-        });
-        appendFileSync(join(run.evidenceRoot, `${group.logName}.stderr.log`), result.stderr, {
-          mode: 0o600,
-        });
+        report.complete(result, join(run.evidenceRoot, group.logName));
         if (result.status !== 0) {
-          if (start.kind === 'restart' && start.signal.aborted)
-            throw new Error('stendar daemon start timed out');
-          if (launched?.end.kind === 'started' && confirmedExit(launched.pid))
+          if (start.kind === 'restart' && start.signal.aborted) report.note('restartTimeout');
+          else if (launched?.end.kind === 'started' && confirmedExit(launched.pid))
             pendingPid = undefined;
-          throw new Error(
-            `stendar ${start.kind === 'create' ? 'setup' : 'daemon start'} exited ${String(result.status)}`,
-          );
+        } else if (launched?.end.kind !== 'started') {
+          report.note('missingRecord');
         }
-        if (launched?.end.kind !== 'started')
-          throw new Error('the launcher provided no new readable record of a started daemon');
+        if (report.failed || !launched) throw report.failure();
         const startTime = readStartTime(launched.pid);
         if (startTime === undefined || startTime !== launched.startTimeTicks) {
           throw new Error('daemon start time was not proved');
@@ -1371,11 +1388,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       };
       const reconcileNamespace = async (directory: string, startupNonce: string) => {
         if (pendingPid === undefined) {
-          const file = join(directory, 'daemon.pid');
-          if (!existsSync(file)) return;
-          const pid = Number(readFileSync(file, 'utf8').trim());
-          if (!Number.isSafeInteger(pid) || pid <= 0) return;
-          pendingPid = pid;
+          const record = readNamespacePid(join(directory, 'daemon.pid'));
+          if (record.kind === 'unreadable') throw record.cause;
+          if (record.kind !== 'recorded') return;
+          pendingPid = record.pid;
         }
         const pid = pendingPid;
         if (processMayRun(pid)) {
@@ -1404,29 +1420,26 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           case 'production-entry':
           case 'production-entry-own-installation':
             return launchThroughCli(startupNonce, start);
-          case 'production-entry-fake-coinbase':
+          case 'production-entry-fake-coinbase': {
+            const report = new LaunchReport('namespace');
             try {
-              const daemon = await launchInNamespace(startupNonce, start);
-              state.unresolved = false;
-              return daemon;
-            } catch (cause) {
-              const detail =
-                exchangeReport(cause)?.detail ??
-                'the fake Coinbase namespace launcher could not run';
-              if (state.unresolved && group.namespace) {
-                try {
-                  await reconcileNamespace(group.namespace.directory, startupNonce);
-                } catch (cleanup) {
-                  const failure = new AggregateError(
-                    [cause, cleanup],
-                    `${detail}. The verifier could not confirm daemon cleanup`,
-                    { cause },
-                  );
-                  throw failure;
-                }
+              const daemon = await launchInNamespace(startupNonce, start, report);
+              if (daemon && !report.failed) {
+                state.unresolved = false;
+                return daemon;
               }
-              throw new Error(detail, { cause });
+            } catch (cause) {
+              report.note('startup', cause);
             }
+            if (state.unresolved && group.namespace) {
+              try {
+                await reconcileNamespace(group.namespace.directory, startupNonce);
+              } catch (cause) {
+                report.note('daemonCleanup', cause);
+              }
+            }
+            throw report.failure();
+          }
           case 'verification-entry':
             return launchVerificationEntry(startupNonce, start);
         }
