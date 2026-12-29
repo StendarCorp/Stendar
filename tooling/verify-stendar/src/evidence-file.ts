@@ -8,6 +8,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
   unlinkSync,
   type Stats,
 } from 'node:fs';
@@ -76,11 +77,14 @@ function checkIdentity(expected: Stats | undefined, file: Stats | undefined): vo
   if (expected?.dev !== file?.dev || expected?.ino !== file?.ino) throw new Error(denied);
 }
 
-function openOutput(path: string, expected: Stats | undefined, append: boolean) {
+type EvidenceMode = 'replace' | 'append' | 'shared-append';
+
+function openOutput(path: string, expected: Stats | undefined, mode: EvidenceMode) {
   const flags =
     constants.O_NOFOLLOW |
     constants.O_NONBLOCK |
-    (append ? constants.O_WRONLY | constants.O_APPEND : constants.O_WRONLY) |
+    (mode === 'append' ? constants.O_RDWR : constants.O_WRONLY) |
+    (mode === 'replace' ? 0 : constants.O_APPEND) |
     (expected ? 0 : constants.O_CREAT | constants.O_EXCL);
   const fd = openSync(path, flags, 0o600);
   try {
@@ -103,7 +107,7 @@ function openOutput(path: string, expected: Stats | undefined, append: boolean) 
 export function openEvidenceLog(path: string) {
   try {
     checkWritable(path);
-    return openOutput(path, current(path), true);
+    return openOutput(path, current(path), 'shared-append');
   } catch (cause) {
     throw new Error(denied, { cause });
   }
@@ -112,13 +116,18 @@ export function openEvidenceLog(path: string) {
 function pendingWrite(
   path: string,
   output: ReturnType<typeof openOutput>,
-  length: number,
+  mode: EvidenceMode,
+  contents: string | Uint8Array,
+  written: number,
 ): PendingWrite {
   const { fd, file } = output;
+  const length = mode === 'replace' ? 0 : file.size;
+  const attempted = mode === 'append' ? Buffer.from(contents) : undefined;
   let released = false;
   const release = (): boolean => {
     if (released) return false;
     released = true;
+    attempted?.fill(0);
     try {
       output[Symbol.dispose]();
       return true;
@@ -128,23 +137,38 @@ function pendingWrite(
   };
   try {
     const snapshot = fstatSync(fd, { bigint: true });
+    const unchanged = () => {
+      const now = fstatSync(fd, { bigint: true });
+      return (
+        now.size === snapshot.size &&
+        now.ctimeNs === snapshot.ctimeNs &&
+        now.mtimeNs === snapshot.mtimeNs
+      );
+    };
     const recover = (): 'confirmed' | 'unconfirmed' => {
       try {
-        const now = fstatSync(fd, { bigint: true });
-        if (
-          snapshot.size !== now.size ||
-          snapshot.ctimeNs !== now.ctimeNs ||
-          snapshot.mtimeNs !== now.mtimeNs ||
-          now.size < BigInt(length)
-        )
-          return 'unconfirmed';
+        if (mode === 'shared-append') return 'unconfirmed';
         checkIdentity(file, checkFile(fstatSync(fd)));
         checkIdentity(file, current(path));
+        if (attempted) {
+          if (snapshot.size !== BigInt(length) + BigInt(written)) return 'unconfirmed';
+          const tail = Buffer.alloc(written);
+          try {
+            if (
+              readSync(fd, tail, 0, written, length) !== written ||
+              !tail.equals(attempted.subarray(0, written))
+            )
+              return 'unconfirmed';
+          } finally {
+            tail.fill(0);
+          }
+        }
+        if (!unchanged()) return 'unconfirmed';
         try {
           ftruncateSync(fd, length);
         } catch {
-          const safe = length === 0 ? '[redacted]' : readFileSync(path).subarray(0, length);
-          return redactEvidenceFile(path, file, safe, true) ? 'confirmed' : 'unconfirmed';
+          if (mode !== 'replace') return 'unconfirmed';
+          return redactEvidenceFile(path, file, '[redacted]', true) ? 'confirmed' : 'unconfirmed';
         }
         fsyncSync(fd);
         return 'confirmed';
@@ -161,32 +185,31 @@ function pendingWrite(
 export function writeEvidenceFile(
   path: string,
   contents: string | Uint8Array,
-  mode: 'append' | 'replace' = 'replace',
+  mode: EvidenceMode = 'replace',
 ): void {
   try {
     checkWritable(path);
     const file = current(path);
-    const output = openOutput(path, file, mode === 'append');
+    const output = openOutput(path, file, mode);
     let retained = false;
+    let written = 0;
     try {
       if (file && mode === 'replace') ftruncateSync(output.fd, 0);
       try {
-        writeAllSync(output.fd, contents);
+        writeAllSync(output.fd, contents, {
+          ...nodeStateFileSystem,
+          writeSync(fd, bytes, offset, length) {
+            const count = nodeStateFileSystem.writeSync(fd, bytes, offset, length);
+            written += count;
+            return count;
+          },
+        });
       } catch (cause) {
-        const length = mode === 'append' ? output.file.size : 0;
-        try {
-          checkIdentity(output.file, checkFile(fstatSync(output.fd)));
-          checkIdentity(output.file, current(path));
-          ftruncateSync(output.fd, length);
-          fsyncSync(output.fd);
-        } catch {
-          const pending = pendingWrite(path, output, length);
-          const scope = interrupted.getStore();
-          if (scope) {
-            scope.pending.set(path, pending);
-            retained = true;
-          } else pending.recover();
-        }
+        const pending = pendingWrite(path, output, mode, contents, written);
+        const scope = interrupted.getStore();
+        retained = true;
+        if (pending.recover() === 'unconfirmed' && scope) scope.pending.set(path, pending);
+        else pending.release();
         throw cause;
       }
     } finally {
@@ -203,7 +226,7 @@ function overwrite(
   contents: string | Uint8Array,
 ): 'confirmed' | 'unconfirmed' {
   try {
-    using output = openOutput(path, file, false);
+    using output = openOutput(path, file, 'replace');
     ftruncateSync(output.fd, 0);
     writeAllSync(output.fd, contents);
     fsyncSync(output.fd);
@@ -244,7 +267,7 @@ function destination(path: string, original?: Stats) {
           ...nodeStateFileSystem,
           renameSync(from, to) {
             const next = checkFile(lstatSync(from));
-            staged = openOutput(from, next, false);
+            staged = openOutput(from, next, 'replace');
             checkIdentity(expected, current(to));
             nodeStateFileSystem.renameSync(from, to);
             expected = next;

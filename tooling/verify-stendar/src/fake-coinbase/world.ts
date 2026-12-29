@@ -304,7 +304,7 @@ export const openFakeCoinbaseWorld = async (input: {
   const writeLog = AsyncLocalStorage.bind(writeEvidenceFile);
   front.on('error', () => {
     try {
-      writeLog(input.logPath, '{"kind":"front-failed"}\n', 'append');
+      writeLog(input.logPath, '{"kind":"front-failed"}\n', 'shared-append');
     } catch {
       return;
     }
