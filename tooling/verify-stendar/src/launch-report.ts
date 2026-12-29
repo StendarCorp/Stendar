@@ -7,11 +7,26 @@ import {
 } from './fake-coinbase/namespace-daemon.js';
 import { commandOutputLimitDetail, runProductCommand } from './product-command.js';
 
+const reasons = new WeakMap<Error, string>();
+
+export function reportedFailure(detail: string, options?: ErrorOptions): Error {
+  const failure = new Error(detail, options);
+  reasons.set(failure, detail);
+  return failure;
+}
+
+export function failureDetail(cause: unknown, fallback = 'scenario failed'): string {
+  return (cause instanceof Error ? reasons.get(cause) : undefined) ?? fallback;
+}
+
 type Launcher =
   | 'namespace'
   | 'stendar setup'
   | 'stendar daemon start'
   | 'verification'
+  | 'Installed setup'
+  | 'Installed restart'
+  | 'Installed intermediate stop'
   | 'Installed home stop'
   | 'Scenario command'
   | 'Nested installation command'
@@ -83,6 +98,10 @@ export class LaunchReport {
     if (cause !== undefined) this.causes.push(cause);
   }
 
+  completed(status: number | null) {
+    this.status = status;
+  }
+
   async command(command: Parameters<typeof runProductCommand>[0]) {
     try {
       return await runProductCommand({
@@ -147,8 +166,8 @@ export class LaunchReport {
       this.outcome(),
       ...Array.from(this.issues, (issue) => launchIssues[issue]),
     ].join('. ');
-    if (this.causes.length > 1)
-      return new AggregateError(this.causes, detail, { cause: this.causes[0] });
-    return new Error(detail, { cause: this.causes[0] });
+    return reportedFailure(detail, {
+      cause: this.causes.length > 1 ? new AggregateError(this.causes, detail) : this.causes[0],
+    });
   }
 }

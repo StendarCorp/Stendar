@@ -7,7 +7,12 @@ import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { processStat } from '@stendar/control/resources/process-signal';
 
 import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
-import { terminateChild, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
+import {
+  phaseChildren,
+  terminateChild,
+  terminateOwnedProcess,
+  terminationGraceMs,
+} from './product-command.js';
 
 const maximumStreamBytes = 1_048_576;
 const minimumTypedSecretLength = 16;
@@ -67,6 +72,9 @@ export async function driveTerminal(options: {
   const promptTimeoutMs = options.promptTimeoutMs ?? defaultPromptTimeoutMs;
   const exitTimeoutMs = options.exitTimeoutMs ?? promptTimeoutMs;
   const shellCommand = `printf '%s\\n' "$$" >&4; exec ${posixCommand([options.command, ...options.args])} 1>&3 3>&- 4>&-`;
+  const phase = phaseChildren.getStore();
+  const signal = phase ? AbortSignal.any([options.signal, phase.signal]) : options.signal;
+  signal.throwIfAborted();
   const child = spawn(options.scriptCommand, ['-q', '-e', '-c', shellCommand, '/dev/null'], {
     cwd: options.cwd,
     env: { ...options.env, SHELL: '/bin/sh' },
@@ -221,8 +229,13 @@ export async function driveTerminal(options: {
   }
   const onAbort = () => fail(new Error('terminal command was aborted'));
   let stopping: Disposable | undefined;
-  if (options.signal.aborted) onAbort();
-  else stopping = addAbortListener(options.signal, onAbort);
+  const finished = Promise.withResolvers<void>();
+  phase?.children.add({
+    close: () => finished.promise,
+    pids: () => [child.pid, ownedCommand?.pid],
+  });
+  if (signal.aborted) onAbort();
+  else stopping = addAbortListener(signal, onAbort);
   armDeadline();
   try {
     const status = await new Promise<number | null>((resolve, reject) => {
@@ -260,5 +273,6 @@ export async function driveTerminal(options: {
     if (release !== undefined) clearTimeout(release);
     if (recheck !== undefined) clearTimeout(recheck);
     stopping?.[Symbol.dispose]();
+    finished.resolve();
   }
 }

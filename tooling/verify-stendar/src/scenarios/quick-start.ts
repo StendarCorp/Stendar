@@ -1,20 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { delay } from '../bounded-io.js';
 import type { ProductCommandResult } from '../product-command.js';
-import { failed, fileText, parsedJson, passed, verdict } from '../scenario-support.js';
-import { releaseStamp, resultField } from './release-install.js';
+import { failed, fileText, parsedJson, verdict } from '../scenario-support.js';
+import { failureDetail } from '../launch-report.js';
+import { checkInstalledLogs, releaseStamp, resultField } from './release-install.js';
 import type { TerminalResult, TerminalStep } from '../terminal-driver.js';
 import type {
   InstalledRelease,
@@ -67,6 +60,7 @@ interface Walk {
   readonly version: string;
   readonly secrets: Secrets;
   readonly printed: string[];
+  readonly installation: ReturnType<ScenarioContext['trackInstalledHome']>;
 }
 
 const standInClaude = (calls: string): string =>
@@ -221,10 +215,10 @@ const pathStep: Step = {
     return verdict(pathStep.id, [
       ...(found.status === 0 && found.stdout.trim() === join(walk.layout.bin, 'stendar')
         ? []
-        : [`command -v stendar printed ${found.stdout.trim()}`]),
+        : ['command -v stendar did not name the expected launcher']),
       ...(printed.status === 0 && printed.stdout.startsWith(`${walk.version} (commit `)
         ? []
-        : [`stendar --version printed ${printed.stdout.trim()}`]),
+        : ['stendar --version did not report the expected version']),
     ]);
   },
 };
@@ -237,17 +231,19 @@ const setupStep: Step = {
   id: 'quick-start-setup',
   run: async (walk) => {
     const { unlock, login } = walk.secrets;
-    const setup = await runPrompted(
-      walk,
-      ['setup'],
-      [
-        { prompt: setupPrompts.route, input: 'global', secret: false },
-        { prompt: setupPrompts.recoveryCodes, input: 'decline', secret: false },
-        { prompt: setupPrompts.unlock, input: unlock, secret: true },
-        { prompt: setupPrompts.confirmUnlock, input: unlock, secret: true },
-        { prompt: setupPrompts.login, input: login, secret: true },
-        { prompt: setupPrompts.confirmLogin, input: login, secret: true },
-      ],
+    const setup = await walk.installation.observe('setup', () =>
+      runPrompted(
+        walk,
+        ['setup'],
+        [
+          { prompt: setupPrompts.route, input: 'global', secret: false },
+          { prompt: setupPrompts.recoveryCodes, input: 'decline', secret: false },
+          { prompt: setupPrompts.unlock, input: unlock, secret: true },
+          { prompt: setupPrompts.confirmUnlock, input: unlock, secret: true },
+          { prompt: setupPrompts.login, input: login, secret: true },
+          { prompt: setupPrompts.confirmLogin, input: login, secret: true },
+        ],
+      ),
     );
     const status = await runCommand(walk, 'stendar', ['daemon', 'status']);
     walk.context.writeEvidence(
@@ -267,11 +263,15 @@ const setupStep: Step = {
 const daemonStep: Step = {
   id: 'quick-start-daemon-restart',
   run: async (walk) => {
-    const stop = await runCommand(walk, 'stendar', ['daemon', 'stop']);
-    const start = await runPrompted(
-      walk,
-      ['daemon', 'start'],
-      [{ prompt: setupPrompts.unlock, input: walk.secrets.unlock, secret: true }],
+    const stop = await walk.installation.observe('stop', () =>
+      runCommand(walk, 'stendar', ['daemon', 'stop']),
+    );
+    const start = await walk.installation.observe('restart', () =>
+      runPrompted(
+        walk,
+        ['daemon', 'start'],
+        [{ prompt: setupPrompts.unlock, input: walk.secrets.unlock, secret: true }],
+      ),
     );
     const status = await runCommand(walk, 'stendar', ['daemon', 'status']);
     walk.context.writeEvidence(
@@ -340,15 +340,15 @@ const mcpStep: Step = {
         via: { kind: 'client-command', program: join(layout.clients, 'claude') },
       })
         ? []
-        : [`setup reported clientConfig ${JSON.stringify(clientConfig)}`]),
+        : ['setup reported unexpected client configuration']),
       ...(claudeCalls === `${addWords.join('\n')}\n`
         ? []
-        : [`setup ran claude with ${JSON.stringify(claudeCalls)}, not one claude mcp add`]),
+        : ['setup did not run the expected claude mcp add']),
       ...(isDeepStrictEqual(parsedJson(claudeJson), {
         mcpServers: { stendar: { type: 'stdio', ...server, env: {} } },
       })
         ? []
-        : [`~/.claude.json holds ${String(claudeJson)}, not the stendar entry`]),
+        : ['the client configuration did not contain the expected entry']),
     ]);
   },
 };
@@ -389,34 +389,28 @@ const walkThrough = async (
       unlock: `quick start unlock ${randomBytes(18).toString('base64url')}`,
     },
     printed: [],
+    installation: context.trackInstalledHome(layout.home, 'quick-start-daemon-restart'),
   };
   context.rememberSecret(walk.secrets.login);
   context.rememberSecret(walk.secrets.unlock);
   const results: InvariantResult[] = [];
-  const stop = context.trackInstalledHome(layout.home);
   try {
     for (const step of steps) {
       const result = await step
         .run(walk)
-        .catch((error: unknown) =>
-          failed(step.id, error instanceof Error ? error.message : String(error)),
-        );
+        .catch((error: unknown) => failed(step.id, failureDetail(error)));
       results.push(result);
       if (result.status === 'failed') break;
     }
   } finally {
-    const stopped = await stop();
-    walk.printed.push(stopped.stdout, stopped.stderr);
+    const stopped = await walk.installation.close();
+    if (stopped) walk.printed.push(stopped.stdout, stopped.stderr);
   }
-  const logs = ['daemon-stderr.log', 'runtime.log']
-    .map((name) => join(layout.state, name))
-    .filter((path) => existsSync(path))
-    .map((path) => readFileSync(path, 'utf8'));
-  const { login, unlock } = walk.secrets;
   results.push(
-    [...walk.printed, ...logs].some((text) => text.includes(login) || text.includes(unlock))
-      ? failed(secretsUnprinted, 'an output or log carried a passphrase')
-      : passed(secretsUnprinted),
+    checkInstalledLogs(secretsUnprinted, layout.state, walk.printed, [
+      walk.secrets.login,
+      walk.secrets.unlock,
+    ]),
   );
   return results;
 };

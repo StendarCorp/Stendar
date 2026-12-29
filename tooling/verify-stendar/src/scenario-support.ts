@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 
+import { reportedFailure } from './launch-report.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
 import type { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';
@@ -100,11 +101,11 @@ export function createEvidenceWriter(
   const write = AsyncLocalStorage.bind(writeEvidenceFile);
   return (name, body) => {
     if (!evidenceNamePattern.test(name)) {
-      throw new Error('evidence file name rejected');
+      throw reportedFailure('evidence file name rejected');
     }
     const path = join(evidenceRoot, name);
     if (resolve(dirname(path)) !== resolve(evidenceRoot)) {
-      throw new Error('evidence path rejected');
+      throw reportedFailure('evidence path rejected');
     }
     record?.(name);
     write(path, body.endsWith('\n') ? body : `${body}\n`);
@@ -217,9 +218,11 @@ export function createScenarioTools(options: {
     runCli: async (args, input) => {
       const result = await runResult(args, input);
       if (result.status !== 0) {
-        const detail = result.stderr.trim().slice(0, 400);
-        throw new Error(
-          `CLI ${args.join(' ')} exited ${result.status ?? 'null'}${detail ? `: ${detail}` : ''}`,
+        throw reportedFailure(
+          result.status === null
+            ? 'CLI ended without an exit code'
+            : 'CLI exited ' + String(result.status),
+          { cause: result },
         );
       }
       return result.stdout;

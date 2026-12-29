@@ -60,8 +60,13 @@ import {
   enrollThroughDescriptor,
   type DescriptorAdmission,
 } from './descriptor-enrollment.js';
-import type { ProductCommandResult, runProductCommand } from './product-command.js';
-import { LaunchReport } from './launch-report.js';
+import {
+  phaseChildren,
+  type PhaseChild,
+  type ProductCommandResult,
+  type runProductCommand,
+} from './product-command.js';
+import { LaunchReport, failureDetail, reportedFailure } from './launch-report.js';
 import {
   ownershipMatches,
   processCommandLine,
@@ -173,10 +178,6 @@ function commandLineEntry(pid: number, expected: string): string | undefined {
   return processCommandLine(pid)?.find(
     (argument) => isAbsolute(argument) && resolvedPath(argument) === target,
   );
-}
-
-function causeMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 function installedEntrypoints(input: RunVerifierInput): ProductEntrypoints {
@@ -383,7 +384,7 @@ function reservePort(): Promise<number> {
       const address = server.address();
       if (address === null || typeof address === 'string') {
         server.close();
-        reject(new Error('loopback port was unavailable'));
+        reject(reportedFailure('loopback port was unavailable'));
         return;
       }
       server.close(() => resolvePort(address.port));
@@ -416,7 +417,7 @@ function planEvidence(scenarios: readonly ScenarioModule[]) {
   const claim = (name: string, owner: string) => {
     const previous = artifacts.get(name);
     if (runner.has(name) || (previous !== undefined && previous !== owner))
-      throw new Error('The evidence destination is already reserved');
+      throw reportedFailure('The evidence destination is already reserved');
     artifacts.set(name, owner);
     claimed.add(name);
   };
@@ -635,7 +636,7 @@ async function releaseDaemon(
       state.record('leftRunning', daemon.pid);
   } catch (cause) {
     state.record('leftRunning', daemon.pid);
-    throw new Error('The verifier could not confirm daemon release', { cause });
+    throw reportedFailure('The verifier could not confirm daemon release', { cause });
   }
 }
 
@@ -967,7 +968,7 @@ async function verify(
       summary = collected(groupFailed);
     }
   } catch (error) {
-    summary = collected(true, error instanceof Error ? error.message : 'verifier failed');
+    summary = collected(true, failureDetail(error, 'verifier failed'));
   } finally {
     stopping?.[Symbol.dispose]();
     state.deadline.abort();
@@ -1194,10 +1195,10 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
   return Effect.gen(function* () {
     const blocked = incompleteCleanup(run.state);
     if (blocked !== undefined)
-      return yield* Effect.fail(new Error('installation blocked by ' + blocked));
+      return yield* Effect.fail(reportedFailure('installation blocked by ' + blocked));
     const group = yield* Effect.try({
       try: () => prepareGroup(planned),
-      catch: (cause) => new Error(preparationFailure, { cause }),
+      catch: (cause) => reportedFailure(preparationFailure, { cause }),
     });
     const state = new ReleaseState(run.state);
     const outcome = yield* runGroupDaemon({ ...run, state }, group);
@@ -1226,17 +1227,23 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let closing = false;
   let owner: ScenarioModule | undefined;
   let offline = false;
-  let installedStop: (() => Promise<ProductCommandResult>) | undefined;
+  let installedStop: ReturnType<ScenarioContext['trackInstalledHome']>['close'] | undefined;
   let settling: Promise<string | undefined> | undefined;
   const pids = new Set<number>();
   const failures = new Map<string, Error>();
   const commands = new Set<Promise<ProductCommandResult>>();
   let phase = new AbortController();
+  let children = new Set<PhaseChild>();
+  let running: Promise<readonly InvariantResult[]> | undefined;
+  const invoke = (action: () => Promise<readonly InvariantResult[]>) => {
+    running = phaseChildren.run({ signal: phase.signal, children }, action);
+    return running;
+  };
 
   const executeOrdinary: typeof runProductCommand = async (options) => {
     signal.throwIfAborted();
     if ((closing && !offline) || settling || incompleteCleanup(state) !== undefined)
-      throw new Error('scenario command blocked by cleanup');
+      throw reportedFailure('scenario command blocked by cleanup');
     const report = new LaunchReport('Scenario command');
     const result = await report.command({
       ...options,
@@ -1377,18 +1384,20 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     }
     recordUnfinishedCommand(state, report);
     const uncertain = stop && incompleteCleanup(state) !== undefined;
-    if (!result || uncertain || (stop && failures.size > 0)) {
+    if (!result || uncertain || (home === undefined && stop && failures.size > 0)) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
       failures.set(failure.message, failure);
+      if (home !== undefined && result) return result;
       if (failures.size === 1) throw failure;
-      throw new AggregateError([...failures.values()], [...failures.keys()].join('. '), {
-        cause: failure,
+      throw reportedFailure([...failures.keys()].join('. '), {
+        cause: new AggregateError([...failures.values()], failure.message, { cause: failure }),
       });
     }
     return result;
   };
-  const trackInstalledHome: ScenarioContext['trackInstalledHome'] = (home) => {
+  let installedInvariant: string | undefined;
+  const trackInstalledHome: ScenarioContext['trackInstalledHome'] = (home, cleanupInvariant) => {
     signal.throwIfAborted();
     if (
       !run.entrypoints.installedRelease ||
@@ -1402,15 +1411,105 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       !scenarioNamePattern.test(basename(home)) ||
       incompleteCleanup(state) !== undefined
     )
-      throw new Error('the installed home cannot be registered for cleanup');
-    let stopped: Promise<ProductCommandResult> | undefined;
-    installedStop = () =>
-      (stopped ??= execute({ installation: basename(home), args: ['daemon', 'stop'] }, home));
-    return installedStop;
+      throw reportedFailure('the installed home cannot be registered for cleanup');
+    installedInvariant = cleanupInvariant;
+    const directory = join(home, '.local', 'state', 'stendar');
+    const snapshot = () => {
+      const record = readCliRecord(directory);
+      if (record.kind === 'present' && 'pid' in record.record) pids.add(record.record.pid);
+      return record;
+    };
+    let active: Promise<void> | undefined;
+    let stopped: Promise<ProductCommandResult | undefined> | undefined;
+    const stop = async () => {
+      await active;
+      try {
+        return await execute({ installation: basename(home), args: ['daemon', 'stop'] }, home);
+      } catch (cause) {
+        state.blockLaunches();
+        const detail = failureDetail(cause, 'Installed home stop could not run');
+        if (!failures.size) failures.set(detail, reportedFailure(detail, { cause }));
+        return undefined;
+      }
+    };
+    installedStop = () => (stopped ??= stop());
+    return {
+      close: installedStop,
+      observe: async (operation, action) => {
+        signal.throwIfAborted();
+        if (
+          active ||
+          stopped ||
+          closing ||
+          settling ||
+          failures.size ||
+          incompleteCleanup(state) !== undefined
+        )
+          throw reportedFailure('Installed operation blocked by cleanup');
+        const report = new LaunchReport(
+          operation === 'setup'
+            ? 'Installed setup'
+            : operation === 'restart'
+              ? 'Installed restart'
+              : 'Installed intermediate stop',
+        );
+        const previous = snapshot();
+        if (previous.kind === 'unreadable') {
+          state.blockLaunches();
+          report.note('previousRecord');
+          const failure = report.failure();
+          failures.set(failure.message, failure);
+          throw failure;
+        }
+        const done = Promise.withResolvers<void>();
+        active = done.promise;
+        try {
+          const result = await Promise.resolve()
+            .then(action)
+            .catch((cause: unknown) => {
+              const detail = failureDetail(cause, '');
+              if (detail) failures.set(detail, reportedFailure(detail, { cause }));
+              report.note('commandFailure', cause);
+              return undefined;
+            });
+          if (result) report.completed(result.status);
+          const after = snapshot();
+          if (operation === 'stop') {
+            if (after.kind === 'unreadable') state.blockLaunches();
+            if (after.kind === 'unreadable' || [...pids].some((pid) => !confirmedExit(pid)))
+              report.note('nestedCleanup');
+            else pids.clear();
+          } else {
+            const fresh = newCliProcess(previous, after);
+            if (!fresh) {
+              state.blockLaunches();
+              report.note('missingRecord');
+            } else if (report.exitStatus === 0) {
+              if (fresh.end.kind !== 'started') report.note('missingRecord');
+              try {
+                if (recordProcess(fresh.pid)?.startTime !== fresh.startTimeTicks)
+                  report.note('changedStart');
+              } catch (cause) {
+                report.note('unreadableStart', cause);
+              }
+            }
+          }
+          if (!result || report.failed) {
+            const error = report.failure();
+            failures.set(error.message, error);
+            throw error;
+          }
+          return result;
+        } finally {
+          active = undefined;
+          done.resolve();
+        }
+      },
+    };
   };
   const command: ScenarioContext['runCliInInstallation'] = async (input) => {
     if (group.kind !== 'production-entry' || !scenarioNamePattern.test(input.installation))
-      throw new Error('nested installations require the shared production group');
+      throw reportedFailure('nested installations require the shared production group');
     if (
       closing ||
       settling ||
@@ -1418,12 +1517,12 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       pending ||
       (current !== undefined && current !== input.installation)
     )
-      throw new Error('nested installations must run one at a time');
+      throw reportedFailure('nested installations must run one at a time');
     const stop = input.args[0] === 'daemon' && input.args[1] === 'stop';
     if (!stop) {
       signal.throwIfAborted();
       if (incompleteCleanup(state) !== undefined)
-        throw new Error('nested installation blocked by incomplete cleanup');
+        throw reportedFailure('nested installation blocked by incomplete cleanup');
     }
     current = input.installation;
     pending = execute(input);
@@ -1438,16 +1537,50 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     offline = closing;
     installedStop = undefined;
     phase = new AbortController();
+    children = new Set();
+    running = undefined;
     settling = undefined;
     failures.clear();
   };
   const drain = async () => {
-    if (commands.size > 0) {
-      phase.abort();
-      await Promise.allSettled(commands);
-    }
+    phase.abort();
+    const expired = Promise.withResolvers<false>();
+    const until = AbortSignal.any([
+      state.deadline.signal,
+      AbortSignal.timeout(daemonShutdownMilliseconds),
+    ]);
+    using _deadline = addAbortListener(until, () => expired.resolve(false));
+    if (until.aborted) expired.resolve(false);
+    const drainChild = async (child: PhaseChild) => {
+      const closed = await Promise.race([
+        expired.promise,
+        child.close().then(
+          () => true,
+          () => false,
+        ),
+      ]);
+      const live = child
+        .pids()
+        .filter((pid): pid is number => pid !== undefined && !confirmedExit(pid));
+      if (closed && live.length === 0) return;
+      for (const pid of live) state.record('leftRunning', pid);
+      state.blockLaunches();
+      const detail = 'The verifier could not confirm scenario child cleanup';
+      failures.set(detail, reportedFailure(detail));
+    };
+    await Promise.all([...Array.from(children, drainChild), Promise.allSettled(commands)]);
     await pending?.catch(() => undefined);
-    if (installedStop) await installedStop().catch(() => undefined);
+    if (installedStop) {
+      const settled = await Promise.race([
+        expired.promise,
+        Promise.allSettled([installedStop(), running]).then(() => true),
+      ]);
+      if (!settled) {
+        state.blockLaunches();
+        const detail = 'The installed walkthrough exceeded its cleanup deadline';
+        failures.set(detail, reportedFailure(detail));
+      }
+    }
     if (current !== undefined) {
       try {
         await execute({ installation: current, args: ['daemon', 'stop'] });
@@ -1467,7 +1600,22 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     const detail = await finish();
     if (owner && detail !== undefined) failScenario(owner, detail, run.scenarioResults, true);
   };
-  return { command, trackInstalledHome, runCommand, begin, finish, close };
+  const results = async (rows: readonly InvariantResult[]) => {
+    const detail = await finish();
+    if (detail === undefined) return rows;
+    if (!installedStop) throw reportedFailure(detail);
+    const failed = rows.some((row) => row.status === 'failed');
+    return rows.map((row) => {
+      if (row.status !== 'failed' && (failed || installedInvariant !== row.id)) return row;
+      const reason = row.detail;
+      return {
+        ...row,
+        status: 'failed' as const,
+        detail: reason !== undefined && !detail.includes(reason) ? reason + '. ' + detail : detail,
+      };
+    });
+  };
+  return { command, trackInstalledHome, runCommand, invoke, begin, finish, close, results };
 }
 
 function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
@@ -1594,7 +1742,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       ): Promise<DaemonHandle | undefined> => {
         const namespace = group.namespace;
         if (namespace === undefined) {
-          throw new Error('this group runs no daemon in a fake Coinbase mount namespace');
+          throw reportedFailure('this group runs no daemon in a fake Coinbase mount namespace');
         }
         const unlockPassphraseFile = join(namespace.directory, 'unlock-passphrase');
         writeFileSync(unlockPassphraseFile, verifierUnlockPassphrase, { mode: 0o600 });
@@ -1840,7 +1988,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       };
       const launchDaemon = async (startupNonce: string, start: DaemonStart) => {
         if (incompleteCleanup(state) !== undefined)
-          throw new Error('a previous daemon launch is unresolved');
+          throw reportedFailure('a previous daemon launch is unresolved');
         try {
           const daemon = await acquireDaemon(startupNonce, start);
           pendingPid = undefined;
@@ -1936,7 +2084,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       if (!daemon.ready) {
         if (group.kind === 'verification-entry')
           return yield* Effect.fail(
-            new Error('verification daemon did not reach nonce-bound liveness'),
+            reportedFailure('verification daemon did not reach nonce-bound liveness'),
           );
         const readiness = {
           'production-entry': 'startupNonce',
@@ -1989,11 +2137,11 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             options?.seedState !== undefined &&
             group.kind !== 'production-entry-own-installation'
           ) {
-            throw new Error('only a scenario with its own installation can seed its state');
+            throw reportedFailure('only a scenario with its own installation can seed its state');
           }
           signal.throwIfAborted();
-          if (closing || restarting) throw new Error('the daemon is already stopping');
-          if (!daemon.ready) throw new Error(unavailableAfterRestart);
+          if (closing || restarting) throw reportedFailure('the daemon is already stopping');
+          if (!daemon.ready) throw reportedFailure(unavailableAfterRestart);
           daemon.ready = false;
           const complete = Promise.withResolvers<void>();
           restarting = complete.promise;
@@ -2007,7 +2155,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               true,
             );
             if (incompleteCleanup(state) !== undefined)
-              throw new Error('owned daemon did not release for restart');
+              throw reportedFailure('owned daemon did not release for restart');
             signal.throwIfAborted();
             if (options?.seedState) {
               const expired = Promise.withResolvers<void>();
@@ -2018,7 +2166,9 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                   expired.promise,
                 ]);
               } catch (cause) {
-                throw new Error('The verifier could not prepare the replacement daemon', { cause });
+                throw reportedFailure('The verifier could not prepare the replacement daemon', {
+                  cause,
+                });
               }
               if (state.deadline.signal.aborted) {
                 state.blockLaunches();
@@ -2051,7 +2201,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         try: () => runPhases(group.scenarios, context, daemon, run, commands),
         catch: (cause) => cause,
       });
-      if (!daemon.ready) return yield* Effect.fail(new Error(unavailableAfterRestart));
+      if (!daemon.ready) return yield* Effect.fail(reportedFailure(unavailableAfterRestart));
       return { daemon: daemon.current, context, commands };
     }),
   );
@@ -2078,9 +2228,9 @@ function runProgram(
     const noStartTime = 'this host cannot prove daemon process start time';
     const hostStart = yield* Effect.try({
       try: () => readStartTime(process.pid),
-      catch: (cause) => new Error(noStartTime, { cause }),
+      catch: (cause) => reportedFailure(noStartTime, { cause }),
     });
-    if (!present(hostStart)) throw new Error(noStartTime);
+    if (!present(hostStart)) throw reportedFailure(noStartTime);
     for (const scenario of selection.selected) {
       if (selection.missingPseudoTerminal.has(scenario.name)) {
         failScenario(
@@ -2166,7 +2316,7 @@ function runProgram(
     ) => {
       if (Exit.isFailure(result)) {
         groupFailed = true;
-        const detail = causeMessage(Cause.squash(result.cause));
+        const detail = failureDetail(Cause.squash(result.cause), 'verification group failed');
         for (const scenario of group.scenarios)
           failScenario(scenario, detail, scenarioResults, true);
       }
@@ -2388,9 +2538,9 @@ async function runPhases(
       }
       commands.begin(scenario);
       try {
-        const produced = await run(scenarioTools(context, scenario.name, evidenceOwners));
-        const failure = await commands.finish();
-        if (failure !== undefined) throw new Error(failure);
+        const produced = await commands.results(
+          await commands.invoke(() => run(scenarioTools(context, scenario.name, evidenceOwners))),
+        );
         const current = scenarioResults.get(scenario.name) ?? [];
         current.push(...produced);
         scenarioResults.set(scenario.name, current);
@@ -2404,7 +2554,7 @@ async function runPhases(
           );
         }
       } catch (error) {
-        const reason = error instanceof Error ? error.message : 'scenario failed';
+        const reason = failureDetail(error);
         const cleanup = await commands.finish();
         const detail =
           cleanup === undefined
@@ -2459,9 +2609,11 @@ async function runAfterStop(
     if (context.signal.aborted) return;
     commands.begin(scenario);
     try {
-      const produced = await run(scenarioTools(context, scenario.name, evidenceOwners));
+      const produced = await commands.invoke(() =>
+        run(scenarioTools(context, scenario.name, evidenceOwners)),
+      );
       const failure = await commands.finish();
-      if (failure !== undefined) throw new Error(failure);
+      if (failure !== undefined) throw reportedFailure(failure);
       const current = scenarioResults.get(scenario.name) ?? [];
       const failedEarlier = new Set(
         current.filter((result) => result.status === 'failed').map((result) => result.id),
@@ -2469,7 +2621,7 @@ async function runAfterStop(
       current.push(...produced.filter((result) => !failedEarlier.has(result.id)));
       scenarioResults.set(scenario.name, current);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : 'scenario failed';
+      const detail = failureDetail(error);
       const cleanup = await commands.finish();
       failScenario(
         scenario,

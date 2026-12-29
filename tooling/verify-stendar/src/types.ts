@@ -114,7 +114,16 @@ export interface ScenarioContext {
     args: readonly string[],
     input?: string,
   ): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }>;
-  trackInstalledHome(home: string): () => Promise<ProductCommandResult>;
+  trackInstalledHome(
+    home: string,
+    cleanupInvariant: string,
+  ): {
+    observe<T extends { readonly status: number | null }>(
+      operation: 'setup' | 'restart' | 'stop',
+      action: () => Promise<T>,
+    ): Promise<T>;
+    close(): Promise<ProductCommandResult | undefined>;
+  };
   runCliInInstallation(input: {
     readonly installation: string;
     readonly args: readonly string[];

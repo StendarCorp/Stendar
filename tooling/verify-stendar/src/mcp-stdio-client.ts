@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { phaseChildren } from './product-command.js';
 import { writeEvidenceFile } from './evidence-file.js';
 
 import { Client, ReadBuffer, serializeMessage, type Transport } from '@modelcontextprotocol/client';
@@ -153,12 +154,32 @@ function detachedStdioTransport(input: {
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   readonly onStderr: (chunk: Buffer) => void;
-}): Transport {
+  readonly signal: AbortSignal;
+}): Transport & { pids: () => readonly (number | undefined)[] } {
   const readBuffer = new ReadBuffer();
   let child: ChildProcessWithoutNullStreams | undefined;
-  const transport: Transport = {
+  let closing: Promise<void> | undefined;
+  const close = async () => {
+    const running = child;
+
+    readBuffer.clear();
+    if (!running) return;
+    const exited = new Promise<void>((resolve) => {
+      running.once('close', () => resolve());
+    });
+    running.stdin.end();
+    if (await exitedWithin(exited, closeGraceMs)) return;
+    running.kill('SIGTERM');
+    if (await exitedWithin(exited, closeGraceMs)) return;
+    running.kill('SIGKILL');
+    await exited;
+  };
+  const transport: Transport & { pids: () => readonly (number | undefined)[] } = {
+    pids: () => [child?.pid],
     start: () =>
       new Promise<void>((resolve, reject) => {
+        input.signal.throwIfAborted();
+        if (closing) throw new Error('MCP stdio transport already closed');
         const started = spawn(input.command, [...input.args], {
           cwd: input.cwd,
           env: input.env,
@@ -196,7 +217,7 @@ function detachedStdioTransport(input: {
       }),
     send: (message) =>
       new Promise<void>((resolve, reject) => {
-        if (!child) {
+        if (!child || closing) {
           reject(new Error('MCP stdio child is not running'));
           return;
         }
@@ -204,21 +225,7 @@ function detachedStdioTransport(input: {
           error ? reject(error) : resolve(),
         );
       }),
-    close: async () => {
-      const running = child;
-      child = undefined;
-      readBuffer.clear();
-      if (!running || running.exitCode !== null || running.signalCode !== null) return;
-      const exited = new Promise<void>((resolve) => {
-        running.once('close', () => resolve());
-      });
-      running.stdin.end();
-      if (await exitedWithin(exited, closeGraceMs)) return;
-      running.kill('SIGTERM');
-      if (await exitedWithin(exited, closeGraceMs)) return;
-      running.kill('SIGKILL');
-      await exited;
-    },
+    close: () => (closing ??= close()),
   };
   return transport;
 }
@@ -249,7 +256,11 @@ async function connectedClient(
     ),
   );
   const stderrChunks: Buffer[] = [];
+  const phase = phaseChildren.getStore();
+  const signal = phase ? AbortSignal.any([input.signal, phase.signal]) : input.signal;
+  signal.throwIfAborted();
   const transport = detachedStdioTransport({
+    signal,
     command: input.command,
     args: input.args,
     env,
@@ -272,21 +283,22 @@ async function connectedClient(
         : { action: elicitationReply.action, content: { ...elicitationReply.content } };
     });
   }
-  const onAbort = () => {
-    void client.close();
-  };
-  let stopping: Disposable | undefined;
-  if (input.signal.aborted) onAbort();
-  else stopping = addAbortListener(input.signal, onAbort);
+  let closing: Promise<void> | undefined;
   const writeStderr = AsyncLocalStorage.bind(writeEvidenceFile);
-  const close = async () => {
-    stopping?.[Symbol.dispose]();
+  const disconnect = async () => {
+    stopping[Symbol.dispose]();
     try {
-      writeStderr(input.stderrPath, Buffer.concat(stderrChunks));
-    } finally {
       await client.close();
+    } finally {
+      await transport.close();
+      writeStderr(input.stderrPath, Buffer.concat(stderrChunks));
     }
   };
+  const close = () => (closing ??= disconnect());
+  phase?.children.add({ close, pids: transport.pids });
+  const stopping = addAbortListener(signal, () => {
+    void close().catch(() => undefined);
+  });
   try {
     await client.connect(transport);
   } catch (error) {

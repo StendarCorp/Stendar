@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener, once } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
@@ -5,6 +6,16 @@ import type { Readable, Writable } from 'node:stream';
 import { stopChild, stopProcess } from '@stendar/control/resources/process-signal';
 
 import type { ProcessIdentity } from './process-ownership.js';
+
+export interface PhaseChild {
+  readonly close: () => Promise<void>;
+  readonly pids: () => readonly (number | undefined)[];
+}
+
+export const phaseChildren = new AsyncLocalStorage<{
+  readonly signal: AbortSignal;
+  readonly children: Set<PhaseChild>;
+}>();
 
 export const terminationGraceMs = 2_000;
 

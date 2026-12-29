@@ -13,8 +13,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
+import { failureDetail } from '../launch-report.js';
 import { processCommandLine } from '../process-ownership.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, passed, unparsed, verdict } from '../scenario-support.js';
@@ -154,7 +155,7 @@ const installFailures = async (
 ): Promise<string[]> => {
   const target = join(layout.releases, version);
   if (install.status !== 0) return [`stendar install exited ${String(install.status)}`];
-  if (!existsSync(target)) return [`${target} was not created`];
+  if (!existsSync(target)) return ['install did not create the release directory'];
   const failures: string[] = [];
   const writable = writableByGroupOrOther(target);
   if (writable.length > 0) {
@@ -169,7 +170,7 @@ const installFailures = async (
       !lstatSync(link).isSymbolicLink() ||
       readlinkSync(link) !== join(layout.current, 'bin', name)
     ) {
-      failures.push(`${link} is not a link to the ${name} launcher under current`);
+      failures.push(`${name} does not link to the launcher under current`);
     }
   }
   const printed = await context.runProductWithInput({
@@ -177,9 +178,9 @@ const installFailures = async (
     args: ['--version'],
     environment: { HOME: layout.home, PATH: installPath },
   });
-  if (printed.status !== 0 || !printed.stdout.startsWith(`${version} (commit `)) {
-    failures.push(`the linked stendar --version printed ${printed.stdout.trim()}`);
-  }
+  if (printed.status !== 0) failures.push('stendar --version exited ' + String(printed.status));
+  else if (!printed.stdout.startsWith(version + ' (commit '))
+    failures.push('stendar --version did not report the expected version');
   return failures;
 };
 
@@ -269,6 +270,32 @@ const releaseInstallInvariants = [
 const notReached = (detail: string): InvariantResult[] =>
   releaseInstallInvariants.map((id) => failed(id, detail));
 
+export function checkInstalledLogs(
+  id: string,
+  state: string,
+  printed: readonly string[],
+  secrets: readonly string[],
+): InvariantResult {
+  const exposed = (text: string) => secrets.some((secret) => text.includes(secret));
+  let leaked = printed.some(exposed);
+  let unreadable = false;
+  for (const name of ['daemon-stderr.log', 'runtime.log']) {
+    const path = join(state, name);
+    try {
+      const file = lstatSync(path, { throwIfNoEntry: false });
+      if (!file) continue;
+      if (!file.isFile()) unreadable = true;
+      else if (exposed(readFileSync(path, 'utf8'))) leaked = true;
+    } catch {
+      unreadable = true;
+    }
+  }
+  return verdict(id, [
+    ...(leaked ? ['an output or log carried a passphrase'] : []),
+    ...(unreadable ? ['an installed log could not be inspected'] : []),
+  ]);
+}
+
 const releaseLifecycle = async (
   context: ScenarioContext,
   release: InstalledRelease,
@@ -281,7 +308,10 @@ const releaseLifecycle = async (
   context.rememberSecret(unlock);
   const outputs: ProductCommandResult[] = [];
   const source = join(release.root, 'bin', 'stendar');
-  const stop = context.trackInstalledHome(layout.home);
+  const installation = context.trackInstalledHome(
+    layout.home,
+    'release-uninstall-keeps-state-and-config',
+  );
   const results: InvariantResult[] = [];
   try {
     const install = await runRecorded(context, outputs, {
@@ -338,22 +368,24 @@ const releaseLifecycle = async (
     results.push(await olderVersionRefusal(context, release, outputs));
 
     const linked = join(layout.bin, 'stendar');
-    const setup = await runRecorded(context, outputs, {
-      command: linked,
-      args: [
-        'setup',
-        '--route',
-        'global',
-        '--recovery-codes',
-        'decline',
-        '--unlock-secret-fd',
-        '3',
-        '--automation',
-      ],
-      home: layout.home,
-      input: `${login}\n`,
-      inputDescriptor: `${unlock}\n`,
-    });
+    const setup = await installation.observe('setup', () =>
+      runRecorded(context, outputs, {
+        command: linked,
+        args: [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--unlock-secret-fd',
+          '3',
+          '--automation',
+        ],
+        home: layout.home,
+        input: `${login}\n`,
+        inputDescriptor: `${unlock}\n`,
+      }),
+    );
     const refused = await runRecorded(context, outputs, {
       command: linked,
       args: ['uninstall'],
@@ -373,11 +405,13 @@ const releaseLifecycle = async (
         ...(existsSync(target) ? [] : ['the refused uninstall removed the release']),
       ]),
     );
-    const stopped = await runRecorded(context, outputs, {
-      command: linked,
-      args: ['daemon', 'stop'],
-      home: layout.home,
-    });
+    const stopped = await installation.observe('stop', () =>
+      runRecorded(context, outputs, {
+        command: linked,
+        args: ['daemon', 'stop'],
+        home: layout.home,
+      }),
+    );
     const stateBefore = entryNames(layout.state);
     const configBefore = entryNames(layout.config);
     const uninstall = await runRecorded(context, outputs, {
@@ -394,7 +428,7 @@ const releaseLifecycle = async (
           : [`uninstall exited ${String(uninstall.status)}`]),
         ...[layout.releases, layout.current, ...launcherNames.map((name) => join(layout.bin, name))]
           .filter((entry) => existsSync(entry) || entryIsLink(entry))
-          .map((entry) => `uninstall left ${entry}`),
+          .map((entry) => `uninstall left ${basename(entry)}`),
         ...(configBefore.includes('custody.json') ? [] : ['setup recorded no custody in config']),
         ...(stateBefore.length > 0 ? [] : ['setup left no state']),
         ...(JSON.stringify(entryNames(layout.state)) === JSON.stringify(stateBefore)
@@ -405,7 +439,11 @@ const releaseLifecycle = async (
           : ['uninstall changed the config directory']),
         ...[layout.state, layout.config]
           .filter((entry) => !uninstall.stderr.includes(entry))
-          .map((entry) => `uninstall did not print the retained ${entry}`),
+          .map((entry) =>
+            entry === layout.state
+              ? 'uninstall did not print the retained state directory'
+              : 'uninstall did not print the retained config directory',
+          ),
         ...(uninstall.stderr.includes('Remove the stendar entry from each client')
           ? []
           : ['uninstall did not tell the user to remove the client entry']),
@@ -436,18 +474,23 @@ const releaseLifecycle = async (
           : ['install over the kept state did not say to start the daemon']),
       ]),
     );
+  } catch (cause) {
+    const reason = failureDetail(cause);
+    for (const id of releaseInstallInvariants) {
+      if (id !== 'release-install-secrets-unprinted' && !results.some((row) => row.id === id))
+        results.push(failed(id, reason));
+    }
   } finally {
-    outputs.push(await stop());
+    const stopped = await installation.close();
+    if (stopped) outputs.push(stopped);
   }
-  const logs = ['daemon-stderr.log', 'runtime.log']
-    .map((name) => join(layout.state, name))
-    .filter((path) => existsSync(path))
-    .map((path) => readFileSync(path, 'utf8'));
-  const printed = [...outputs.flatMap((output) => [output.stdout, output.stderr]), ...logs];
   results.push(
-    printed.some((text) => text.includes(login) || text.includes(unlock))
-      ? failed('release-install-secrets-unprinted', 'an output or log carried a passphrase')
-      : passed('release-install-secrets-unprinted'),
+    checkInstalledLogs(
+      'release-install-secrets-unprinted',
+      layout.state,
+      outputs.flatMap((output) => [output.stdout, output.stderr]),
+      [login, unlock],
+    ),
   );
   return results;
 };
