@@ -290,12 +290,22 @@ function incompleteCleanup(state: ReleaseState): string | undefined {
   return pids.length ? 'incomplete daemon cleanup for PID ' + pids.join(', ') : undefined;
 }
 
-function readCliRecord(directory: string): ReadDaemonRunRecord {
+function readCliRecord(
+  directory: string,
+  report: LaunchReport,
+  issue: 'previousRecord' | 'unreadableRecord',
+  pids?: Set<number>,
+): ReadDaemonRunRecord {
+  let record: ReadDaemonRunRecord;
   try {
-    return readDaemonRunRecord(directory);
-  } catch {
+    record = readDaemonRunRecord(directory);
+  } catch (cause) {
+    report.note(issue, cause);
     return { kind: 'unreadable' };
   }
+  if (record.kind === 'unreadable') report.note(issue);
+  if (record.kind === 'present' && 'pid' in record.record) pids?.add(record.record.pid);
+  return record;
 }
 
 function readNamespacePid(file: string) {
@@ -321,9 +331,7 @@ function confirmedExit(pid: number, report?: LaunchReport): boolean {
 function newCliProcess(
   previous: ReadDaemonRunRecord,
   current: ReadDaemonRunRecord,
-  report: LaunchReport,
 ): LaunchedDaemonRunRecord | undefined {
-  if (current.kind === 'unreadable') return report.note('unreadableRecord');
   if (current.kind !== 'present' || !('pid' in current.record)) return undefined;
   if (
     previous.kind === 'present' &&
@@ -1344,8 +1352,6 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     const stop = args[0] === 'daemon' && args[1] === 'stop';
     const launch =
       args[0] === 'setup' || (args[0] === 'daemon' && ['start', 'unlock'].includes(args[1] ?? ''));
-    const previous = readCliRecord(directory);
-    if (previous.kind === 'present' && 'pid' in previous.record) pids.add(previous.record.pid);
     const report = new LaunchReport(
       home !== undefined
         ? 'Installed home stop'
@@ -1353,11 +1359,11 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           ? 'Nested installation stop'
           : 'Nested installation command',
     );
+    const previous = readCliRecord(directory, report, 'previousRecord', pids);
     let confirmedRetry = false;
     if (launch) latestLaunch = undefined;
     if (launch && previous.kind === 'unreadable') {
       state.blockLaunches();
-      report.note('previousRecord');
       const failure = report.failure();
       failures.set(failure.message, failure);
       throw failure;
@@ -1396,10 +1402,9 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     } catch (cause) {
       report.note('startup', cause);
     } finally {
-      const after = readCliRecord(directory);
-      if (after.kind === 'present' && 'pid' in after.record) pids.add(after.record.pid);
+      const after = readCliRecord(directory, report, 'unreadableRecord', pids);
       if (launch) {
-        const fresh = newCliProcess(previous, after, report);
+        const fresh = newCliProcess(previous, after);
         const repeatedSetup =
           !fresh &&
           args[0] === 'setup' &&
@@ -1499,11 +1504,6 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       throw reportedFailure('the installed home cannot be registered for cleanup');
     installedInvariant = cleanupInvariant;
     const directory = join(home, '.local', 'state', 'stendar');
-    const snapshot = () => {
-      const record = readCliRecord(directory);
-      if (record.kind === 'present' && 'pid' in record.record) pids.add(record.record.pid);
-      return record;
-    };
     let active: Promise<void> | undefined;
     const stop = async () => {
       if (active) await waitForWalkthrough(active);
@@ -1543,11 +1543,10 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
               : 'Installed intermediate stop',
         );
         if (operation !== 'stop') latestLaunch = undefined;
-        const previous = snapshot();
+        const previous = readCliRecord(directory, report, 'previousRecord', pids);
         if (previous.kind === 'unreadable') {
           if (operation === 'stop') retainLaunch(true);
           state.blockLaunches();
-          report.note('previousRecord');
           const failure = report.failure();
           failures.set(failure.message, failure);
           throw failure;
@@ -1566,14 +1565,14 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
               return undefined;
             });
           if (result) report.completed(result.status);
-          const after = snapshot();
+          const after = readCliRecord(directory, report, 'unreadableRecord', pids);
           if (operation === 'stop') {
             if (after.kind === 'unreadable') state.blockLaunches();
             if (after.kind === 'unreadable' || [...pids].some((pid) => !confirmedExit(pid, report)))
               report.note('nestedCleanup');
             else pids.clear();
           } else {
-            const fresh = newCliProcess(previous, after, report);
+            const fresh = newCliProcess(previous, after);
             if (!fresh) {
               state.blockLaunches();
               report.note('missingRecord');
@@ -2001,8 +2000,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         const launcher = start.kind === 'create' ? setupArguments : daemonStartArguments;
         state.unresolved = true;
         const directory = join(group.scratchRoot, 'state');
-        const previous = readCliRecord(directory);
-        if (previous.kind === 'unreadable') return report.note('previousRecord');
+        const previous = readCliRecord(directory, report, 'previousRecord');
+        if (previous.kind === 'unreadable') return undefined;
         let launched: LaunchedDaemonRunRecord | undefined;
         try {
           await report.run(
@@ -2019,8 +2018,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             join(run.evidenceRoot, group.logName),
           );
         } finally {
-          const after = readCliRecord(directory);
-          launched = newCliProcess(previous, after, report);
+          const after = readCliRecord(directory, report, 'unreadableRecord');
+          launched = newCliProcess(previous, after);
           if (!launched && after.kind !== 'unreadable' && report.exitStatus !== undefined)
             report.note('missingRecord');
           pendingPid = launched?.pid;

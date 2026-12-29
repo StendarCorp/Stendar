@@ -312,30 +312,45 @@ export const openFakeCoinbaseWorld = async (input: {
     args: frontArguments,
   });
   if (signal.aborted) throw stoppedBeforeListening();
+  const logErrors: Error[] = [];
   let log: ReturnType<typeof openEvidenceLog>;
   try {
     log = openEvidenceLog(input.logPath, (cause) => {
-      throw exchangeError('the fake Coinbase exchange could not close the exchange log', cause);
+      logErrors.push(
+        exchangeError('the fake Coinbase exchange could not close the exchange log', cause),
+      );
     });
   } catch (cause) {
     throw exchangeError('the fake Coinbase exchange could not open the exchange log', cause);
   }
-  let front: ChildProcess;
-  try {
-    front = spawn(launch.command, [...launch.args], { stdio: ['pipe', 'pipe', log.fd] });
-  } catch (cause) {
-    log[Symbol.dispose]();
-    throw cause;
-  }
-  let announced: ListeningFront | undefined;
   const writeLog = AsyncLocalStorage.bind(writeEvidenceFile);
-  front.on('error', () => {
+  const recordFailure = () => {
     try {
       writeLog(input.logPath, '{"kind":"front-failed"}\n', 'shared-append');
-    } catch {
-      return;
+    } catch (cause) {
+      logErrors.push(
+        exchangeError('the fake Coinbase exchange could not write the exchange log', cause),
+      );
     }
-  });
+  };
+  const withLogErrors = (cause: unknown) => {
+    if (!logErrors.length || logErrors.some((error) => error === cause)) return cause;
+    const opening = exchangeReport(cause)?.detail ?? 'the fake Coinbase exchange could not open';
+    const detail = [opening, ...logErrors.map((error) => error.message)].join('. ');
+    return reportExchangeFailure(new AggregateError([cause, ...logErrors], detail, { cause }));
+  };
+  let spawned: ChildProcess | undefined;
+  try {
+    spawned = spawn(launch.command, [...launch.args], { stdio: ['pipe', 'pipe', log.fd] });
+    spawned.on('error', recordFailure);
+    await once(spawned, 'spawn');
+  } catch (cause) {
+    if (!spawned) recordFailure();
+    log[Symbol.dispose]();
+    throw withLogErrors(exchangeError('the fake Coinbase exchange could not be started', cause));
+  }
+  const front = spawned;
+  let announced: ListeningFront | undefined;
   const stop = (): Promise<void> =>
     stopFront({
       front,
@@ -346,6 +361,7 @@ export const openFakeCoinbaseWorld = async (input: {
     });
   try {
     log[Symbol.dispose]();
+    if (logErrors[0]) throw logErrors[0];
     announced = await waitForListening(front, signal);
     const port = announced.port;
     const caCertificatePem = readFileSync(tls.caCertificatePath, 'utf8');
@@ -371,8 +387,8 @@ export const openFakeCoinbaseWorld = async (input: {
     try {
       await stop();
     } catch (unstopped) {
-      throw unreleasedFront(front, announced, [cause, unstopped]);
+      throw unreleasedFront(front, announced, [withLogErrors(cause), unstopped]);
     }
-    throw cause;
+    throw withLogErrors(cause);
   }
 };
