@@ -1203,6 +1203,8 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
   let current: string | undefined;
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
+  let owner: ScenarioModule | undefined;
+  let settling: Promise<string | undefined> | undefined;
   const pids = new Set<number>();
   const failures = new Map<string, Error>();
 
@@ -1310,7 +1312,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
   const command: ScenarioContext['runCliInInstallation'] = async (input) => {
     if (group.kind !== 'production-entry' || !scenarioNamePattern.test(input.installation))
       throw new Error('nested installations require the shared production group');
-    if (closing || pending || (current !== undefined && current !== input.installation))
+    if (closing || settling || pending || (current !== undefined && current !== input.installation))
       throw new Error('nested installations must run one at a time');
     const stop = input.args[0] === 'daemon' && input.args[1] === 'stop';
     if (!stop) {
@@ -1327,8 +1329,12 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       pending = undefined;
     }
   };
-  const close = async () => {
-    closing = true;
+  const begin = (scenario: ScenarioModule) => {
+    owner = scenario;
+    settling = undefined;
+    failures.clear();
+  };
+  const drain = async () => {
     await pending?.catch(() => undefined);
     if (current !== undefined) {
       try {
@@ -1337,8 +1343,18 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
         if (incompleteCleanup(state) === undefined) state.blockLaunches();
       }
     }
+    if (failures.size === 0) return undefined;
+    const detail = [...failures.keys()].join('. ');
+    if (incompleteCleanup(state) !== undefined) state.cleanupDetails.add(detail);
+    return detail;
   };
-  return { command, close };
+  const finish = () => (settling ??= drain());
+  const close = async () => {
+    closing = true;
+    const detail = await finish();
+    if (owner && detail !== undefined) failScenario(owner, detail, run.scenarioResults, true);
+  };
+  return { command, begin, finish, close };
 }
 
 function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
@@ -1667,6 +1683,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               report.note('daemonCleanup', cause);
             }
           }
+          if (start.kind === 'restart' && start.signal.aborted) report.note('restartTimeout');
           throw report.failure();
         };
         switch (group.kind) {
@@ -1858,15 +1875,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         },
       });
       yield* Effect.tryPromise({
-        try: () =>
-          runPhases(
-            group.scenarios,
-            run.selectedNames,
-            context,
-            daemon,
-            run.scenarioResults,
-            run.evidenceOwners,
-          ),
+        try: () => runPhases(group.scenarios, context, daemon, run, nested),
         catch: (cause) => cause,
       });
       return { ready, daemon: daemon.current, baseUrl, context };
@@ -2108,7 +2117,7 @@ function runProgram(
               await world?.close();
             } catch (cause) {
               unresolvedFront(exchangeReport(cause));
-              throw cause;
+              groupFailed = true;
             }
           }),
       );
@@ -2177,12 +2186,12 @@ function scenarioTools(
 
 async function runPhases(
   executing: readonly ScenarioModule[],
-  selectedNames: ReadonlySet<string>,
   context: ReturnType<typeof createScenarioTools>,
   daemon: DaemonSlot,
-  scenarioResults: Map<string, InvariantResult[]>,
-  evidenceOwners: EvidenceOwners,
+  group: GroupRun,
+  nested: ReturnType<typeof nestedInstallation>,
 ): Promise<void> {
+  const { state, signal, selectedNames, scenarioResults, evidenceOwners } = group;
   const phases = ['beforeMutation', 'mutation', 'afterMutation'] as const;
   for (const phase of phases) {
     for (const scenario of executing) {
@@ -2190,6 +2199,12 @@ async function runPhases(
       if (!run) continue;
       const record = selectedNames.has(scenario.name);
       if (phase !== 'mutation' && !record) continue;
+      if (signal.aborted) return;
+      const blocked = incompleteCleanup(state);
+      if (blocked !== undefined) {
+        failScenario(scenario, 'installation blocked by ' + blocked, scenarioResults, true);
+        continue;
+      }
       if (
         scenario.prerequisites.some(
           (name) =>
@@ -2212,8 +2227,11 @@ async function runPhases(
         }
         continue;
       }
+      nested.begin(scenario);
       try {
         const produced = await run(scenarioTools(context, scenario.name, evidenceOwners));
+        const failure = await nested.finish();
+        if (failure !== undefined) throw new Error(failure);
         const current = scenarioResults.get(scenario.name) ?? [];
         current.push(...produced);
         scenarioResults.set(scenario.name, current);
@@ -2232,6 +2250,7 @@ async function runPhases(
         if (!record) {
           failDependents(scenario.name, executing, selectedNames, scenarioResults, detail);
         }
+        await nested.finish();
       }
     }
   }
