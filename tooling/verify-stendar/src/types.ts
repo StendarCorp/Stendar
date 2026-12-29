@@ -132,6 +132,7 @@ export interface ScenarioContext {
   };
   runCliInInstallation(input: {
     readonly installation: string;
+    readonly onRejectedOutput?: (output: ProductCommandResult) => void;
     readonly args: readonly string[];
     readonly input?: string;
     readonly inputDescriptor?: string;

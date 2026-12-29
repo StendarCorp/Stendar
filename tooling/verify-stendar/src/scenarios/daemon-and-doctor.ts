@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   daemonRunStates,
@@ -18,6 +18,7 @@ import {
   isUnparsed,
   unparsed,
   verifierSetupArguments,
+  verdict,
 } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
@@ -236,7 +237,28 @@ const custodyEndState = async (
   context.rememberSecret(unlockPassphrase);
   context.rememberSecret(wrongUnlockPassphrase);
   const installationRoot = join(context.scratchRoot, custodyInstallation);
-  const outputs: CommandOutput[] = [];
+  let exposed = false;
+  let unreadable = false;
+  const inspect = (text: string) => {
+    exposed ||= text.includes(unlockPassphrase) || text.includes(wrongUnlockPassphrase);
+  };
+  const inspectOutput = (output: CommandOutput) => {
+    inspect(output.stdout);
+    inspect(output.stderr);
+  };
+  const inspectLogs = () => {
+    for (const name of ['daemon-stderr.log', 'runtime.log']) {
+      const path = join(installationRoot, 'state', name);
+      try {
+        const file = lstatSync(path, { throwIfNoEntry: false });
+        if (!file) continue;
+        if (!file.isFile()) unreadable = true;
+        else inspect(readFileSync(path, 'utf8'));
+      } catch {
+        unreadable = true;
+      }
+    }
+  };
   const run = async (
     args: readonly string[],
     options: { readonly input?: string; readonly inputDescriptor?: string } = {},
@@ -245,8 +267,9 @@ const custodyEndState = async (
       installation: custodyInstallation,
       args,
       ...options,
+      onRejectedOutput: inspectOutput,
     });
-    outputs.push(result);
+    inspectOutput(result);
     return result;
   };
   let restartOutcome: string | undefined;
@@ -344,30 +367,30 @@ const custodyEndState = async (
         : failed('daemon-restart-through-descriptor', restartOutcome),
     );
   };
+  let interruption: Error | undefined;
   try {
-    await runThenStop(exercise, run);
-    const logs = ['daemon-stderr.log', 'runtime.log']
-      .map((name) => join(installationRoot, 'state', name))
-      .flatMap((path) => {
-        try {
-          return [readFileSync(path, 'utf8')];
-        } catch (cause) {
-          if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];
-          throw reportedFailure('The verifier could not read the final custody logs', { cause });
-        }
-      });
-    const printed = [...outputs.flatMap((output) => [output.stdout, output.stderr]), ...logs];
-    results.push(
-      printed.some(
-        (text) => text.includes(unlockPassphrase) || text.includes(wrongUnlockPassphrase),
-      )
-        ? failed('daemon-unlock-passphrase-unprinted', 'an output carried the unlock passphrase')
-        : passed('daemon-unlock-passphrase-unprinted'),
-    );
+    await runThenStop(exercise, (args) => {
+      inspectLogs();
+      return run(args);
+    });
   } catch (cause) {
-    if (restartOutcome === undefined) throw cause;
-    throw reportedFailure(restartOutcome + '. ' + failureDetail(cause), { cause });
+    interruption = reportedFailure(failureDetail(cause), { cause });
   }
+  inspectLogs();
+  const failures = [
+    ...(unreadable ? ['The verifier could not read the final custody logs'] : []),
+    ...(interruption ? [failureDetail(interruption)] : []),
+  ];
+  const detail = [restartOutcome, ...failures].filter(Boolean).join('. ');
+  results.push(
+    verdict('daemon-unlock-passphrase-unprinted', [
+      ...(exposed ? ['an output carried the unlock passphrase'] : []),
+      ...(failures.length
+        ? ['The verifier could not inspect all custody output and final logs. ' + detail]
+        : []),
+    ]),
+  );
+  if (failures.length) throw reportedFailure(detail, { cause: interruption });
 };
 
 export const daemonAndDoctorScenario: ScenarioModule = {
@@ -481,14 +504,7 @@ export const daemonAndDoctorScenario: ScenarioModule = {
         const detail = failureDetail(cause);
         for (const id of daemonAndDoctorScenario.invariantIds) {
           if (results.some((row) => row.id === id)) continue;
-          results.push(
-            failed(
-              id,
-              id === 'daemon-unlock-passphrase-unprinted'
-                ? 'The verifier could not inspect all custody output and final logs. ' + detail
-                : detail,
-            ),
-          );
+          results.push(failed(id, detail));
         }
       }
       return results;

@@ -1331,6 +1331,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       args,
       input,
       inputDescriptor,
+      onRejectedOutput,
     }: Parameters<ScenarioContext['runCliInInstallation']>[0],
     home?: string,
   ) => {
@@ -1451,6 +1452,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       failures.set(failure.message, failure);
       if (stop) retainLaunch(true);
       if (home !== undefined && result) return result;
+      if (result) onRejectedOutput?.(result);
       if (failures.size === 1) throw failure;
       throw reportedFailure([...failures.keys()].join('. '), {
         cause: new AggregateError([...failures.values()], failure.message, { cause: failure }),
