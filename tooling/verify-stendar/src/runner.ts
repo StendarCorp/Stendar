@@ -263,6 +263,13 @@ class ReleaseState {
     this.parent?.record(kind, pid);
   }
 
+  confirmStopped(pid: number) {
+    const index = this.leftRunning.indexOf(pid);
+    if (index < 0) return;
+    this.leftRunning.splice(index, 1);
+    this.parent?.confirmStopped(pid);
+  }
+
   blockLaunches() {
     this.unresolved = true;
     this.parent?.blockLaunches();
@@ -1216,7 +1223,6 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
           outcome.commands,
           state,
           run.scenarioResults,
-          run.evidenceOwners,
         ),
       catch: (cause) => cause,
     }).pipe(Effect.ensuring(defectOnRejection(outcome.commands.close)));
@@ -1227,7 +1233,8 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
 function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const { state, signal } = run;
   let current: string | undefined;
-  let rejectedLaunch: Error | undefined;
+  let pendingLaunch: LaunchReport | undefined;
+  let publicationFailure: Error | undefined;
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
   let owner: ScenarioModule | undefined;
@@ -1240,6 +1247,34 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let phase = new AbortController();
   let children = new Set<PhaseChild>();
   let running: Promise<readonly InvariantResult[]> | undefined;
+  const retainRefusal = () => {
+    if (pendingLaunch?.exitStatus !== 2) return;
+    const failure = pendingLaunch.failure();
+    failures.set(failure.message, failure);
+  };
+  const tools = (context: ScenarioContext, scenario: string): ScenarioContext => {
+    const write = createEvidenceWriter(context.evidenceRoot, (name) => {
+      run.evidenceOwners.claim(name, scenario);
+    });
+    return {
+      ...context,
+      writeEvidence: (name, body) => {
+        const launch = pendingLaunch;
+        pendingLaunch = undefined;
+        try {
+          write(name, body);
+        } catch (cause) {
+          if (launch) {
+            const reason = failureDetail(cause, 'The verifier could not write evidence');
+            publicationFailure = reportedFailure(reason + '. ' + launch.failure().message, {
+              cause,
+            });
+          }
+          throw cause;
+        }
+      },
+    };
+  };
   const invoke = (action: () => Promise<readonly InvariantResult[]>) => {
     running = phaseChildren.run(
       {
@@ -1253,7 +1288,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       action,
     );
     return running.catch((cause: unknown) => {
-      if (rejectedLaunch) failures.set(rejectedLaunch.message, rejectedLaunch);
+      retainRefusal();
       throw cause;
     });
   };
@@ -1311,6 +1346,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           ? 'Nested installation stop'
           : 'Nested installation command',
     );
+    let confirmedRetry = false;
+    if (launch) pendingLaunch = undefined;
     if (launch && previous.kind === 'unreadable') {
       state.blockLaunches();
       report.note('previousRecord');
@@ -1382,7 +1419,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           if (missing && report.exitStatus !== undefined) report.note('missingRecord');
           if (unconfirmed) report.note('nestedCleanup');
         }
-        if (result && rejected) rejectedLaunch = report.failure();
+        pendingLaunch = result ? report : undefined;
         if (result && report.failed && (!rejected || missing || unconfirmed)) {
           const failure = report.failure();
           failures.set(failure.message, failure);
@@ -1390,19 +1427,21 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       }
       if (stop) {
         current = undefined;
-        const live = [...pids].filter((pid) => !confirmedExit(pid));
-        pids.clear();
-        for (const pid of live) state.record('leftRunning', pid);
-        if (
-          previous.kind === 'unreadable' ||
-          after.kind === 'unreadable' ||
-          (result?.status !== 0 && !live.length)
-        )
+        const retry = [...pids].some((pid) => state.leftRunning.includes(pid));
+        for (const pid of pids) {
+          if (confirmedExit(pid)) {
+            state.confirmStopped(pid);
+            pids.delete(pid);
+          } else state.record('leftRunning', pid);
+        }
+        const unreadable = previous.kind === 'unreadable' || after.kind === 'unreadable';
+        confirmedRetry = retry && !unreadable && result?.status === 0 && pids.size === 0;
+        if (unreadable || (pids.size === 0 && (retry || result?.status !== 0)))
           state.blockLaunches();
       }
     }
     recordUnfinishedCommand(state, report);
-    const uncertain = stop && incompleteCleanup(state) !== undefined;
+    const uncertain = stop && !confirmedRetry && incompleteCleanup(state) !== undefined;
     if (!result || uncertain || (home === undefined && stop && failures.size > 0)) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
@@ -1579,7 +1618,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     children = new Set();
     running = undefined;
     settling = undefined;
-    rejectedLaunch = undefined;
+    pendingLaunch = undefined;
+    publicationFailure = undefined;
     failures.clear();
   };
   const drain = async () => {
@@ -1620,8 +1660,9 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
         if (current !== undefined) state.blockLaunches();
       }
     }
+    if (publicationFailure) failures.set(publicationFailure.message, publicationFailure);
     if (failures.size === 0) return undefined;
-    if (rejectedLaunch) failures.set(rejectedLaunch.message, rejectedLaunch);
+    retainRefusal();
     const detail = [...failures.keys()].join('. ');
     if (incompleteCleanup(state) !== undefined) state.cleanupDetails.add(detail);
     return detail;
@@ -1648,7 +1689,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       };
     });
   };
-  return { command, trackInstalledHome, runCommand, invoke, begin, finish, close, results };
+  return { command, trackInstalledHome, runCommand, tools, invoke, begin, finish, close, results };
 }
 
 function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
@@ -2526,19 +2567,6 @@ async function readOwnedLiveness(
   return read.kind === 'health' ? read.health : undefined;
 }
 
-function scenarioTools(
-  context: ScenarioContext,
-  owner: string,
-  owners: EvidenceOwners,
-): ScenarioContext {
-  return {
-    ...context,
-    writeEvidence: createEvidenceWriter(context.evidenceRoot, (name) => {
-      owners.claim(name, owner);
-    }),
-  };
-}
-
 async function runPhases(
   executing: readonly ScenarioModule[],
   context: ReturnType<typeof createScenarioTools>,
@@ -2546,7 +2574,7 @@ async function runPhases(
   group: GroupRun,
   commands: ReturnType<typeof phaseCommands>,
 ): Promise<void> {
-  const { state, signal, selectedNames, scenarioResults, evidenceOwners } = group;
+  const { state, signal, selectedNames, scenarioResults } = group;
   const phases = ['beforeMutation', 'mutation', 'afterMutation'] as const;
   for (const phase of phases) {
     for (const scenario of executing) {
@@ -2589,7 +2617,7 @@ async function runPhases(
       commands.begin(scenario);
       try {
         const produced = await commands.results(
-          await commands.invoke(() => run(scenarioTools(context, scenario.name, evidenceOwners))),
+          await commands.invoke(() => run(commands.tools(context, scenario.name))),
         );
         const current = scenarioResults.get(scenario.name) ?? [];
         current.push(...produced);
@@ -2629,7 +2657,6 @@ async function runAfterStop(
   commands: ReturnType<typeof phaseCommands>,
   state: ReleaseState,
   scenarioResults: Map<string, InvariantResult[]>,
-  evidenceOwners: EvidenceOwners,
 ): Promise<void> {
   for (const scenario of scenarios) {
     const run = scenario.phases.afterStop;
@@ -2660,7 +2687,7 @@ async function runAfterStop(
     commands.begin(scenario);
     try {
       const produced = await commands.results(
-        await commands.invoke(() => run(scenarioTools(context, scenario.name, evidenceOwners))),
+        await commands.invoke(() => run(commands.tools(context, scenario.name))),
       );
       const current = scenarioResults.get(scenario.name) ?? [];
       const failedEarlier = new Set(
