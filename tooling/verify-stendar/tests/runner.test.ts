@@ -2242,6 +2242,58 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
+  it.each(['recorded', 'recorded prerequisite', 'declared prerequisite'])(
+    'fails the owner when a %s output disappears before inspection',
+    async (source) => {
+      const evidence = temporaryDirectory();
+      const path = join(evidence, 'trace.txt');
+      const declared = source === 'declared prerequisite';
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, temporaryDirectory()),
+        scenarioNames: source === 'recorded' ? ['owner', 'peer'] : ['peer'],
+        scenarios: [
+          {
+            ...scenario('owner', ['owner'], async (context) => {
+              if (declared) writeFileSync(path, 'checkpoint');
+              else context.writeEvidence('trace.txt', 'checkpoint');
+              return [passed('owner')];
+            }),
+            artifacts: declared ? ['trace.txt'] : [],
+          },
+          scenario(
+            'peer',
+            ['peer'],
+            async () => {
+              fs.unlinkSync(path);
+              return [passed('peer')];
+            },
+            ['owner'],
+          ),
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expectLaunchReports(
+        evidence,
+        'owner',
+        'owner',
+        declared
+          ? 'missing evidence artifact trace.txt'
+          : 'The verifier could not inspect or redact all evidence',
+        [evidence],
+      );
+      expect(result.summary.scenarios).toContainEqual({
+        name: 'peer',
+        invariants: [passed('peer')],
+      });
+      expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+        passed('peer'),
+      ]);
+      expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
+        includedInEvidence: null,
+      });
+    },
+  );
+
   it.each(['declared', 'recorded'])(
     'requires a regular file for a %s artifact even when the directory exists',
     async (source) => {
@@ -3200,6 +3252,52 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
+  it('keeps the cleanup diagnostic when final ownership and cleanup logging both fail', async () => {
+    const evidence = temporaryDirectory();
+    const log = join(evidence, 'launches');
+    mkdirSync(join(evidence, 'first.daemon.cleanup.log'));
+    let first: number | undefined;
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, temporaryDirectory()),
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: log },
+      requiredEndStates: [],
+      readProcessStartTime: (pid) => {
+        if (pid === first) throw new Error('private identity failure ' + evidence);
+        return recordProcess(pid)?.startTime;
+      },
+      scenarios: [
+        verificationScenario('first', ['first'], async ({ daemonPid }) => {
+          first = daemonPid;
+          remember(first);
+          return [passed('first')];
+        }),
+        verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+        {
+          ...scenario('next', ['next'], async () => [passed('next')]),
+          daemon: { kind: 'production-entry-own-installation' },
+        },
+      ],
+    });
+    expect(first).toBeDefined();
+    expect(result.exitCode).toBe(1);
+    expect(readEnvironmentLog(log)).toHaveLength(2);
+    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+    expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('installation blocked');
+    for (const report of [
+      result.summary,
+      readJsonRecord(join(evidence, 'summary.json')),
+      readJsonRecord(join(evidence, 'manifest.json')),
+    ]) {
+      expect(report).toMatchObject({
+        cleanup: 'left-running',
+        leftRunning: [first],
+        cleanupDetail: 'The verifier could not record the daemon cleanup log',
+      });
+      expect(JSON.stringify(report)).not.toContain('private identity failure');
+      expect(JSON.stringify(report)).not.toContain(evidence);
+    }
+  });
+
   it('blocks launches on a failed final reap observation after successful release', async () => {
     const evidence = temporaryDirectory();
     const log = join(evidence, 'launches');
@@ -3597,6 +3695,9 @@ describe('verify-stendar verification launch groups', () => {
       expect(live).toHaveLength(4);
       expect(result.summary.cleanup).toBe('left-running');
       expect(result.summary.leftRunning?.toSorted()).toEqual(live.toSorted());
+      expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
+        includedInEvidence: null,
+      });
       expect(result.summary.scenarios.map(({ invariants }) => invariants[0]?.status)).toEqual([
         'passed',
         'passed',
@@ -3679,6 +3780,9 @@ describe('verify-stendar verification launch groups', () => {
       expect(attempts).toBe(stubborn ? 1 : 2);
       expect(result.summary.cleanup).toBe(stubborn ? 'unresolved-launch' : 'released');
       if (stubborn) expect(result.summary.leftRunning).toContain(pid);
+      expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
+        includedInEvidence: stubborn ? null : false,
+      });
       expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
         stubborn ? 'incomplete daemon cleanup' : 'the fake Coinbase exchange did not open',
       );
@@ -3713,6 +3817,9 @@ describe('verify-stendar verification launch groups', () => {
     );
     expect(result.summary.verificationRuntimes).toEqual([]);
     expect(result.summary.cleanup).toBe('refused-signal');
+    expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
+      includedInEvidence: null,
+    });
   });
 
   it('waits for replacement startup on cancellation and releases both groups before removing scratch', async () => {
@@ -5601,6 +5708,7 @@ describe('verify-stendar runner process release', () => {
     expect(existsSync(join(scratch, 'second'))).toBe(false);
     const summary = readJsonRecord(join(evidence, 'summary.json'));
     const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+    expect(manifest.secrets).toEqual({ includedInEvidence: null });
     for (const report of [summary, manifest]) {
       expect(report).toMatchObject({
         result: 'failed',
