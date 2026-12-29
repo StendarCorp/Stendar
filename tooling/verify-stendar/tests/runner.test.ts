@@ -1563,195 +1563,292 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(
+  it.for(
     ['release-install', 'quick-start'].flatMap((name) =>
-      ['released', 'survives', 'unpublished', 'lost record', 'failed setup', 'false stop'].map(
-        (mode) => ({ name, mode }),
-      ),
-    ),
-  )('keeps the final stop for the installed $name home through $mode', async ({ name, mode }) => {
-    const survives = mode !== 'released';
-    const launches: string[] = [];
-    let passphrase = '';
-    const release = fakeInstalledRelease();
-    const evidence = temporaryDirectory();
-    const scratch = temporaryDirectory();
-    const command = join(evidence, 'stop');
-    const called = join(evidence, 'called');
-    const controller = new AbortController();
-    const scenarioModule = productionScenarios.find((item) => item.name === name);
-    const mutation = scenarioModule?.phases.mutation;
-    if (!scenarioModule || !mutation) throw new Error('installed walkthrough missing');
-    const original = readFileSync(release.program, 'utf8');
-    writeFileSync(
-      release.program,
       [
-        '#!/bin/sh',
-        'version=0.1.0-beta.7',
-        'root="$HOME/.local/share/stendar"',
-        'target="$root/releases/$version"',
-        'case "$1" in',
-        '  --version) echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
-        '  install)',
-        '    mkdir -p "$target/bin" "$HOME/.local/bin"',
-        '    ln -sfn "$target" "$root/current"',
-        '    for name in stendar stendar-mcp-stdio stendar-mcp-http; do',
-        '      cp "$0" "$target/bin/$name"',
-        '      ln -sfn "$root/current/bin/$name" "$HOME/.local/bin/$name"',
-        '    done',
-        '    echo "Add $HOME/.local/bin to PATH" >&2',
-        `    echo '{"kind":"installed"}'; exit 0 ;;`,
-        '  daemon) if [ "$2" = stop ]; then',
-        '    echo "$HOME" >> ' + JSON.stringify(called),
-        mode === 'failed setup'
-          ? '    exit 4'
-          : survives
-            ? '    exit 0'
-            : '    touch ' + JSON.stringify(command),
-        '    sleep 0.4; exit 0',
-        '  fi ;;',
-        'esac',
-        original,
-      ].join('\n'),
-    );
-    let child: ChildProcess | undefined;
-    const home = join(scratch, name === 'release-install' ? 'release-home' : 'quick-start-home');
-    const state = join(home, '.local', 'state', 'stendar');
-    const setup = async (secret: string) => {
-      passphrase = secret;
-      launches.push('setup');
-      child = spawn(
-        process.execPath,
-        [
-          '-e',
-          "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync(process.argv[1]))process.exit(0)},10);setTimeout(()=>process.exit(1),15000)",
-          command,
-        ],
-        { stdio: 'ignore' },
-      );
-      const identity = child.pid === undefined ? undefined : recordProcess(child.pid);
-      if (!identity) throw new Error('fixture child missing');
-      remember(identity.pid);
-      if (mode !== 'unpublished')
-        writeDaemonRunRecord(state, {
-          version: 'daemon-process.v1',
-          boot: readHostBootIdentity(),
-          pid: identity.pid,
-          startTimeTicks: identity.startTime,
-          startedAt: new Date().toISOString(),
-          end: { kind: 'started' },
-        });
-      if (['released', 'survives', 'unpublished'].includes(mode)) {
-        controller.abort();
-        throw new Error('interrupted after setup');
-      }
-      if (mode === 'failed setup') writeFileSync(join(state, 'runtime.log'), passphrase);
-      return {
-        status: mode === 'failed setup' ? 7 : 0,
-        stdout: '{"kind":"enrolled"}',
-        stderr: '',
-        descriptor: '',
-        transcript: '',
-      };
-    };
-    const following = () => {
-      if (mode === 'lost record') {
-        rmSync(daemonRunRecordPath(state));
-        throw new Error('private walkthrough failure ' + home);
-      }
-      return Promise.resolve({
-        status: 0,
-        stdout: '{"runState":"running"}',
-        stderr: '',
-        descriptor: '',
+        'released',
+        'survives',
+        'unpublished',
+        'lost record',
+        'failed setup',
+        'false stop',
+        'slow stop',
+        ...(name === 'quick-start'
+          ? ['terminal setup', 'terminal restart']
+          : ['overflow', 'overflow leak']),
+      ].map((mode) => ({ name, mode })),
+    ),
+  )(
+    'keeps the final stop for the installed $name home through $mode',
+    { timeout: 30_000 },
+    async ({ name, mode }, test) => {
+      requireLane(test, {
+        lane: 'ubuntu-latest',
+        condition: name !== 'quick-start' || scriptAvailable,
+        reason: scriptReason,
       });
-    };
-    const result = await runVerifier({
-      ...baseInput(packageRoot, evidence, scratch),
-      build: 'installed',
-      installedBin: release.bin,
-      signal: controller.signal,
-      scenarios: [
-        {
-          ...scenarioModule,
-          phases: {
-            mutation: (context) =>
-              mutation({
-                ...context,
-                runTerminal: (input) => {
-                  if (input.args[0] === 'setup') return setup(input.steps.at(-1)?.input ?? '');
-                  launches.push(input.args.join(' '));
-                  throw new Error('unexpected restart');
-                },
-                runProduct: (command, args, environment) =>
-                  args[1] === 'status'
-                    ? following()
-                    : context.runProduct(command, args, environment),
-                runProductWithInput: (input) =>
-                  mode === 'failed setup' && input.args[0] === '--version'
-                    ? Promise.resolve({
-                        status: 8,
-                        stdout: 'private version ' + home,
-                        stderr: '',
-                        descriptor: '',
-                      })
-                    : input.args[0] === 'setup'
-                      ? setup(input.input?.trim() ?? '')
-                      : input.args[0] === 'uninstall'
-                        ? following()
-                        : context.runProductWithInput(input),
-              }),
-          },
-        },
-      ],
-    });
-    expect(child?.pid).toBeDefined();
-    expect(result.exitCode).toBe(1);
-    expect(existsSync(called)).toBe(true);
-    expect(launches).toEqual(['setup']);
-    expect(readFileSync(called, 'utf8')).toBe((home + '\n').repeat(mode === 'false stop' ? 2 : 1));
-    expect(processRunning(Number(child?.pid))).toBe(survives);
-    if (mode === 'unpublished') {
-      expect(result.summary.cleanup).toBe('unresolved-launch');
-      expect(result.summary.cleanupDetail).toContain('no new readable record');
-      expect(readJsonRecord(join(evidence, 'manifest.json')).cleanup).toBe('unresolved-launch');
-      return;
-    }
-    if (mode === 'failed setup') {
-      expect(passphrase.length).toBeGreaterThan(16);
-      if (name === 'release-install')
-        expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
-          'stendar --version exited 8',
-        );
-      const rows = result.summary.scenarios[0]?.invariants ?? [];
-      expect(rows).toContainEqual(
-        passed(name === 'quick-start' ? 'quick-start-path' : 'release-install-path-hint'),
+      const survives = !['released', 'terminal restart', 'overflow', 'overflow leak'].includes(
+        mode,
       );
-      for (const [id, reason] of [
+      const start = performance.now();
+      const launches: string[] = [];
+      let passphrase = '';
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const command = join(evidence, 'stop');
+      const called = join(evidence, 'called');
+      const stopping = join(scratch, 'stopping');
+      const controller = new AbortController();
+      const scenarioModule = productionScenarios.find((item) => item.name === name);
+      const mutation = scenarioModule?.phases.mutation;
+      if (!scenarioModule || !mutation) throw new Error('installed walkthrough missing');
+      const original = readFileSync(release.program, 'utf8');
+      writeFileSync(
+        release.program,
         [
-          name === 'quick-start' ? 'quick-start-setup' : 'release-uninstall-refuses-running-daemon',
-          'Installed setup exited 7',
-        ],
-        [name + '-secrets-unprinted', 'an output or log carried a passphrase'],
-      ] as const) {
-        const detail = rows.find((row) => row.id === id)?.detail ?? '';
-        expect(detail).toContain(reason);
-        expect(detail).toContain('Installed home stop exited 4');
-        expectLaunchReports(evidence, name, id, detail, [passphrase, home, 'private version']);
-      }
-    }
-    expect(result.summary.cleanup).toBe(survives ? 'left-running' : 'released');
-    expect(result.summary.leftRunning).toEqual(survives ? [child?.pid] : undefined);
-    if (survives) {
-      expect(result.summary.cleanupDetail).toContain(
-        'Installed home stop exited ' + (mode === 'failed setup' ? '4' : '0'),
+          '#!/bin/sh',
+          'version=0.1.0-beta.7',
+          'root="$HOME/.local/share/stendar"',
+          'target="$root/releases/$version"',
+          'case "$1" in',
+          '  --version) echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
+          '  install)',
+          '    mkdir -p "$target/bin" "$HOME/.local/bin"',
+          '    ln -sfn "$target" "$root/current"',
+          '    for name in stendar stendar-mcp-stdio stendar-mcp-http; do',
+          '      cp "$0" "$target/bin/$name"',
+          '      ln -sfn "$root/current/bin/$name" "$HOME/.local/bin/$name"',
+          '    done',
+          '    echo "Add $HOME/.local/bin to PATH" >&2',
+          `    echo '{"kind":"installed"}'; exit 0 ;;`,
+          '  setup) if [ "$0" = "$HOME/.local/bin/stendar" ]; then echo private-terminal >&2; exit 7; fi ;;',
+          '  daemon) if [ "$2" = start ]; then echo private-terminal >&2; exit 8; fi',
+          '    if [ "$2" = stop ]; then',
+          '    echo "$HOME" >> ' + JSON.stringify(called),
+          mode === 'slow stop'
+            ? '    echo $$ > ' + JSON.stringify(stopping) + '; trap "" TERM; exec sleep 16'
+            : mode === 'failed setup'
+              ? '    exit 4'
+              : survives
+                ? '    exit 0'
+                : '    touch ' + JSON.stringify(command),
+          '    sleep 0.4; exit 0',
+          '  fi ;;',
+          'esac',
+          original,
+        ].join('\n'),
       );
-      if (mode === 'false stop')
-        expect(result.summary.cleanupDetail).toContain('Installed intermediate stop exited 0');
-      expect(JSON.stringify(result.summary)).not.toContain('private walkthrough failure');
-      expect(readJsonRecord(join(evidence, 'manifest.json')).leftRunning).toEqual([child?.pid]);
-    }
-  });
+      let child: ChildProcess | undefined;
+      const home = join(scratch, name === 'release-install' ? 'release-home' : 'quick-start-home');
+      const state = join(home, '.local', 'state', 'stendar');
+      const setup = async (secret: string) => {
+        passphrase = secret;
+        launches.push('setup');
+        child = spawn(
+          process.execPath,
+          [
+            '-e',
+            "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync(process.argv[1]))process.exit(0)},10);setTimeout(()=>process.exit(1),15000)",
+            command,
+          ],
+          { stdio: 'ignore' },
+        );
+        const identity = child.pid === undefined ? undefined : recordProcess(child.pid);
+        if (!identity) throw new Error('fixture child missing');
+        remember(identity.pid);
+        if (mode !== 'unpublished')
+          writeDaemonRunRecord(state, {
+            version: 'daemon-process.v1',
+            boot: readHostBootIdentity(),
+            pid: identity.pid,
+            startTimeTicks: identity.startTime,
+            startedAt: new Date().toISOString(),
+            end: { kind: 'started' },
+          });
+        if (['released', 'survives', 'unpublished', 'slow stop'].includes(mode)) {
+          controller.abort();
+          throw new Error('interrupted after setup');
+        }
+        if (mode === 'failed setup' || mode === 'overflow leak')
+          writeFileSync(join(state, 'runtime.log'), passphrase);
+        return {
+          status: mode === 'failed setup' ? 7 : 0,
+          stdout: '{"kind":"enrolled"}',
+          stderr: '',
+          descriptor: '',
+          transcript: '',
+        };
+      };
+      const following = () => {
+        if (mode === 'lost record') {
+          rmSync(daemonRunRecordPath(state));
+          throw new Error('private walkthrough failure ' + home);
+        }
+        return Promise.resolve({
+          status: 0,
+          stdout: '{"runState":"running"}',
+          stderr: '',
+          descriptor: '',
+        });
+      };
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        signal: controller.signal,
+        scenarios: [
+          {
+            ...scenarioModule,
+            phases: {
+              mutation: (context) =>
+                mutation({
+                  ...context,
+                  runTerminal: (input) => {
+                    if (
+                      mode === 'terminal setup' ||
+                      (mode === 'terminal restart' && input.args[1] === 'start')
+                    ) {
+                      launches.push(input.args.join(' '));
+                      return context.runTerminal(input);
+                    }
+                    if (input.args[0] === 'setup') return setup(input.steps.at(-1)?.input ?? '');
+                    launches.push(input.args.join(' '));
+                    throw new Error('unexpected restart');
+                  },
+                  runProduct: (command, args, environment) =>
+                    args[1] === 'status'
+                      ? following()
+                      : context.runProduct(command, args, environment),
+                  runProductWithInput: (input) =>
+                    mode === 'failed setup' && input.args[0] === '--version'
+                      ? Promise.resolve({
+                          status: 8,
+                          stdout: 'private version ' + home,
+                          stderr: '',
+                          descriptor: '',
+                        })
+                      : input.args[0] === 'setup'
+                        ? setup(input.input?.trim() ?? '').then((result) =>
+                            mode.startsWith('overflow')
+                              ? context.runProductWithInput({
+                                  ...input,
+                                  command: process.execPath,
+                                  args: [
+                                    '-e',
+                                    "process.stdin.resume();process.stdout.write('x'.repeat(1100000))",
+                                  ],
+                                })
+                              : result,
+                          )
+                        : input.args[0] === 'uninstall'
+                          ? following()
+                          : context.runProductWithInput(input),
+                }),
+            },
+          },
+        ],
+      });
+      if (mode !== 'terminal setup') expect(child?.pid).toBeDefined();
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(called)).toBe(true);
+      if (mode.startsWith('terminal')) {
+        const restart = mode === 'terminal restart';
+        expect(launches).toEqual(restart ? ['setup', 'daemon start'] : ['setup']);
+        const id = restart ? 'quick-start-daemon-restart' : 'quick-start-setup';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain(
+          restart ? 'Installed restart exited 8' : 'Installed setup exited 7',
+        );
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        if (restart) expect(processRunning(Number(child?.pid))).toBe(false);
+        expectLaunchReports(evidence, name, id, detail, ['private-terminal', home]);
+        const secrets = name + '-secrets-unprinted';
+        const reason =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === secrets)?.detail ?? '';
+        expect(reason).toContain('installed command output was incomplete');
+        expectLaunchReports(evidence, name, secrets, reason, ['private-terminal', home]);
+        return;
+      }
+      expect(launches).toEqual(['setup']);
+      if (mode === 'slow stop') {
+        const pid = readPid(stopping);
+        remember(pid);
+        expect(processRunning(pid)).toBe(false);
+        expect(processRunning(Number(child?.pid))).toBe(true);
+        expect(performance.now() - start).toBeLessThan(20000);
+        for (const file of ['manifest', 'summary']) {
+          const report = readJsonRecord(join(evidence, file + '.json'));
+          expect(report.leftRunning).toEqual([child?.pid]);
+          expect(report.cleanupDetail).toContain('Installed home stop ended without an exit code');
+        }
+        const settled = evidenceText(evidence);
+        await wait(150);
+        expect(evidenceText(evidence)).toBe(settled);
+        return;
+      }
+      if (mode.startsWith('overflow')) {
+        expect(processRunning(Number(child?.pid))).toBe(false);
+        expect(result.summary.cleanup).toBe('released');
+        const id = 'release-install-secrets-unprinted';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain('installed command output was incomplete');
+        expect(detail).toContain('product command output exceeded the byte limit');
+        if (mode === 'overflow leak')
+          expect(detail).toContain('an output or log carried a passphrase');
+        expectLaunchReports(evidence, name, id, detail, [passphrase, 'xxxx', home]);
+        return;
+      }
+      expect(readFileSync(called, 'utf8')).toBe(
+        (home + '\n').repeat(mode === 'false stop' ? 2 : 1),
+      );
+      expect(processRunning(Number(child?.pid))).toBe(survives);
+      if (mode === 'unpublished') {
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        expect(result.summary.cleanupDetail).toContain('no new readable record');
+        expect(readJsonRecord(join(evidence, 'manifest.json')).cleanup).toBe('unresolved-launch');
+        return;
+      }
+      if (mode === 'failed setup') {
+        expect(passphrase.length).toBeGreaterThan(16);
+        if (name === 'release-install')
+          expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
+            'stendar --version exited 8',
+          );
+        const rows = result.summary.scenarios[0]?.invariants ?? [];
+        expect(rows).toContainEqual(
+          passed(name === 'quick-start' ? 'quick-start-path' : 'release-install-path-hint'),
+        );
+        for (const [id, reason] of [
+          [
+            name === 'quick-start'
+              ? 'quick-start-setup'
+              : 'release-uninstall-refuses-running-daemon',
+            'Installed setup exited 7',
+          ],
+          [name + '-secrets-unprinted', 'an output or log carried a passphrase'],
+        ] as const) {
+          const detail = rows.find((row) => row.id === id)?.detail ?? '';
+          expect(detail).toContain(reason);
+          expect(detail).toContain('Installed home stop exited 4');
+          expectLaunchReports(evidence, name, id, detail, [passphrase, home, 'private version']);
+        }
+      }
+      expect(result.summary.cleanup).toBe(survives ? 'left-running' : 'released');
+      expect(result.summary.leftRunning).toEqual(survives ? [child?.pid] : undefined);
+      if (survives) {
+        expect(result.summary.cleanupDetail).toContain(
+          'Installed home stop exited ' + (mode === 'failed setup' ? '4' : '0'),
+        );
+        if (mode === 'false stop')
+          expect(result.summary.cleanupDetail).toContain('Installed intermediate stop exited 0');
+        expect(JSON.stringify(result.summary)).not.toContain('private walkthrough failure');
+        expect(readJsonRecord(join(evidence, 'manifest.json')).leftRunning).toEqual([child?.pid]);
+      }
+    },
+  );
 
   it.each(['CLI', 'CLI with cleanup', 'unclassified', 'afterStop'])(
     'keeps private command diagnostics out of every report for %s',
