@@ -370,7 +370,9 @@ describe('Fake Coinbase front stop', () => {
       message: 'handshake started',
     });
     run.abort();
-    expect(await opening).toMatchObject({ name: 'AbortError' });
+    const failure = await opening;
+    expect(failure).toMatchObject({ name: 'AbortError' });
+    expect(failure instanceof Error && failure.cause).toBe(run.signal.reason);
   });
 
   it('keeps the reason the world did not open when it cannot end a front that announced no process id', async () => {

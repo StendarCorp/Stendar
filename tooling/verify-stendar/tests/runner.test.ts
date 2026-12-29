@@ -2270,28 +2270,54 @@ describe('verify-stendar verification launch groups', () => {
     expect(existsSync(scratch)).toBe(false);
   });
 
-  it.each([
-    ...['present', 'absent', 'unreadable', 'missing stat'].map((observation) => ({
-      observation,
-      status: 73,
-      reason: 'daemon did not start',
-    })),
-    { observation: 'absent', status: 64, reason: 'missing launch plan' },
-    { observation: 'absent', status: 71, reason: 'hosts file mount failed' },
-    { observation: 'absent', status: 72, reason: 'host resolution failed' },
-    { observation: 'absent', status: 74, reason: 'clock disagreement' },
-    { observation: 'absent', status: 99, reason: 'namespace launcher exited' },
-    { observation: 'absent', status: 'missing', reason: 'namespace launcher could not run' },
-    {
-      observation: 'absent',
-      status: null,
-      reason: 'namespace launcher ended without an exit code',
-    },
-  ])(
-    'blocks a second mount after partial namespace launch with PID record $observation and status $status',
-    async ({ observation, status, reason }) => {
-      const recorded = observation !== 'absent';
+  it.each(
+    [
+      ...['present', 'absent', 'unreadable', 'missing stat'].map((observation) => ({
+        observation,
+        status: 73,
+        reason: 'daemon did not start',
+      })),
+      { observation: 'absent', status: 64, reason: 'missing launch plan' },
+      { observation: 'absent', status: 71, reason: 'hosts file mount failed' },
+      {
+        observation: 'blocked socket cleanup',
+        status: 71,
+        reason: 'hosts file mount failed',
+        log: 'blocked',
+      },
+      ...['absent', 'present', 'unreadable'].map((observation) => ({
+        observation,
+        status: 71,
+        reason: 'hosts file mount failed',
+        log: 'blocked',
+      })),
+      { observation: 'absent', status: 0, reason: 'no daemon pid' },
+      { observation: 'invalid', status: 0, reason: 'invalid daemon pid' },
+      { observation: 'directory', status: 0, reason: 'could not read the daemon pid' },
+      { observation: 'absent', status: 0, reason: 'no daemon pid', log: 'blocked' },
+      {
+        observation: 'present',
+        status: 0,
+        reason: 'could not record the launcher log',
+        log: 'blocked',
+      },
+      { observation: 'absent', status: 72, reason: 'host resolution failed' },
+      { observation: 'absent', status: 74, reason: 'clock disagreement' },
+      { observation: 'absent', status: 99, reason: 'namespace launcher exited' },
+      { observation: 'absent', status: 'missing', reason: 'namespace launcher could not run' },
+      {
+        observation: 'absent',
+        status: null,
+        reason: 'namespace launcher ended without an exit code',
+      },
+    ].map((row) => ({ log: 'writable', ...row })),
+  )(
+    'blocks a second mount after partial namespace launch with PID record $observation, status $status and $log log',
+    async (failure) => {
+      const { observation, status, reason } = failure;
+      const recorded = ['present', 'unreadable', 'missing stat'].includes(observation);
       const evidence = temporaryDirectory();
+      if (failure.log === 'blocked') mkdirSync(join(evidence, 'first.daemon.launcher.log'));
       const scratch = temporaryDirectory();
       const opened: string[] = [];
       const launched = join(evidence, 'launched');
@@ -2337,12 +2363,18 @@ describe('verify-stendar verification launch groups', () => {
                 '-e',
                 `
           import { spawn } from 'node:child_process';
-          import { readFileSync, writeFileSync } from 'node:fs';
+          import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
           const plan = JSON.parse(readFileSync(process.argv[1], 'utf8'));
           const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
           child.unref();
           writeFileSync(process.argv[2] + '-' + process.pid, String(child.pid));
           if (process.argv[3] === 'true') writeFileSync(plan.pidFile, String(child.pid));
+          if (process.argv[6] === 'invalid') writeFileSync(plan.pidFile, 'private bad pid');
+          if (process.argv[6] === 'directory') mkdirSync(plan.pidFile);
+          if (process.argv[6] === 'blocked socket cleanup') {
+            unlinkSync(plan.admission.socketPath);
+            mkdirSync(plan.admission.socketPath);
+          }
           process.stderr.write('private launcher output ' + plan.hostsFile + ' ' + process.argv[5]);
           if (process.argv[4] === 'null') process.kill(process.pid, 'SIGTERM');
           else process.exitCode = Number(process.argv[4]);
@@ -2352,6 +2384,7 @@ describe('verify-stendar verification launch groups', () => {
                 String(recorded),
                 String(status),
                 'private-launcher-argument',
+                observation,
               ],
             }),
           },
@@ -2389,6 +2422,12 @@ describe('verify-stendar verification launch groups', () => {
         const text = JSON.stringify(report);
         expect(text).not.toContain('private launcher output');
         expect(text).not.toContain('private-launcher-argument');
+        expect(text).not.toContain('private bad pid');
+        expect(text).not.toContain('cannot observe launched process');
+        expect(text).not.toContain('EISDIR');
+        expect(text).not.toContain('ENOENT');
+        expect(text).not.toContain('first.daemon.launcher.log');
+        expect(text).not.toContain(join(scratch, 'first', 'coinbase', 'daemon.pid'));
         expect(text).not.toContain(join(scratch, 'first', 'coinbase', 'hosts'));
       }
       for (const report of [summary, manifest]) {
@@ -2398,9 +2437,16 @@ describe('verify-stendar verification launch groups', () => {
       const failed = result.summary.scenarios[1]?.invariants[0];
       expect(failed).toMatchObject({ id: 'first', status: 'failed' });
       expect(failed?.detail).toContain(reason);
+      if (failure.log === 'blocked')
+        expect(failed?.detail).toContain('could not record the launcher log');
+      else expect(failed?.detail).not.toContain('could not record the launcher log');
+      if (observation === 'blocked socket cleanup')
+        expect(failed?.detail).toContain('could not remove the admission socket');
       if (typeof status === 'number') expect(failed?.detail).toContain(`exited ${String(status)}`);
       if (observation === 'unreadable')
         expect(failed?.detail).toContain('could not confirm daemon cleanup');
+      expect(summary.scenarios).toContainEqual({ name: 'first', invariants: [failed] });
+      expect(summary.scenarios).toContainEqual({ name: 'peer', invariants: [passed('completed')] });
       expect(manifest.invariants).toContainEqual(failed);
       expect(manifest.invariants).toContainEqual(passed('completed'));
       expect(first.invariants).toEqual([failed]);
@@ -2535,7 +2581,8 @@ describe('verify-stendar verification launch groups', () => {
   it.each([
     { fault: 'stale record', error: 'stendar daemon start exited 4' },
     { fault: 'command overflow', error: 'product command output exceeded the byte limit' },
-    { fault: 'log append', error: 'EISDIR' },
+    { fault: 'log append', error: 'stendar daemon start exited 0', blockedLog: true },
+    { fault: 'exit and log append', error: 'stendar daemon start exited 4', blockedLog: true },
     { fault: 'startup timeout', error: 'daemon start timed out' },
     { fault: 'failed but live', error: 'stendar daemon start exited 4', observation: 'missing' },
     {
@@ -2564,7 +2611,8 @@ describe('verify-stendar verification launch groups', () => {
           daemonEnvironment: {
             STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
             STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
-            STENDAR_VERIFY_FAKE_RESTART_FAILURE: fault,
+            STENDAR_VERIFY_FAKE_RESTART_FAILURE:
+              fault === 'exit and log append' ? 'error after start' : fault,
           },
           scenarios: [
             {
@@ -2572,7 +2620,7 @@ describe('verify-stendar verification launch groups', () => {
               phases: {
                 mutation: async (context) => {
                   before = readDaemonRunRecord(state);
-                  if (fault === 'log append') {
+                  if ('blockedLog' in failure) {
                     const log = join(evidence, 'daemon.stdout.log');
                     fs.renameSync(log, join(evidence, 'setup.log'));
                     mkdirSync(log);
@@ -2627,6 +2675,16 @@ describe('verify-stendar verification launch groups', () => {
         expect(result.exitCode).toBe(1);
         expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(error);
         const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+        if ('blockedLog' in failure) {
+          const invariant = result.summary.scenarios[0]?.invariants[0];
+          expect(invariant?.detail).toContain('could not record the launcher log');
+          expect(invariant?.detail).not.toContain('EISDIR');
+          expect(invariant?.detail).not.toContain(evidence);
+          expect(manifest.invariants).toContainEqual(invariant);
+          expect(readJsonRecord(join(evidence, 'restart.result.json')).invariants).toEqual([
+            invariant,
+          ]);
+        }
         expect({
           afterStop,
           launches: launched.length,
