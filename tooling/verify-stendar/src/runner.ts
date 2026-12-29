@@ -42,7 +42,12 @@ import {
   recordProcess,
   signalProcess,
 } from '@stendar/control/resources/process-signal';
-import { openEvidenceLog, publishReport, writeEvidenceFile } from './evidence-file.js';
+import {
+  openEvidenceLog,
+  publishReport,
+  withEvidenceRecovery,
+  writeEvidenceFile,
+} from './evidence-file.js';
 import { defectOnRejection } from '@stendar/control/resources';
 
 import { delay } from './bounded-io.js';
@@ -757,9 +762,16 @@ function finishSummary(
   return unresolved;
 }
 
-export async function runVerifier(
+export function runVerifier(
   input: RunVerifierInput,
   mount = privateMount,
+): Promise<RunVerifierResult> {
+  return withEvidenceRecovery(() => verify(input, mount));
+}
+
+async function verify(
+  input: RunVerifierInput,
+  mount: typeof privateMount,
 ): Promise<RunVerifierResult> {
   const selection = selectScenarios(input, mount.capability);
   const declarationFailures = scenarioDeclarationFailures(selection.registry);

@@ -1,6 +1,10 @@
 import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { redactEvidenceFile } from './evidence-file.js';
+import {
+  recoverInterruptedEvidence,
+  recoveryPending,
+  redactEvidenceFile,
+} from './evidence-file.js';
 import { SECRET_FORMS } from '@stendar/core/secret-forms';
 
 const replacement = '[redacted]';
@@ -61,9 +65,11 @@ export function inspectAndRedactEvidence(
     onFailure();
     names = [...known].filter((name) => basename(name) === name && name !== '.' && name !== '..');
   }
+  recoverInterruptedEvidence(onFailure);
   for (const name of names) {
     try {
       const path = join(evidenceRoot, name);
+      if (recoveryPending(path)) continue;
       const file = lstatSync(path, { throwIfNoEntry: false });
       if (!file) {
         if (required.has(name)) onFailure(name);

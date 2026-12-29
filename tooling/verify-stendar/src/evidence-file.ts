@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   closeSync,
   constants,
@@ -19,6 +20,25 @@ import {
 } from '@stendar/control/resources/state-file';
 
 const denied = 'The verifier could not write evidence';
+
+const interrupted = new AsyncLocalStorage<Map<string, () => boolean>>();
+
+export function withEvidenceRecovery<T>(run: () => T): T {
+  return interrupted.run(new Map(), run);
+}
+
+export function recoverInterruptedEvidence(onFailure: (name: string) => void): void {
+  const writes = interrupted.getStore();
+  if (!writes) return;
+  for (const [path, recover] of writes) {
+    if (recover()) writes.delete(path);
+    else onFailure(basename(path));
+  }
+}
+
+export function recoveryPending(path: string): boolean {
+  return interrupted.getStore()?.has(path) === true;
+}
 
 function checkFile(file: Stats): Stats {
   if (!file.isFile() || file.nlink !== 1 || (process.geteuid && file.uid !== process.geteuid()))
@@ -61,6 +81,7 @@ function openOutput(path: string, expected: Stats | undefined, append: boolean) 
 
 export function openEvidenceLog(path: string) {
   try {
+    if (recoveryPending(path)) throw new Error(denied);
     return openOutput(path, current(path), true);
   } catch (cause) {
     throw new Error(denied, { cause });
@@ -73,6 +94,7 @@ export function writeEvidenceFile(
   mode: 'append' | 'replace' = 'replace',
 ): void {
   try {
+    if (recoveryPending(path)) throw new Error(denied);
     const file = current(path);
     using output = openOutput(path, file, mode === 'append');
     if (file && mode === 'replace') ftruncateSync(output.fd, 0);
@@ -86,7 +108,10 @@ export function writeEvidenceFile(
         ftruncateSync(output.fd, length);
         fsyncSync(output.fd);
       } catch {
-        redactEvidenceFile(path, output.file, '[redacted]', true);
+        const saved = destination(path, output.file);
+        const recover = () =>
+          saved.replace('[redacted]') || saved.correct('[redacted]') === 'confirmed';
+        if (!recover()) interrupted.getStore()?.set(path, recover);
       }
       throw cause;
     }
@@ -199,7 +224,7 @@ export function redactEvidenceFile(
 }
 
 export function publishReport(root: string, name: string, contents: string) {
-  if (basename(name) !== name || name === '.' || name === '..')
+  if (basename(name) !== name || name === '.' || name === '..' || recoveryPending(join(root, name)))
     return { published: false, correct: () => 'unconfirmed' as const };
   const saved = destination(join(root, name));
   return { published: saved.replace(contents), correct: saved.correct };
