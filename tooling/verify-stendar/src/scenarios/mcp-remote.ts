@@ -370,8 +370,12 @@ const startServer = async (input: {
   if (outcome instanceof Error)
     throw reportedFailure('stendar-mcp-http could not start', { cause: outcome });
   const status = child.exitCode;
-  const exit = status === null ? 'ended without an exit code' : 'exited ' + String(status);
-  const detail = 'stendar-mcp-http ' + exit + ' before it listened';
+  const detail =
+    status !== null
+      ? 'stendar-mcp-http exited ' + String(status) + ' before it listened'
+      : child.signalCode !== null
+        ? 'stendar-mcp-http ended without an exit code before it listened'
+        : failureDetail(await closed, 'stendar-mcp-http could not confirm process exit');
   const reason =
     outcome === 'interrupted'
       ? 'stendar-mcp-http startup was interrupted. '

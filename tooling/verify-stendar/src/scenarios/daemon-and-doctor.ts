@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   daemonRunStates,
@@ -166,6 +166,29 @@ const failureCodeOf = (stdout: string): unknown =>
 const unsetInstallation = 'unset-installation';
 const setupStep = '`stendar setup`';
 
+async function runThenStop(
+  action: () => Promise<void>,
+  run: (args: readonly string[]) => Promise<CommandOutput>,
+) {
+  const failures: unknown[] = [];
+  try {
+    await action();
+  } catch (cause) {
+    failures.push(cause);
+  }
+  try {
+    const stopped = await run(['daemon', 'stop']);
+    if (stopped.status !== 0)
+      failures.push(reportedFailure(`Nested installation stop exited ${String(stopped.status)}`));
+  } catch (cause) {
+    failures.push(cause);
+  }
+  if (failures.length > 0) {
+    const detail = failures.map((cause) => failureDetail(cause)).join('. ');
+    throw reportedFailure(detail, { cause: new AggregateError(failures, detail) });
+  }
+}
+
 const startBeforeSetupRefused = async (context: ScenarioContext): Promise<InvariantResult> => {
   const id = 'daemon-start-before-setup-refused';
   const unlockPassphrase = `verify unset unlock ${randomBytes(24).toString('base64url')}`;
@@ -176,28 +199,29 @@ const startBeforeSetupRefused = async (context: ScenarioContext): Promise<Invari
       args,
       ...(inputDescriptor === undefined ? {} : { inputDescriptor }),
     });
+  let reason: string | undefined;
   try {
-    const refused = await run(
-      ['daemon', 'start', '--unlock-secret-fd', '3', '--automation'],
-      `${unlockPassphrase}\n`,
-    );
-    const status = await run(['daemon', 'status']);
-    context.writeEvidence('10-start-before-setup.json', refused.stdout);
-    if (refused.status !== rejectionExitCode) {
-      return failed(id, `a start before setup exited ${String(refused.status)}`);
-    }
-    if (failureCodeOf(refused.stdout) !== 'not_set_up') {
-      return failed(id, 'a start before setup did not report not_set_up');
-    }
-    if (!refused.stderr.includes(setupStep)) {
-      return failed(id, 'a start before setup did not name stendar setup');
-    }
-    return daemonRunState(status.stdout) === 'never_started'
-      ? passed(id)
-      : failed(id, 'a start before setup left a daemon run record');
-  } finally {
-    await run(['daemon', 'stop']);
+    await runThenStop(async () => {
+      const refused = await run(
+        ['daemon', 'start', '--unlock-secret-fd', '3', '--automation'],
+        `${unlockPassphrase}\n`,
+      );
+      if (refused.status !== rejectionExitCode)
+        reason = `a start before setup exited ${String(refused.status)}`;
+      else if (failureCodeOf(refused.stdout) !== 'not_set_up')
+        reason = 'a start before setup did not report not_set_up';
+      else if (!refused.stderr.includes(setupStep))
+        reason = 'a start before setup did not name stendar setup';
+      const status = await run(['daemon', 'status']);
+      if (daemonRunState(status.stdout) !== 'never_started')
+        reason ??= 'a start before setup left a daemon run record';
+      context.writeEvidence('10-start-before-setup.json', refused.stdout);
+    }, run);
+  } catch (cause) {
+    const detail = failureDetail(cause);
+    return failed(id, reason === undefined ? detail : reason + '. ' + detail);
   }
+  return reason === undefined ? passed(id) : failed(id, reason);
 };
 
 const rejectedUnlockMessage = 'unlock passphrase rejected';
@@ -319,10 +343,19 @@ const custodyEndState = async (
         ? passed('daemon-restart-through-descriptor')
         : failed('daemon-restart-through-descriptor', restartOutcome),
     );
+  };
+  try {
+    await runThenStop(exercise, run);
     const logs = ['daemon-stderr.log', 'runtime.log']
       .map((name) => join(installationRoot, 'state', name))
-      .filter((path) => existsSync(path))
-      .map((path) => readFileSync(path, 'utf8'));
+      .flatMap((path) => {
+        try {
+          return [readFileSync(path, 'utf8')];
+        } catch (cause) {
+          if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];
+          throw reportedFailure('The verifier could not read the final custody logs', { cause });
+        }
+      });
     const printed = [...outputs.flatMap((output) => [output.stdout, output.stderr]), ...logs];
     results.push(
       printed.some(
@@ -331,16 +364,6 @@ const custodyEndState = async (
         ? failed('daemon-unlock-passphrase-unprinted', 'an output carried the unlock passphrase')
         : passed('daemon-unlock-passphrase-unprinted'),
     );
-  };
-  try {
-    try {
-      return await exercise();
-    } finally {
-      await context.runCliInInstallation({
-        installation: custodyInstallation,
-        args: ['daemon', 'stop'],
-      });
-    }
   } catch (cause) {
     if (restartOutcome === undefined) throw cause;
     throw reportedFailure(restartOutcome + '. ' + failureDetail(cause), { cause });
@@ -457,7 +480,15 @@ export const daemonAndDoctorScenario: ScenarioModule = {
       } catch (cause) {
         const detail = failureDetail(cause);
         for (const id of daemonAndDoctorScenario.invariantIds) {
-          if (!results.some((row) => row.id === id)) results.push(failed(id, detail));
+          if (results.some((row) => row.id === id)) continue;
+          results.push(
+            failed(
+              id,
+              id === 'daemon-unlock-passphrase-unprinted'
+                ? 'The verifier could not inspect all custody output and final logs. ' + detail
+                : detail,
+            ),
+          );
         }
       }
       return results;
