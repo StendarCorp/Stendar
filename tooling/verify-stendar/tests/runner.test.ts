@@ -6750,7 +6750,15 @@ describe('verify-stendar verification launch groups', () => {
 
   it.each(
     [
-      ...['present', 'absent', 'unreadable', 'missing stat'].map((observation) => ({
+      ...[
+        'present',
+        'absent',
+        'unreadable',
+        'missing stat',
+        'unproved start',
+        'unreadable start',
+        'unreadable entry',
+      ].map((observation) => ({
         observation,
         status: 73,
         reason: 'daemon did not start',
@@ -6830,18 +6838,33 @@ describe('verify-stendar verification launch groups', () => {
       const conflict = observation === 'conflict held stderr';
       const publishedPid = observation === 'replaced-unsynced' || failure.receipt === 'complete';
       const recorded =
-        publishedPid || ['present', 'unreadable', 'missing stat'].includes(observation);
+        publishedPid ||
+        [
+          'present',
+          'unreadable',
+          'missing stat',
+          'unproved start',
+          'unreadable start',
+          'unreadable entry',
+        ].includes(observation);
       const evidence = temporaryDirectory();
       if (failure.log === 'blocked') mkdirSync(join(evidence, 'first.daemon.launcher.log'));
       const scratch = temporaryDirectory();
       const opened: string[] = [];
       const launched = join(evidence, 'launched');
+      const recordedPid = () => positivePidIn(join(scratch, 'first', 'coinbase', 'daemon.pid'));
       if (publication)
         writeFileSync(join(evidence, 'mount'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
       const verify = () =>
         runVerifier(
           {
             ...groupInput(packageRoot, evidence, scratch),
+            readProcessStartTime: (pid) => {
+              if (observation === 'unproved start' && pid === recordedPid()) return undefined;
+              if (observation === 'unreadable start' && pid === recordedPid())
+                throw new Error('private time failure');
+              return processes.recordProcess(pid)?.startTime;
+            },
             requiredEndStates: [],
             scenarios: [
               verificationScenario('peer', ['completed'], async () => [passed('completed')]),
@@ -6975,14 +6998,16 @@ describe('verify-stendar verification launch groups', () => {
                   },
           },
         );
-      const { result, rejected } =
-        observation === 'unreadable' || observation === 'missing stat'
-          ? await withFailedLivenessRead(
-              () => positivePidIn(join(scratch, 'first', 'coinbase', 'daemon.pid')),
-              verify,
-              observation === 'missing stat' ? 'missing' : 'denied',
-            )
-          : { result: await verify(), rejected: undefined };
+      const { result, rejected } = ['unreadable', 'missing stat', 'unreadable entry'].includes(
+        observation,
+      )
+        ? await withFailedLivenessRead(
+            recordedPid,
+            verify,
+            observation === 'missing stat' ? 'missing' : 'denied',
+            observation === 'unreadable entry' ? 'cmdline' : 'stat',
+          )
+        : { result: await verify(), rejected: undefined };
       if (publication) {
         const child = await waitForPid(launched + '-child');
         remember(child);
@@ -7000,13 +7025,14 @@ describe('verify-stendar verification launch groups', () => {
       expect(opened).toEqual([join(scratch, 'first', 'coinbase')]);
       const pid = pids[0]!;
       expect(result.exitCode).toBe(1);
-      if (observation === 'unreadable' || observation === 'missing stat')
+      if (['unreadable', 'missing stat', 'unreadable entry'].includes(observation))
         expect(rejected).toBe(pid);
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('completed')]);
       expect(result.summary.cleanup).toBe(
         publishedPid ||
           observation === 'receipt and overflow' ||
           observation === 'present' ||
+          observation === 'unproved start' ||
           observation === 'missing stat'
           ? 'refused-signal'
           : 'unresolved-launch',
@@ -7026,6 +7052,7 @@ describe('verify-stendar verification launch groups', () => {
       const first = readJsonRecord(join(evidence, 'first.result.json'));
       for (const report of [summary, manifest, first]) {
         const text = JSON.stringify(report);
+        expect(text).not.toContain('private time failure');
         expect(text).not.toContain('private sync failure');
         expect(text).not.toContain('private receipt failure');
         expect(text).not.toContain('private launcher output');
@@ -7066,8 +7093,18 @@ describe('verify-stendar verification launch groups', () => {
       if (observation === 'blocked socket cleanup')
         expect(failed?.detail).toContain('could not remove the admission socket');
       if (typeof status === 'number') expect(failed?.detail).toContain(`exited ${String(status)}`);
-      if (observation === 'unreadable')
+      if (observation.startsWith('unreadable'))
         expect(failed?.detail).toContain('could not confirm daemon cleanup');
+      if (observation === 'unreadable')
+        expect(failed?.detail).toContain('could not observe the daemon process');
+      if (observation === 'unreadable start')
+        expect(failed?.detail).toContain('could not read the daemon start time');
+      if (observation === 'unproved start')
+        expect(failed?.detail).toContain('Daemon start time was not proved');
+      if (observation === 'unreadable entry')
+        expect(failed?.detail).toContain('could not read the daemon command line');
+      if (['present', 'missing stat', 'receipt and overflow'].includes(observation) || publishedPid)
+        expect(failed?.detail).toContain('does not run the expected entry');
       expect(summary.scenarios).toContainEqual({ name: 'first', invariants: [failed] });
       expect(summary.scenarios).toContainEqual({ name: 'peer', invariants: [passed('completed')] });
       expect(manifest.invariants).toContainEqual(failed);
