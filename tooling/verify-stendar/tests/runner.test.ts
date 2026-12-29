@@ -1885,9 +1885,20 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  const identityFailures = [
+    { mode: 'missing identity', reason: 'Daemon start time was not proved' },
+    { mode: 'changed identity', reason: 'The daemon start time did not match its record' },
+    { mode: 'unreadable identity', reason: 'The verifier could not read the daemon start time' },
+  ];
+  function identityObservation(mode: string) {
+    if (mode === 'unreadable identity') throw new Error('private identity observation');
+    return mode === 'changed identity' ? '0' : undefined;
+  }
+
   it.for(
     ['release-install', 'quick-start'].flatMap((name) =>
       [
+        ...(name === 'release-install' ? ['unreadable identity'] : []),
         'released',
         'survives',
         'unpublished',
@@ -1925,7 +1936,9 @@ describe('verify-stendar installed build', () => {
         condition: name !== 'quick-start' || scriptAvailable,
         reason: scriptReason,
       });
+      const identityFailure = identityFailures.find((item) => item.mode === mode);
       const survives = ![
+        'unreadable identity',
         'released',
         'unreadable stop',
         'terminal restart',
@@ -2108,6 +2121,12 @@ describe('verify-stendar installed build', () => {
         build: 'installed',
         installedBin: release.bin,
         signal: controller.signal,
+        ...(identityFailure
+          ? {
+              readProcessStartTime: (pid: number) =>
+                pid === child?.pid ? identityObservation(mode) : recordProcess(pid)?.startTime,
+            }
+          : {}),
         scenarios: [
           {
             ...scenarioModule,
@@ -2183,8 +2202,38 @@ describe('verify-stendar installed build', () => {
                 }),
             },
           },
+          ...(identityFailure
+            ? [
+                {
+                  ...scenario('later', ['later'], async () => [passed('later')]),
+                  daemon: { kind: 'production-entry-own-installation' as const },
+                },
+              ]
+            : []),
         ],
       });
+      if (identityFailure) {
+        expect(result.summary.cleanup).toBe('unresolved-launch');
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.leftRunning ?? []).toEqual([]);
+        expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+          'installation blocked',
+        );
+        expect(launches).toEqual(['setup']);
+        expect(readFileSync(called, 'utf8').trim()).toBe(home);
+        expect(child?.pid).toBeDefined();
+        expect(processRunning(Number(child?.pid))).toBe(false);
+        const id = 'release-uninstall-refuses-running-daemon';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain('Installed setup exited 0. ' + identityFailure.reason);
+        expectLaunchReports(evidence, name, id, detail, [
+          'private identity observation',
+          passphrase,
+          home,
+        ]);
+        return;
+      }
       if (mode === 'released') {
         const homes =
           name === 'release-install' ? [home, join(scratch, 'release-older-home')] : [home];
@@ -3286,6 +3335,69 @@ describe('verify-stendar installed build', () => {
       } finally {
         liveness.mockRestore();
       }
+    },
+  );
+
+  it.each(identityFailures)(
+    'blocks later work after nested setup with $mode even after a successful stop',
+    async ({ mode, reason }) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const state = join(scratch, 'custody-installation', 'state');
+      let pid: number | undefined;
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        readProcessStartTime: (candidate) => {
+          const observed = readDaemonRunRecord(state);
+          if (
+            observed.kind === 'present' &&
+            'pid' in observed.record &&
+            observed.record.pid === candidate
+          )
+            return identityObservation(mode);
+          return recordProcess(candidate)?.startTime;
+        },
+        scenarios: [
+          scenario('outer', ['nested'], async (context) => {
+            const run = (args: string[]) =>
+              context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+                input: 'test\n',
+                inputDescriptor: 'unlock\n',
+              });
+            try {
+              await run(['setup']);
+              pid = await waitForPid(join(state, 'ready'));
+              remember(pid);
+              return [passed('nested')];
+            } finally {
+              await run(['daemon', 'stop']);
+            }
+          }),
+          {
+            ...scenario('later', ['later'], async () => [passed('later')]),
+            daemon: { kind: 'production-entry-own-installation' },
+          },
+        ],
+      });
+      expect(result.summary.cleanup).toBe('unresolved-launch');
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.leftRunning ?? []).toEqual([]);
+      expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain('installation blocked');
+      expect(pid).toBeDefined();
+      expect(processRunning(Number(pid))).toBe(false);
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('Nested installation command exited 0. ' + reason);
+      expect(detail).toContain('Nested installation stop exited 0');
+      expectLaunchReports(evidence, 'outer', 'nested', detail, [
+        'private identity observation',
+        scratch,
+        release.root,
+      ]);
     },
   );
 
@@ -6789,10 +6901,14 @@ describe('verify-stendar verification launch groups', () => {
     'certificate pipe',
     'close stubborn',
     'close cooperative',
+    'malformed cooperative',
+    'malformed stubborn',
+    'malformed fields cooperative',
   ])('allows another mount only after a failed opening was cleaned up, %s', async (mode) => {
     const wrapper = mode === 'unannounced wrapper';
     const certificate = mode === 'certificate pipe';
     const closing = mode.startsWith('close ');
+    const malformed = mode.startsWith('malformed ');
     const stubborn = mode.endsWith('stubborn');
     const unresolved = stubborn || wrapper;
     const evidence = temporaryDirectory();
@@ -6806,6 +6922,11 @@ describe('verify-stendar verification launch groups', () => {
         "import { writeFileSync } from 'node:fs';",
         stubborn ? "process.on('SIGTERM', () => undefined);" : '',
         `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        mode.includes('fields')
+          ? `console.log(JSON.stringify({kind:"listening",port:0,pid:process.pid}))`
+          : malformed
+            ? 'console.log("private malformed announcement")'
+            : '',
         'setTimeout(() => undefined, 15000);',
       ].join('\n'),
     );
@@ -6848,6 +6969,14 @@ describe('verify-stendar verification launch groups', () => {
               vi.unstubAllEnvs();
             }
           }
+          if (malformed)
+            return openFakeCoinbaseWorld({
+              ...input,
+              port: 0,
+              programPath,
+              signal: AbortSignal.any([input.signal, AbortSignal.timeout(3000)]),
+              stopDeadlineMilliseconds: 200,
+            });
           if (closing) {
             const close = fs.closeSync;
             const spy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
@@ -6889,14 +7018,17 @@ describe('verify-stendar verification launch groups', () => {
       },
     );
     const pid = readPid(pidFile);
-    if (closing) {
+    if (closing || malformed) {
       remember(pid);
       const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
       expect(result.summary.leftRunning ?? []).toEqual(stubborn ? [pid] : []);
-      expect(detail).toContain('could not close the exchange log');
+      expect(detail).toContain(
+        malformed ? 'invalid listening announcement' : 'could not close the exchange log',
+      );
       if (stubborn) expect(detail).toContain('did not end after a termination signal');
       expectLaunchReports(evidence, 'first', 'first', detail, [
         'private exchange log failure',
+        'private malformed announcement',
         evidence,
       ]);
     }

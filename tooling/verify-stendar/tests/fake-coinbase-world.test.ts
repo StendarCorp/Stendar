@@ -161,6 +161,26 @@ describe('Fake Coinbase world', () => {
     });
   });
 
+  it('accepts a split listening announcement before probing the exchange', async () => {
+    const directory = worldDirectory();
+    const programPath = join(directory, 'split.mjs');
+    writeFileSync(
+      programPath,
+      `
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (line) => {
+        write(line.slice(0, 8));
+        setTimeout(() => write(line.slice(8)), 100);
+        return true;
+      };
+      await import(${JSON.stringify(frontProgram)});
+    `,
+    );
+    const world = await openWorld({ directory, programPath });
+    expect(world.port).toBeGreaterThan(0);
+    expect(world.loopbackHosts).toEqual(fakeCoinbaseLiveHosts);
+  });
+
   it('stops the exchange when the world closes', async () => {
     const world = await openWorld();
 
