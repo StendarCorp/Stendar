@@ -2596,10 +2596,108 @@ describe('verify-stendar verification launch groups', () => {
   );
 
   it.each([
+    { listing: true, length: 23, rollback: true },
+    { listing: false, length: 23, rollback: true },
+    { listing: true, length: 7, rollback: false },
+    { listing: false, length: 7, rollback: false },
+  ])(
+    'removes an interrupted output after $length bytes with listing $listing',
+    async ({ listing, length, rollback }) => {
+      const evidence = temporaryDirectory();
+      const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+      dirs.push(scratch);
+      const target = join(evidence, 'partial.txt');
+      const secret = 'generated-synthetic-test-material';
+      const write = fs.writeSync;
+      const list = fs.readdirSync;
+      const truncate = fs.ftruncateSync;
+      let written = 0;
+      let interrupted = false;
+      let refused = false;
+      const atTarget = (fd: number) => fs.realpathSync('/proc/self/fd/' + String(fd)) === target;
+      const writeSpy = vi
+        .spyOn(fs, 'writeSync')
+        .mockImplementation(
+          (
+            fd,
+            bytes: string | NodeJS.ArrayBufferView,
+            offset?: number | null,
+            size?: number | BufferEncoding | null,
+            position?: number | null,
+          ) => {
+            if (typeof bytes === 'string')
+              return write(fd, bytes, offset, typeof size === 'string' ? size : undefined);
+            if (!interrupted && atTarget(fd)) {
+              if (!written) {
+                written = write(fd, bytes, offset, length, position);
+                return written;
+              }
+              interrupted = true;
+              throw new Error('private output failure');
+            }
+            return write(fd, bytes, offset, typeof size === 'number' ? size : undefined, position);
+          },
+        );
+      const truncateSpy = vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, size) => {
+        if (interrupted && !rollback && atTarget(fd)) {
+          refused = true;
+          throw new Error('private rollback failure');
+        }
+        truncate(fd, size);
+      });
+      const listSpy = vi
+        .spyOn(fs, 'readdirSync')
+        .mockImplementation((...args: Parameters<typeof list>) => {
+          if (!listing && args[0] === evidence) throw new Error('private listing error');
+          return list(...args);
+        });
+      syncBuiltinESMExports();
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          releaseScratch: true,
+          requiredEndStates: [],
+          scenarios: [
+            verificationScenario('owner', ['owner'], async (context) => {
+              context.rememberSecret(secret);
+              context.writeEvidence('partial.txt', secret);
+              return [passed('owner')];
+            }),
+            verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+          ],
+        });
+        expect(written).toBe(length);
+        expect(interrupted).toBe(true);
+        expect(readFileSync(target, 'utf8')).not.toContain(secret.slice(0, length));
+        expect(refused).toBe(!rollback);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
+          'could not write evidence',
+        );
+        expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
+          result.summary.scenarios[0],
+        );
+        expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
+          includedInEvidence: listing ? false : null,
+        });
+        expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+          passed('peer'),
+        ]);
+        expect(JSON.stringify(result.summary)).not.toContain('private');
+        expect(existsSync(scratch)).toBe(false);
+      } finally {
+        for (const spy of [writeSpy, truncateSpy, listSpy]) spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
+  it.each([
     'rename',
     'close',
     'transient',
     'persistent',
+    'unreadable fallback',
     'sync',
     'sync during redaction',
     'sync recovers',
@@ -2613,6 +2711,7 @@ describe('verify-stendar verification launch groups', () => {
       const paths = names.map((name) => join(evidence, name));
       const rename = fs.renameSync;
       const list = fs.readdirSync;
+      const persistent = fault === 'persistent' || fault === 'unreadable fallback';
       const directoryFault = fault.startsWith('sync');
       let publishing = false;
       let inspecting = false;
@@ -2638,6 +2737,17 @@ describe('verify-stendar verification launch groups', () => {
       let closed = false;
       let unsynced = false;
       const blocked = new Set<string>();
+      const read = fs.readFileSync;
+      const unreadable = new Set<string>();
+      const readSpy = vi
+        .spyOn(fs, 'readFileSync')
+        .mockImplementation((...args: Parameters<typeof read>) => {
+          if (fault === 'unreadable fallback' && blocked.has(String(args[0]))) {
+            unreadable.add(String(args[0]));
+            throw new Error('private final read failure');
+          }
+          return read(...args);
+        });
       const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
         const reject =
           fault === 'close' &&
@@ -2650,9 +2760,9 @@ describe('verify-stendar verification launch groups', () => {
         }
       });
       const truncateSpy = vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, length) => {
-        if (inspecting && (fault === 'persistent' || fault === 'transient')) {
+        if (inspecting && (persistent || fault === 'transient')) {
           const name = fs.realpathSync('/proc/self/fd/' + String(fd));
-          if (paths.includes(name) && (fault === 'persistent' || !blocked.has(name))) {
+          if (paths.includes(name) && (persistent || !blocked.has(name))) {
             blocked.add(name);
             throw new Error('private overwrite failure');
           }
@@ -2690,15 +2800,15 @@ describe('verify-stendar verification launch groups', () => {
           ],
         });
         if (fault === 'close') expect(closed).toBe(true);
+        if (fault === 'unreadable fallback') expect(unreadable).toEqual(new Set(paths));
         if (directoryFault) expect(unsynced).toBe(true);
         else expect(refused).toEqual(new Set(paths));
-        if (fault === 'transient' || fault === 'persistent')
-          expect(blocked).toEqual(new Set(paths));
+        if (fault === 'transient' || persistent) expect(blocked).toEqual(new Set(paths));
         expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
           includedInEvidence: fault === 'sync recovers' ? false : null,
         });
         for (const path of paths) {
-          if (fault === 'persistent') {
+          if (persistent) {
             expect(existsSync(path)).toBe(false);
             continue;
           }
@@ -2726,7 +2836,7 @@ describe('verify-stendar verification launch groups', () => {
         } else expect(peer).toEqual([passed('peer')]);
         expect(JSON.stringify(result.summary)).not.toContain('private');
       } finally {
-        for (const spy of [closeSpy, truncateSpy, syncSpy]) spy.mockRestore();
+        for (const spy of [closeSpy, truncateSpy, syncSpy, readSpy]) spy.mockRestore();
         listSpy.mockRestore();
         renameSpy.mockRestore();
         syncBuiltinESMExports();
@@ -2737,10 +2847,12 @@ describe('verify-stendar verification launch groups', () => {
   it.each(
     ['owner.result.json', 'summary.json', 'manifest.json']
       .flatMap((file) =>
-        ['rename', 'close', 'sync and truncate', 'stale', 'metadata'].map((fault) => ({
-          file,
-          fault,
-        })),
+        ['rename', 'close', 'sync and truncate', 'stale', 'unreadable fallback', 'metadata'].map(
+          (fault) => ({
+            file,
+            fault,
+          }),
+        ),
       )
       .concat(['summary.json', 'manifest.json'].map((file) => ({ file, fault: 'correction' }))),
   )('reconciles $file after report failure during $fault', async ({ file, fault }) => {
@@ -2748,7 +2860,9 @@ describe('verify-stendar verification launch groups', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
     dirs.push(scratch);
     const target = join(evidence, file);
-    if (['metadata', 'rename', 'stale'].includes(fault))
+    const stale = fault === 'stale' || fault === 'unreadable fallback';
+    let unreadable = false;
+    if (stale || ['metadata', 'rename'].includes(fault))
       writeFileSync(
         target,
         JSON.stringify(
@@ -2770,6 +2884,10 @@ describe('verify-stendar verification launch groups', () => {
     const readSpy = vi
       .spyOn(fs, 'readFileSync')
       .mockImplementation((...args: Parameters<typeof read>) => {
+        if (fault === 'unreadable fallback' && refused && args[0] === target) {
+          unreadable = true;
+          throw new Error('private final read error');
+        }
         const bytes = read(...args);
         if (args[0] === target) inspected = true;
         return bytes;
@@ -2808,7 +2926,7 @@ describe('verify-stendar verification launch groups', () => {
       if (
         failed &&
         descriptor(fd) === target &&
-        (fault === 'sync and truncate' || fault === 'correction' || fault === 'stale')
+        (fault === 'sync and truncate' || fault === 'correction' || stale)
       ) {
         refused = true;
         throw new Error('private truncate error');
@@ -2818,7 +2936,7 @@ describe('verify-stendar verification launch groups', () => {
     const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
       if (
         to === target &&
-        (fault === 'stale' || (!failed && fault === 'rename') || (failed && fault === 'correction'))
+        (stale || (!failed && fault === 'rename') || (failed && fault === 'correction'))
       ) {
         failed = true;
         throw new Error('private rename error');
@@ -2836,22 +2954,23 @@ describe('verify-stendar verification launch groups', () => {
         ),
       });
       expect(failed).toBe(true);
-      if (fault === 'correction' || fault === 'sync and truncate' || fault === 'stale')
+      if (fault === 'unreadable fallback') expect(unreadable).toBe(true);
+      if (fault === 'correction' || fault === 'sync and truncate' || stale)
         expect(refused).toBe(true);
       expect(result.exitCode).toBe(1);
       expect(result.summary.detail).toContain('could not publish');
-      if (fault === 'correction' || fault === 'stale')
+      if (fault === 'correction' || stale)
         expect(result.summary.detail).toContain('could not confirm correction');
       expect(existsSync(scratch)).toBe(false);
       expect(JSON.stringify(result.summary)).not.toContain('private');
       expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
-      if (fault === 'stale') expect(existsSync(target)).toBe(false);
+      if (stale) expect(existsSync(target)).toBe(false);
       for (const row of result.summary.scenarios) {
         const path = join(evidence, row.name + '.result.json');
-        if (fault !== 'stale' || path !== target) expect(readJsonRecord(path)).toEqual(row);
+        if (!stale || path !== target) expect(readJsonRecord(path)).toEqual(row);
       }
       for (const name of ['summary.json', 'manifest.json']) {
-        if ((fault === 'correction' || fault === 'stale') && name === file) {
+        if ((fault === 'correction' || stale) && name === file) {
           expect(existsSync(target)).toBe(false);
           continue;
         }
