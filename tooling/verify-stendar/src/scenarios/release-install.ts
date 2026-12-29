@@ -78,6 +78,7 @@ export const releaseStamp = async (
       ['--version'],
       { HOME: home, PATH: installPath, LANG: 'C.UTF-8' },
       stampBoundMilliseconds,
+      'replace',
     ),
   );
   const exit =

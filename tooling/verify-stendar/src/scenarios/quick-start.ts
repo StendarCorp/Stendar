@@ -208,6 +208,12 @@ const installStep: Step = {
   },
 };
 
+function pathFailures(command: string, status: number | null, matches: boolean, mismatch: string) {
+  if (status === null) return [command + ' ended without an exit code'];
+  if (status !== 0) return [command + ' exited ' + String(status)];
+  return matches ? [] : [command + ' ' + mismatch];
+}
+
 const pathStep: Step = {
   id: 'quick-start-path',
   run: async (walk) => {
@@ -218,12 +224,18 @@ const pathStep: Step = {
       JSON.stringify({ commandV: found, version: printed }),
     );
     return verdict(pathStep.id, [
-      ...(found.status === 0 && found.stdout.trim() === join(walk.layout.bin, 'stendar')
-        ? []
-        : ['command -v stendar did not name the expected launcher']),
-      ...(printed.status === 0 && printed.stdout.startsWith(`${walk.version} (commit `)
-        ? []
-        : ['stendar --version did not report the expected version']),
+      ...pathFailures(
+        'command -v stendar',
+        found.status,
+        found.stdout.trim() === join(walk.layout.bin, 'stendar'),
+        'did not name the expected launcher',
+      ),
+      ...pathFailures(
+        'stendar --version',
+        printed.status,
+        printed.stdout.startsWith(`${walk.version} (commit `),
+        'did not report the expected version',
+      ),
     ]);
   },
 };

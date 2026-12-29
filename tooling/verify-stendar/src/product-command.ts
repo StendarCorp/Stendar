@@ -8,7 +8,7 @@ import { stopChild, stopProcess } from '@stendar/control/resources/process-signa
 import type { ProcessIdentity } from './process-ownership.js';
 
 export interface PhaseChild {
-  readonly close: () => Promise<void>;
+  readonly close: () => Promise<void | { readonly evidenceError: Error }>;
   readonly pids: () => readonly (number | undefined)[];
 }
 

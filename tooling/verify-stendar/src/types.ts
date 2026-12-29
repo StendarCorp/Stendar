@@ -139,6 +139,7 @@ export interface ScenarioContext {
     args: readonly string[],
     environment?: Readonly<Record<string, string>>,
     timeoutMs?: number,
+    environmentMode?: 'replace',
   ): Promise<Pick<ProductCommandResult, 'status' | 'stdout' | 'stderr' | 'timedOut'>>;
   runProductWithInput(input: {
     readonly command: string;

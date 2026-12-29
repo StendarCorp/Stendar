@@ -276,12 +276,15 @@ export function createScenarioTools(options: {
           : { descriptor: { kind: 'input' as const, content: inputDescriptor } }),
         signal: options.signal,
       }),
-    runProduct: (command, args, environment = {}, timeoutMs) =>
+    runProduct: (command, args, environment = {}, timeoutMs, environmentMode) =>
       options.runCommand({
         command,
         args,
         cwd: options.root,
-        env: { ...inheritedProcessEnvironment(), ...environment },
+        env:
+          environmentMode === 'replace'
+            ? { ...environment }
+            : { ...inheritedProcessEnvironment(), ...environment },
         signal: options.signal,
         timeoutMs,
       }),

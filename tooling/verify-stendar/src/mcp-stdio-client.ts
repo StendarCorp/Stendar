@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { phaseChildren } from './product-command.js';
+import { reportedFailure } from './failure-detail.js';
 import { writeEvidenceFile } from './evidence-file.js';
 
 import { Client, ReadBuffer, serializeMessage, type Transport } from '@modelcontextprotocol/client';
@@ -283,7 +284,6 @@ async function connectedClient(
         : { action: elicitationReply.action, content: { ...elicitationReply.content } };
     });
   }
-  let closing: Promise<void> | undefined;
   const writeStderr = AsyncLocalStorage.bind(writeEvidenceFile);
   const disconnect = async () => {
     stopping[Symbol.dispose]();
@@ -291,11 +291,21 @@ async function connectedClient(
       await client.close();
     } finally {
       await transport.close();
+    }
+    try {
       writeStderr(input.stderrPath, Buffer.concat(stderrChunks));
+      return undefined;
+    } catch (cause) {
+      return { evidenceError: reportedFailure('The verifier could not write evidence', { cause }) };
     }
   };
-  const close = () => (closing ??= disconnect());
-  phase?.children.add({ close, pids: transport.pids });
+  let closing: ReturnType<typeof disconnect> | undefined;
+  const settle = () => (closing ??= disconnect());
+  const close = async () => {
+    const failure = await settle();
+    if (failure) throw failure.evidenceError;
+  };
+  phase?.children.add({ close: settle, pids: transport.pids });
   const stopping = addAbortListener(signal, () => {
     void close().catch(() => undefined);
   });

@@ -1225,6 +1225,7 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
 function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const { state, signal } = run;
   let current: string | undefined;
+  let rejectedSetup: Error | undefined;
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
   let owner: ScenarioModule | undefined;
@@ -1366,6 +1367,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           if (missing && report.exitStatus !== undefined) report.note('missingRecord');
           if (unconfirmed) report.note('nestedCleanup');
         }
+        if (args[0] === 'setup') rejectedSetup = result && rejected ? report.failure() : undefined;
         if (result && report.failed && (!rejected || missing || unconfirmed)) {
           const failure = report.failure();
           failures.set(failure.message, failure);
@@ -1386,6 +1388,11 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     }
     recordUnfinishedCommand(state, report);
     const uncertain = stop && incompleteCleanup(state) !== undefined;
+    if (stop) {
+      if (rejectedSetup && (!result || uncertain))
+        failures.set(rejectedSetup.message, rejectedSetup);
+      rejectedSetup = undefined;
+    }
     if (!result || uncertain || (home === undefined && stop && failures.size > 0)) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
@@ -1562,6 +1569,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     children = new Set();
     running = undefined;
     settling = undefined;
+    rejectedSetup = undefined;
     failures.clear();
   };
   const drain = async () => {
@@ -1576,15 +1584,16 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     const drainChild = async (child: PhaseChild) => {
       const closed = await Promise.race([
         expired.promise,
-        child.close().then(
-          () => true,
-          () => false,
-        ),
+        child.close().catch(() => false as const),
       ]);
+      if (closed) {
+        const failure = closed.evidenceError;
+        failures.set(failureDetail(failure), failure);
+      }
       const live = child
         .pids()
         .filter((pid): pid is number => pid !== undefined && !confirmedExit(pid));
-      if (closed && live.length === 0) return;
+      if (closed !== false && live.length === 0) return;
       for (const pid of live) state.record('leftRunning', pid);
       state.blockLaunches();
       const detail = 'The verifier could not confirm scenario child cleanup';

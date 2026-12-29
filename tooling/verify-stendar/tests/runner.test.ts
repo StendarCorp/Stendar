@@ -1648,7 +1648,9 @@ describe('verify-stendar installed build', () => {
       const probes = join(scratch, 'probes');
       if (mode === 'released') {
         vi.stubEnv('LOGNAME', 'fixture-parent');
-        test.onTestFinished(() => vi.unstubAllEnvs());
+        test.onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
       }
       const controller = new AbortController();
       const scenarioModule = productionScenarios.find((item) => item.name === name);
@@ -2042,12 +2044,13 @@ describe('verify-stendar installed build', () => {
                 if (!mutation) throw new Error('expected release mutation');
                 return mutation({
                   ...context,
-                  runProduct: (command, args, env, timeout) =>
+                  runProduct: (command, args, env, timeout, environmentMode) =>
                     context.runProduct(
                       command,
                       args,
                       env,
                       mode === 'timeout' ? Math.min(timeout ?? 8000, 1200) : timeout,
+                      environmentMode,
                     ),
                 });
               },
