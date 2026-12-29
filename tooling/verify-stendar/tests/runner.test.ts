@@ -1477,6 +1477,61 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it('keeps the failing fresh nested launch through a confirmed stop and a failed final stop', async () => {
+    const release = fakeInstalledRelease();
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const state = join(scratch, 'custody-installation', 'state');
+    let nestedPid: number | undefined;
+    let confirmed = false;
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      build: 'installed',
+      installedBin: release.bin,
+      scenarios: [
+        scenario('outer', ['nested'], async (context) => {
+          const run = (args: string[]) =>
+            context.runCliInInstallation({
+              installation: 'custody-installation',
+              args,
+              input: 'test\n',
+              inputDescriptor: 'unlock\n',
+            });
+          const script = readFileSync(release.program, 'utf8');
+          writeFileSync(
+            release.program,
+            script.replace('#!/bin/sh', '#!/bin/sh\nexport STENDAR_VERIFY_FAKE_CLI_EXIT=7'),
+          );
+          try {
+            const started = await run(['setup']);
+            if (started.status !== 7) throw new Error('unexpected setup result');
+            nestedPid = await waitForPid(join(state, 'ready'));
+            remember(nestedPid);
+            writeFileSync(release.program, script);
+            await run(['daemon', 'stop']);
+          } finally {
+            confirmed = nestedPid !== undefined && !processRunning(nestedPid);
+            writeFileSync(release.program, '#!/bin/sh\necho private-stop-output\nexit 4\n');
+            await run(['daemon', 'stop']);
+          }
+          return [passed('nested')];
+        }),
+      ],
+    });
+    expect(confirmed).toBe(true);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('unresolved-launch');
+    expect(result.summary.leftRunning).toEqual([]);
+    const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+    expect(detail).toContain('Nested installation command exited 7');
+    expect(detail).toContain('Nested installation command exited 4');
+    expectLaunchReports(evidence, 'outer', 'nested', detail, [
+      release.root,
+      'private-stop-output',
+      'fake setup started',
+    ]);
+  });
+
   it('keeps a rejected nested setup private and blocks later installations', async () => {
     const release = fakeInstalledRelease();
     const evidence = temporaryDirectory();
@@ -2230,16 +2285,18 @@ describe('verify-stendar verification launch groups', () => {
 
   it.each(
     ['owner.result.json', 'manifest.json', 'summary.json'].flatMap((file) =>
-      ['directory', 'link'].map((kind) => ({ file, kind })),
+      ['directory', 'link', 'hard link'].map((kind) => ({ file, kind })),
     ),
   )('continues publishing after a $kind blocks $file', async ({ file, kind }) => {
     const evidence = temporaryDirectory();
     const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
     dirs.push(scratch);
     const target = join(temporaryDirectory(), 'untouched');
-    writeFileSync(target, 'untouched');
+    const original = kind === 'hard link' ? 'mcr_' + 'c'.repeat(32) : 'untouched';
+    writeFileSync(target, original);
     const blocked = join(evidence, file);
     if (kind === 'directory') mkdirSync(blocked);
+    else if (kind === 'hard link') fs.linkSync(target, blocked);
     else symlinkSync(target, blocked);
     const result = await runVerifier({
       ...groupInput(packageRoot, evidence, scratch),
@@ -2249,7 +2306,8 @@ describe('verify-stendar verification launch groups', () => {
         verificationScenario(name, [name], async () => [passed(name)]),
       ),
     });
-    expect(readFileSync(target, 'utf8')).toBe('untouched');
+    expect(readFileSync(target, 'utf8')).toBe(original);
+    if (kind === 'hard link') expect(fs.statSync(blocked).nlink).toBe(2);
     expect(fs.lstatSync(blocked).isSymbolicLink()).toBe(kind === 'link');
     expect(result.exitCode).toBe(1);
     expect(existsSync(scratch)).toBe(false);
@@ -2316,6 +2374,157 @@ describe('verify-stendar verification launch groups', () => {
         expect(JSON.stringify(result.summary)).not.toContain('private directory sync failure');
       } finally {
         spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
+  it.each(['registered', 'forbidden', 'parent', 'safe'])(
+    'only emits a safe path in the direct marker for %s',
+    async (kind) => {
+      const secret =
+        kind === 'forbidden' ? 'pcr_' + 'a'.repeat(32) : 'private-generated-evidence-location';
+      const evidence = join(
+        temporaryDirectory(),
+        kind === 'safe' ? 'ordinary' : secret,
+        kind === 'parent' ? 'ordinary' : '',
+      );
+      const marker = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      vi.stubEnv('STENDAR_VERIFY_SUPPRESS_MARKER', '0');
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          suppressMarker: false,
+          scenarios: [
+            verificationScenario('peer', ['peer'], async (context) => {
+              if (kind !== 'forbidden') context.rememberSecret(secret);
+              return [passed('peer')];
+            }),
+          ],
+        });
+        expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+        const output = marker.mock.calls.map((call) => String(call[0])).join('');
+        expect(output).not.toContain(secret);
+        if (kind === 'safe') expect(output).toContain('VERIFY_STENDAR_EVIDENCE=' + evidence + '\n');
+        else expect(output).not.toContain('VERIFY_STENDAR_EVIDENCE=');
+      } finally {
+        marker.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it('inspects known shared and individual logs when directory enumeration fails', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+    dirs.push(scratch);
+    const secret = 'generated-synthetic-test-marker';
+    const list = fs.readdirSync;
+    let denied = false;
+    const spy = vi
+      .spyOn(fs, 'readdirSync')
+      .mockImplementation((...args: Parameters<typeof list>) => {
+        if (args[0] === evidence) {
+          denied = true;
+          throw new Error('private listing failure');
+        }
+        return list(...args);
+      });
+    syncBuiltinESMExports();
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        releaseScratch: true,
+        requiredEndStates: [],
+        scenarios: [
+          scenario('shared', ['shared'], async (context) => {
+            context.rememberSecret(secret);
+            fs.appendFileSync(join(evidence, 'daemon.stdout.log'), secret);
+            return [passed('shared')];
+          }),
+          scenario('other', ['other'], async () => [passed('other')]),
+          verificationScenario('owner', ['owner'], async (context) => {
+            context.writeEvidence('trace.txt', secret);
+            fs.appendFileSync(join(evidence, 'owner.daemon.stderr.log'), secret);
+            return [passed('owner')];
+          }),
+          verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      expect(denied).toBe(true);
+      expect(result.exitCode).toBe(1);
+      for (const name of ['daemon.stdout.log', 'owner.daemon.stderr.log', 'trace.txt']) {
+        const data = readFileSync(join(evidence, name), 'utf8');
+        expect(data).not.toContain(secret);
+        expect(data).toContain('[redacted]');
+      }
+      expect(result.summary.scenarios[3]?.invariants).toEqual([passed('peer')]);
+      expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+        passed('peer'),
+      ]);
+      expect(result.summary.detail).toContain('could not inspect');
+      expect(JSON.stringify(result.summary)).not.toContain('private listing failure');
+      expect(existsSync(scratch)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it.each(['owner.result.json', 'summary.json', 'manifest.json'])(
+    'invalidates the visible pass when replacement fails again after %s',
+    async (file) => {
+      const evidence = temporaryDirectory();
+      const sync = fs.fsyncSync;
+      const rename = fs.renameSync;
+      let unsynced = false;
+      const syncSpy = vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        if (
+          !unsynced &&
+          fs.fstatSync(fd).isDirectory() &&
+          fs.realpathSync('/proc/self/fd/' + String(fd)) === fs.realpathSync(evidence) &&
+          existsSync(join(evidence, file))
+        ) {
+          unsynced = true;
+          throw new Error('private sync refusal');
+        }
+        sync(fd);
+      });
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (
+          unsynced &&
+          (to === join(evidence, file) ||
+            (file === 'summary.json' && to === join(evidence, 'manifest.json')))
+        )
+          throw new Error('private rename refusal');
+        rename(from, to);
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          scenarios: ['owner', 'peer'].map((name) =>
+            verificationScenario(name, [name], async () => [passed(name)]),
+          ),
+        });
+        expect(unsynced).toBe(true);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.detail).toContain('could not publish');
+        expect(JSON.stringify(result.summary)).not.toContain('private');
+        expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
+          passed('peer'),
+        ]);
+        for (const name of ['summary.json', 'manifest.json'])
+          if (existsSync(join(evidence, name)))
+            expect(readJsonRecord(join(evidence, name)).result).toBe('failed');
+        if (existsSync(join(evidence, 'owner.result.json')))
+          expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
+            result.summary.scenarios[0],
+          );
+      } finally {
+        syncSpy.mockRestore();
+        renameSpy.mockRestore();
         syncBuiltinESMExports();
       }
     },
