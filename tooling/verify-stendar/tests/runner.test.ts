@@ -2866,6 +2866,126 @@ describe('verify-stendar installed build', () => {
   );
 
   it.each([
+    ['06-custody-setup.json', 'daemon-custody-setup-descriptor', 'setup exited 0'],
+    [
+      '07-restart-refused.json',
+      'daemon-restart-requires-unlock',
+      'a start without the unlock passphrase exited 2',
+    ],
+    [
+      '11-locked-start.json',
+      'daemon-locked-start-without-passphrase',
+      'a locked start exited 2 and left running',
+    ],
+    [
+      '12-unlock-piped.json',
+      'daemon-unlock-refuses-piped-passphrase',
+      'a piped unlock exited 2 and left running',
+    ],
+    [
+      '09-restart-wrong-unlock.json',
+      'daemon-wrong-unlock-rejected',
+      'a start with a wrong unlock passphrase exited 2 after',
+    ],
+    [
+      'intermediate stop',
+      'daemon-unlock-refuses-piped-passphrase',
+      'a piped unlock exited 2 and left running',
+    ],
+  ] as const)(
+    'keeps the custody observation through a failed %s',
+    async (where, id, observation) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const module = productionScenarios.find((item) => item.name === 'daemon-and-doctor');
+      const mutation = module?.phases.mutation;
+      if (!module || !mutation) throw new Error('expected custody scenario');
+      const liveness = vi.spyOn(composed, 'readComposedLiveness');
+      const original = readFileSync(release.program, 'utf8');
+      const intermediate = where === 'intermediate stop';
+      if (!intermediate) mkdirSync(join(evidence, where));
+      const secrets: string[] = [];
+      let stops = 0;
+      const after: string[] = [];
+      try {
+        const result = await runVerifier({
+          ...baseInput(packageRoot, evidence, scratch),
+          build: 'installed',
+          installedBin: release.bin,
+          scenarios: [
+            {
+              ...module,
+              phases: {
+                mutation: (context) => {
+                  liveness.mockResolvedValue({ startupNonce: context.startupNonce });
+                  return mutation({
+                    ...context,
+                    runCliInInstallation: async (input) => {
+                      const [command, action] = input.args;
+                      if (input.inputDescriptor) secrets.push(input.inputDescriptor.trim());
+                      if (stops >= 2) after.push(input.args.join(' '));
+                      if (action === 'stop' && ++stops === 2 && intermediate) {
+                        writeFileSync(
+                          release.program,
+                          '#!/bin/sh\necho private-interruption >&2\nexit 4\n',
+                        );
+                        try {
+                          return await context.runCliInInstallation(input);
+                        } finally {
+                          writeFileSync(release.program, original);
+                        }
+                      }
+                      return {
+                        status:
+                          command === 'setup' || action === 'stop' || action === 'status' ? 0 : 2,
+                        stdout: action === 'status' ? '{"runState":"running"}' : '{}',
+                        stderr: 'private-interruption',
+                        descriptor: '',
+                      };
+                    },
+                  });
+                },
+              },
+            },
+            ...(intermediate
+              ? [
+                  {
+                    ...scenario('next', ['next'], async () => [passed('next')]),
+                    daemon: { kind: 'production-entry-own-installation' as const },
+                  },
+                ]
+              : []),
+          ],
+        });
+        const message =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(result.exitCode).toBe(1);
+        if (intermediate) {
+          expect(stops).toBe(3);
+          expect(after).toEqual(['daemon stop']);
+          expect(result.summary.cleanup).toBe('unresolved-launch');
+          expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+            'installation blocked',
+          );
+          expect(message).toContain('Nested installation stop exited 4');
+        } else {
+          expect(result.summary.cleanup).toBe('released');
+          expect(message).toContain('could not write evidence');
+        }
+        expect(message).toContain(observation);
+        expectLaunchReports(evidence, module.name, id, message, [
+          ...secrets,
+          'private-interruption',
+          scratch,
+        ]);
+      } finally {
+        liveness.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     'normal',
     'unexpected status',
     'documented status',
