@@ -1688,11 +1688,18 @@ describe('verify-stendar installed build', () => {
                     ? following()
                     : context.runProduct(command, args, environment),
                 runProductWithInput: (input) =>
-                  input.args[0] === 'setup'
-                    ? setup(input.input?.trim() ?? '')
-                    : input.args[0] === 'uninstall'
-                      ? following()
-                      : context.runProductWithInput(input),
+                  mode === 'failed setup' && input.args[0] === '--version'
+                    ? Promise.resolve({
+                        status: 8,
+                        stdout: 'private version ' + home,
+                        stderr: '',
+                        descriptor: '',
+                      })
+                    : input.args[0] === 'setup'
+                      ? setup(input.input?.trim() ?? '')
+                      : input.args[0] === 'uninstall'
+                        ? following()
+                        : context.runProductWithInput(input),
               }),
           },
         },
@@ -1712,6 +1719,10 @@ describe('verify-stendar installed build', () => {
     }
     if (mode === 'failed setup') {
       expect(passphrase.length).toBeGreaterThan(16);
+      if (name === 'release-install')
+        expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
+          'stendar --version exited 8',
+        );
       const rows = result.summary.scenarios[0]?.invariants ?? [];
       expect(rows).toContainEqual(
         passed(name === 'quick-start' ? 'quick-start-path' : 'release-install-path-hint'),
@@ -1726,7 +1737,7 @@ describe('verify-stendar installed build', () => {
         const detail = rows.find((row) => row.id === id)?.detail ?? '';
         expect(detail).toContain(reason);
         expect(detail).toContain('Installed home stop exited 4');
-        expectLaunchReports(evidence, name, id, detail, [passphrase, home]);
+        expectLaunchReports(evidence, name, id, detail, [passphrase, home, 'private version']);
       }
     }
     expect(result.summary.cleanup).toBe(survives ? 'left-running' : 'released');
@@ -7381,7 +7392,9 @@ describe('verify-stendar runner process release', () => {
       await waitForHarnessSteadyState(harness, ready);
       const pids = [readPid(ready), readPid(ready + '.parent'), readPid(pidFile)];
       for (const pid of pids) remember(pid);
-      const exit = new Promise<number | null>((resolve) => harness.child.once('exit', resolve));
+      const exit = new Promise<number | null>((resolve) => {
+        harness.child.once('exit', resolve);
+      });
       harness.child.kill('SIGTERM');
       expect(await exit).not.toBeNull();
       expect(pids.filter((pid) => processRunning(pid))).toEqual([]);
