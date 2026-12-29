@@ -69,7 +69,7 @@ import {
 } from '@stendar/control/resources/protected-secret-custody';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { agent } from './support/emergency-stop-fixtures.js';
-import { createStopTables } from './support/stop-check.js';
+import { acceptWaitingAction, createStopTables } from './support/stop-check.js';
 import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
@@ -262,8 +262,9 @@ const assign = (
 ) =>
   run(
     owner.resource.write((context: TransactionContext) =>
-      Effect.sync(() =>
-        insertProposalAssignment(context, {
+      Effect.sync(() => {
+        acceptWaitingAction(context, owner.access, input.actionId);
+        return insertProposalAssignment(context, {
           access: owner.access,
           actionId: input.actionId,
           actionVersion: 1,
@@ -280,8 +281,8 @@ const assign = (
           cause: 'proposal_accepted',
           runtimeInstanceId: 'runtime-paired-phone',
           recordedAt: input.at,
-        }),
-      ),
+        });
+      }),
     ),
   );
 

@@ -1236,9 +1236,7 @@ export const stopQuestion = (context: TransactionContext, access: EmergencyPersi
   return (actionId: string) =>
     answerOrUnreadable(() => {
       events ??= readEvents(context, access);
-      return events.some(isRestriction)
-        ? holdingStop(context, { access, events, actionId })
-        : undefined;
+      return holdingStop(context, { access, events, actionId });
     });
 };
 

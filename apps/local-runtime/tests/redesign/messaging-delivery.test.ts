@@ -1141,6 +1141,53 @@ describe('messaging delivery loop', () => {
     },
   );
 
+  it('sends the next proposal of a chat, and nothing for the first one, when no stop was ever recorded and the number of the first one cannot be read', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      await harness.propose('proposal-1');
+      await harness.propose('proposal-2');
+      const [first, second] = await run(harness.programs.deliveryWork());
+      if (first === undefined || second === undefined) throw new Error('expected two sends');
+      await damageStopFacts(
+        harness.financial,
+        `UPDATE ${actionNumbersTable} SET accepted_after = 'x' WHERE action_id = ?`,
+        [first.subject.actionId],
+      );
+      const telegram = recordingTelegram();
+
+      await run(deliverOnce(harness, telegram.transport));
+      await run(deliverOnce(harness, telegram.transport));
+
+      expect(telegram.of('sendMessage')).toHaveLength(1);
+      expect(await harness.deliveryRows()).toMatchObject([
+        { action_id: second.subject.actionId, state: 'sent', message_id: 52 },
+      ]);
+      expect(
+        await harness.financial.query(
+          'SELECT DISTINCT action_id FROM stendar_authority_messaging_references',
+        ),
+      ).toEqual([{ action_id: second.subject.actionId }]);
+    });
+  });
+
+  it('sends the next proposal of a chat, and nothing for the first one, when a stop holds the first one', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      await harness.propose('proposal-1');
+      await holdWaitingWork(harness.financial);
+      const fresh = await harness.propose('proposal-2');
+      const telegram = recordingTelegram();
+
+      await run(deliverOnce(harness, telegram.transport));
+      await run(deliverOnce(harness, telegram.transport));
+
+      expect(telegram.of('sendMessage')).toHaveLength(1);
+      expect(await harness.deliveryRows()).toMatchObject([
+        { action_id: fresh.record.id, state: 'sent', message_id: 52 },
+      ]);
+    });
+  });
+
   it('stops sending a notice that Telegram refuses with a 403, and records the delivery as failed', async () => {
     await withDelivery(async (harness) => {
       await harness.propose('proposal-1');

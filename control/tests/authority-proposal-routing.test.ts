@@ -31,7 +31,7 @@ import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assemb
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
-import { createStopTables } from './support/stop-check.js';
+import { acceptWaitingAction, createStopTables } from './support/stop-check.js';
 import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
@@ -197,9 +197,11 @@ const assign = (
   { resource, access }: Authority,
   overrides?: Parameters<typeof assignmentInput>[1],
 ) =>
-  write(resource, (context) =>
-    insertProposalAssignment(context, assignmentInput(access, overrides)),
-  );
+  write(resource, (context) => {
+    const input = assignmentInput(access, overrides);
+    acceptWaitingAction(context, access, input.actionId);
+    return insertProposalAssignment(context, input);
+  });
 
 const invalidate = ({ resource, access }: Authority, actionId: string = firstActionId) =>
   write(resource, (context) =>

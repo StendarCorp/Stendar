@@ -377,7 +377,6 @@ const expectShown = async (
   const readable = events.every((event) => event.readable);
   const answer = (action: ExpectedAction): string => {
     if (!readable) return 'unknown';
-    if (!events.some(({ event }) => event === 'stop')) return 'free';
     return action.numbered ? (expectedHold(events, action)?.id ?? 'free') : 'unknown';
   };
   const open = actions.filter(({ state }) => waiting.includes(state));
