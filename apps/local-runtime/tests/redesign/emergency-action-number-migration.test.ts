@@ -283,8 +283,8 @@ describe('the number of an accepted action', () => {
     });
 
     await expect(numbersAndStops(databasePath)).rejects.toMatchObject({
-      _tag: 'EmergencyStoredFactError',
-      fact: 'accepted_action',
+      _tag: 'StorageTransactionError',
+      cause: { _tag: 'EmergencyStoredFactError', fact: 'accepted_action' },
     });
   });
 });

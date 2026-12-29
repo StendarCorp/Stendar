@@ -30,6 +30,30 @@ export const createStopTables = (
   }
 };
 
+export const acceptWaitingAction = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  id: string,
+): void => {
+  const planId = id.replace('act_', 'pln_');
+  const effectFacts = JSON.stringify({
+    effectType: 'exchange',
+    workspaceId: 'default',
+    executionPosture: 'verification_fixture',
+    bindingId: 'verification-venue',
+  });
+  access.execute(
+    context,
+    `INSERT OR IGNORE INTO stendar_actions_plans (id, principal_kind, principal_id, workspace_id, effect_type, envelope_json, digest, effect_facts_json, preview_json, execution_posture, valid_until, created_at) VALUES (?, 'human', 'human-1', 'default', 'exchange', '{}', ?, ?, '{}', 'verification_fixture', '2026-12-31T00:00:00.000Z', '2026-10-08T12:00:00.000Z')`,
+    [planId, 'a'.repeat(64), effectFacts],
+  );
+  access.execute(
+    context,
+    `INSERT OR IGNORE INTO stendar_actions_records (id, plan_id, plan_digest, principal_kind, principal_id, workspace_id, effect_type, execution_posture, state, version, coverage_kind, coverage_cutoff, accepted_policy_revision, caller_request_id, created_at, updated_at) VALUES (?, ?, ?, 'human', 'human-1', 'default', 'exchange', 'verification_fixture', 'awaiting_approval', 1, 'human_approval', 0, 1, ?, '2026-10-08T12:00:00.000Z', '2026-10-08T12:00:00.000Z')`,
+    [id, planId, 'a'.repeat(64), `caller-${id}`],
+  );
+};
+
 export const checkNotStopped = (
   context: TransactionContext,
   input: { readonly access: EmergencyPersistenceAccess; readonly actionId: ActionId },

@@ -3,9 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { ActionClaim, ActionId, ActionState } from '@stendar/control/actions';
 import {
   claimAction,
+  createActionsOwner,
   mintSubmissionAuthorization,
   readActionRow,
   recordSubmissionAttempt,
@@ -21,13 +23,12 @@ import { canonicalJsonSha256, canonicalJsonStringify } from '@stendar/control/co
 import type { ProposalDecisionProof } from '@stendar/control/authority/proposals';
 import {
   EmergencyStoredFactError,
-  recordStopEvent,
-  resolveStopAuthority,
   stopHolding,
   type NotStopped,
 } from '@stendar/control/authority/emergency/assembly';
 import {
   PROPOSAL_DECISION_TABLE_DEFINITIONS,
+  listActiveProposalAssignmentsForHuman,
   readActiveProposalAssignment,
   recordProposalDecision,
 } from '@stendar/control/authority/proposals/assembly';
@@ -64,9 +65,9 @@ import {
   human,
   installGlobalRoute,
   iso,
-  operationContractDigest,
   pendingAction,
   propose,
+  recordStopAlone,
   resumeAnswer,
   selfScope,
   startWorker,
@@ -81,6 +82,11 @@ import {
   damageStopFacts,
   restrictionsTable as restrictions,
 } from './support/stop-check.js';
+
+const blockerSchema = z.object({
+  code: z.enum(['EMERGENCY_STOP', 'EMERGENCY_STOP_UNKNOWN']),
+  details: z.object({ restrictionId: z.string().optional() }),
+});
 
 const agents = ['agent-1', 'agent-2'] as const;
 const venues = [venueA, venueB] as const;
@@ -200,31 +206,6 @@ const issuedAgent = async (
     credentialId,
   });
 };
-
-const stopWithoutCancelling = (
-  harness: FinancialHarness,
-  scope: EmergencyScope,
-  idempotencyKey: string,
-): Promise<string> =>
-  harness.write((context) => {
-    const { access } = harness;
-    const actor = { principalKind: 'human', principalId: enrolledHuman } as const;
-    const authority = resolveStopAuthority(context, { access, principal: actor, scope });
-    if (authority.kind === 'none') throw new Error('expected a permission to stop');
-    return recordStopEvent(context, {
-      access,
-      scope,
-      actor,
-      authority,
-      idempotency: {
-        workspaceId: 'default',
-        operationContractDigest,
-        idempotencyKey,
-        callerRequestId: `caller-${idempotencyKey}`,
-      },
-      recordedAt: iso(financialStart),
-    }).id;
-  });
 
 type Approval =
   | { readonly kind: 'approved' }
@@ -361,6 +342,56 @@ const isRefusedStop = (reason: unknown): boolean =>
 
 const waiting: readonly ActionState[] = ['awaiting_approval', 'scheduled'];
 
+const offeredToDecide = (harness: FinancialHarness) =>
+  harness.write((context) => {
+    const listed = listActiveProposalAssignmentsForHuman(context, {
+      access: harness.access,
+      humanId: enrolledHuman,
+      cursor: null,
+      limit: 100,
+    });
+    if (listed.kind !== 'listed') throw new Error(`expected a list ${listed.kind}`);
+    return listed.proposals.map(({ actionId }) => actionId).toSorted();
+  });
+
+const shownStops = async (harness: FinancialHarness) => {
+  const states = ['awaiting_approval', 'scheduled'] as const;
+  const shown = await Effect.runPromise(
+    createActionsOwner(harness).list(human, { cursor: null, states }),
+  );
+  if (shown.kind !== 'listed') throw new Error(`expected a list ${shown.kind}`);
+  return Object.fromEntries(
+    shown.actions.map(({ record, blocker }) => {
+      if (blocker === null) return [record.id, 'free'];
+      const { code, details } = blockerSchema.parse(blocker);
+      return [record.id, code === 'EMERGENCY_STOP' ? details.restrictionId : 'unknown'];
+    }),
+  );
+};
+
+const expectShown = async (
+  harness: FinancialHarness,
+  events: readonly ExpectedEvent[],
+  actions: readonly ExpectedAction[],
+): Promise<void> => {
+  const readable = events.every((event) => event.readable);
+  const answer = (action: ExpectedAction): string => {
+    if (!readable) return 'unknown';
+    return action.numbered ? (expectedHold(events, action)?.id ?? 'free') : 'unknown';
+  };
+  const open = actions.filter(({ state }) => waiting.includes(state));
+  expect(await shownStops(harness)).toEqual(
+    Object.fromEntries(open.map((action) => [action.id, answer(action)])),
+  );
+  const undecided = open.filter(({ state }) => state === 'awaiting_approval');
+  if (readable || undecided.length === 0) {
+    const free = undecided.filter((action) => answer(action) === 'free');
+    expect(await offeredToDecide(harness)).toEqual(free.map(({ id }) => id).toSorted());
+  } else {
+    await unreadable('restriction', () => offeredToDecide(harness));
+  }
+};
+
 const runSequence = (steps: readonly Step[]) =>
   withFinancialDatabase(async (harness) => {
     const principals = await readyAgents(harness);
@@ -375,6 +406,7 @@ const runSequence = (steps: readonly Step[]) =>
     const actions: ExpectedAction[] = [];
 
     for (const [index, step] of steps.entries()) {
+      await expectShown(harness, events, actions);
       const key = `step-${String(index)}`;
       const readable = events.every((event) => event.readable);
       if (step.step === 'stop') {
@@ -384,7 +416,7 @@ const runSequence = (steps: readonly Step[]) =>
           ? actions.filter((action) => covers(scope, action) && waiting.includes(action.state))
           : [];
         const record = async () => {
-          if (!step.cancels) return stopWithoutCancelling(harness, scope, key);
+          if (!step.cancels) return recordStopAlone(harness, scope, key);
           const stopped = await stop(harness, stopInput(human, scope, key));
           if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
           expect(stopped.cancelledActionIds).toEqual(cancelled.map(({ id }) => id).toSorted());
@@ -497,21 +529,18 @@ const runSequence = (steps: readonly Step[]) =>
           if (hold === undefined) action.state = 'scheduled';
         } else if (step.step === 'start') {
           const started = await runs.start();
-          expect(started.kind).toBe(hold === undefined ? 'reserved' : 'ended');
-          if (hold !== undefined) action.state = 'cancelled';
+          expect(started.kind).toBe(hold === undefined ? 'reserved' : 'held');
           if (started.kind === 'reserved') action.claim = started.claim;
         } else {
           const sent = await runs.send();
-          expect(sent.kind).toBe(hold === undefined ? 'committed' : 'ended');
-          Object.assign(action, {
-            state: hold === undefined ? 'executing' : 'cancelled',
-            attempts: hold === undefined ? 1 : 0,
-            claim: null,
-          });
+          expect(sent.kind).toBe(hold === undefined ? 'committed' : 'held');
+          if (hold === undefined) Object.assign(action, { state: 'executing', attempts: 1 });
+          action.claim = null;
         }
       }
       expect(await storedActions(harness), key).toEqual(expectedActions(actions));
     }
+    await expectShown(harness, events, actions);
     return { stored: await storedActions(harness), expected: expectedActions(actions) };
   });
 
@@ -777,7 +806,7 @@ describe('stops, resumes and actions in any order', () => {
       const { access } = harness;
       const { record } = await pendingAction(harness);
       await grantHumanStop(harness, globalScope);
-      const id = await stopWithoutCancelling(harness, otherWorkspace, 'compared');
+      const id = await recordStopAlone(harness, otherWorkspace, 'compared');
       await fc.assert(
         fc.asyncProperty(storedScope, async (stored) => {
           await damageStopFacts(

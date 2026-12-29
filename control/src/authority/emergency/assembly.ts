@@ -8,6 +8,7 @@ import {
 } from '../../contracts/index.js';
 import { generatedIdCheck, safeTokenCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../../identity/index.js';
+import { StorageTransactionError } from '../../resources/index.js';
 import type { StoredRow, StoredRows, TransactionContext } from '../../resources/index.js';
 import type { ActionId } from '../../actions/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
@@ -1176,7 +1177,7 @@ const holdingStop = (
   input: {
     readonly access: EmergencyPersistenceAccess;
     readonly events: readonly EmergencyEvent[];
-    readonly actionId: ActionId;
+    readonly actionId: string;
   },
 ): HoldingStop | undefined =>
   input.access
@@ -1201,16 +1202,64 @@ const holdingStop = (
       );
     });
 
+const unreadableStop = (cause: EmergencyStoredFactError) =>
+  new StorageTransactionError({ kind: 'operation-failed', cause });
+
+export const isUnreadableStop = (error: unknown): boolean =>
+  error instanceof StorageTransactionError && error.cause instanceof EmergencyStoredFactError;
+
+const answerOrUnreadable = <A>(read: () => A): A | EmergencyStoredFactError => {
+  try {
+    return read();
+  } catch (cause) {
+    if (cause instanceof EmergencyStoredFactError) return cause;
+    throw cause;
+  }
+};
+
 export const stopHolding = (
   context: TransactionContext,
   input: { readonly access: EmergencyPersistenceAccess; readonly actionId: ActionId },
 ): StopHold => {
   const { access, actionId } = input;
-  const stop = holdingStop(context, { access, events: readEvents(context, access), actionId });
+  const stop = answerOrUnreadable(() =>
+    holdingStop(context, { access, events: readEvents(context, access), actionId }),
+  );
+  if (stop instanceof EmergencyStoredFactError) throw unreadableStop(stop);
   return stop === undefined
     ? { kind: 'free', notStopped: proveNotStopped(context, actionId) }
     : { kind: 'held', stop: { id: stop.id, scopeKey: stop.scopeKey } };
 };
+
+export const stopQuestion = (context: TransactionContext, access: EmergencyPersistenceAccess) => {
+  let events: readonly EmergencyEvent[] | undefined;
+  return (actionId: string) =>
+    answerOrUnreadable(() => {
+      events ??= readEvents(context, access);
+      return holdingStop(context, { access, events, actionId });
+    });
+};
+
+export const isSurelyFree = (answer: ReturnType<ReturnType<typeof stopQuestion>>): boolean => {
+  if (answer instanceof EmergencyStoredFactError && answer.fact === 'restriction') {
+    throw unreadableStop(answer);
+  }
+  return answer === undefined;
+};
+
+export const stopBlocker = (answer: HoldingStop | EmergencyStoredFactError) =>
+  answer instanceof EmergencyStoredFactError
+    ? {
+        code: 'EMERGENCY_STOP_UNKNOWN',
+        message:
+          'Stendar cannot tell whether an emergency stop holds this action, so it will not start',
+        details: { fact: answer.fact, id: answer.id },
+      }
+    : {
+        code: 'EMERGENCY_STOP',
+        message: `an emergency stop at ${answer.scopeKey} holds this action, so it will not start`,
+        details: { restrictionId: answer.id, scopeKey: answer.scopeKey },
+      };
 
 export const activeEmergencyGrantsWithTerms = (
   context: TransactionContext,

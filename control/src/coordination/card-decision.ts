@@ -11,6 +11,11 @@ import {
   type CardApprovalClock,
   type CardApprovalLimit,
 } from '../authority/approval-settings/index.js';
+import {
+  requireNotStopped,
+  stopHolding,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import { readActiveProposalAssignment } from '../authority/proposals/assembly.js';
 import {
   holdsCardScope,
@@ -184,9 +189,11 @@ const cardFor = (
     readonly dependencies: FinancialCoordinationDependencies;
     readonly proposal: AwaitingProposalDecision;
     readonly cap: CardApprovalCap;
+    readonly notStopped: NotStopped;
   },
 ): ProposalCard => {
   const { action, assignment } = input.proposal;
+  requireNotStopped(context, input.notStopped, action.record.id);
   return {
     assignmentVersion: assignment.assignmentVersion,
     planDigest: action.record.planDigest,
@@ -301,10 +308,18 @@ export const makeProposalCards = (
                 actionId: input.actionId,
               });
               if (observed.kind !== 'asking') return observed;
+              const { action } = observed;
+              const hold = stopHolding(context, { access, actionId: action.record.id });
+              if (hold.kind === 'held') return { kind: 'not_asking', action };
               return {
                 kind: 'asking',
-                action: observed.action,
-                card: cardFor(context, { dependencies, proposal: observed, cap: limit.cap }),
+                action,
+                card: cardFor(context, {
+                  dependencies,
+                  proposal: observed,
+                  cap: limit.cap,
+                  notStopped: hold.notStopped,
+                }),
               };
             },
             catch: asStorageError,

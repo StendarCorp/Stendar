@@ -261,6 +261,13 @@ const findListedProposal = (
     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
 
+const goneBy = (connection: CuratedConnection, actionId: string) =>
+  Effect.map(invoke(connection, actionReadContract.operationId, { actionId }), (read) =>
+    record(record(record(read)?.action)?.blocker)?.code === 'EMERGENCY_STOP'
+      ? 'emergency_stop'
+      : 'changed',
+  );
+
 const challengeMaterial = (
   actionId: string,
   item: RecordValue,
@@ -559,7 +566,8 @@ const decideProposal = (
       return report(runtime, proposalAssignmentsListContract, listed.result);
     }
     if (listed.kind === 'missing') {
-      output(runtime, { kind: 'unknown', actionId });
+      const reason = yield* goneBy(connection, actionId);
+      output(runtime, { kind: reason === 'changed' ? 'unknown' : reason, actionId });
       return 2;
     }
     if (listed.kind === 'unfinished') {
@@ -748,7 +756,8 @@ const reviewOne = (
     if (answer.kind === 'stopped') return { kind: 'stopped', reason: 'stopped_by_person' };
     if (answer.kind === 'skipped') return { kind: 'skipped', reason: 'skipped' };
     const current = yield* currentAssignment(connection, shown);
-    if (current.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+    if (current.kind === 'changed')
+      return { kind: 'skipped', reason: yield* goneBy(connection, actionId) };
     if (current.kind !== 'current') return current;
     const begun = yield* beginDecision(connection, actionId, current.proposal.item);
     if (begun.kind === 'malformed') return begun;
@@ -757,7 +766,8 @@ const reviewOne = (
         return reviewedFrom(begun.result, actionId);
       }
       const reread = yield* currentAssignment(connection, shown);
-      if (reread.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
+      if (reread.kind === 'changed')
+        return { kind: 'skipped', reason: yield* goneBy(connection, actionId) };
       if (reread.kind !== 'current') return reread;
       return { kind: 'stopped', reason: 'material_disagreement' };
     }
@@ -804,7 +814,7 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
     case 'policy_denied':
       return `${actionId} was not approved, because your policy denies it.`;
     case 'emergency_stop':
-      return `${actionId} was not approved, because an emergency stop covers it.`;
+      return `Skipped ${actionId}: an emergency stop holds it. Nothing was decided. After a resume, ask for a new proposal.`;
   }
 };
 

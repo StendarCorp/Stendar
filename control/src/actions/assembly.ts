@@ -34,7 +34,12 @@ import {
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
-import { requireNotStopped, type NotStopped } from '../authority/emergency/assembly.js';
+import {
+  requireNotStopped,
+  stopBlocker,
+  stopQuestion,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
 import { spendSubmissionAuthorization, type SubmissionAuthorization } from './submission-proofs.js';
 
@@ -2638,6 +2643,14 @@ export type ActionListSnapshot =
       readonly nextCursor: ActionListCursor | null;
     };
 
+export const showingStop = (context: TransactionContext, access: ActionsPersistenceAccess) => {
+  const question = stopQuestion(context, access);
+  return (action: ActionRow): ActionRow => {
+    const answer = isExpiringState(action.record.state) ? question(action.record.id) : undefined;
+    return answer === undefined ? action : { ...action, blocker: stopBlocker(answer) };
+  };
+};
+
 export const createActionsOwner = (input: {
   readonly resource: ProductDatabaseResource;
   readonly access: ActionsPersistenceAccess;
@@ -2662,7 +2675,11 @@ export const createActionsOwner = (input: {
           access: input.access,
           actionIds: [visible.action.record.id],
         }).get(visible.action.record.id) ?? [];
-      return { kind: 'visible' as const, action: visible.action, attempts };
+      return {
+        kind: 'visible' as const,
+        action: showingStop(context, input.access)(visible.action),
+        attempts,
+      };
     });
   };
   const listSnapshot = (
@@ -2688,7 +2705,7 @@ export const createActionsOwner = (input: {
       if (listed.kind !== 'listed') return listed;
       return {
         kind: 'listed' as const,
-        actions: listed.actions,
+        actions: listed.actions.map(showingStop(context, input.access)),
         attempts: readActionAttempts(context, {
           access: input.access,
           actionIds: listed.actions.map((action) => action.record.id),
