@@ -1951,10 +1951,10 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it(
-    'waits for the installed HTTP server on cancellation before it listens',
+  it.each(['cancellation', 'early exit'])(
+    'waits for the installed HTTP server on %s before it listens',
     { timeout: 20_000 },
-    async () => {
+    async (mode) => {
       const release = fakeInstalledRelease();
       const scratch = temporaryDirectory();
       const evidence = temporaryDirectory();
@@ -1967,7 +1967,9 @@ describe('verify-stendar installed build', () => {
         [
           '#!' + process.execPath,
           "const fs=require('node:fs')",
-          'const fallback=setTimeout(()=>{process.exitCode=1},15000)',
+          mode === 'early exit'
+            ? "process.stderr.write('private-http-error');process.exitCode=6"
+            : 'const fallback=setTimeout(()=>{process.exitCode=1},15000)',
           "process.on('SIGTERM',()=>setTimeout(()=>clearTimeout(fallback),1200))",
           'fs.writeFileSync(' + JSON.stringify(ready) + ',String(process.pid))',
         ].join('\n'),
@@ -1982,12 +1984,23 @@ describe('verify-stendar installed build', () => {
       });
       const pid = await waitForPid(ready);
       remember(pid);
-      controller.abort();
+      if (mode === 'cancellation') controller.abort();
       const result = await pending;
       expect(result.exitCode).toBe(1);
       expect(processRunning(pid)).toBe(false);
       for (const file of ['manifest', 'summary'])
         expect(readJsonRecord(join(evidence, file + '.json')).cleanup).toBe('released');
+      if (mode === 'early exit') {
+        const row = result.summary.scenarios[0]?.invariants[0];
+        const detail = row?.detail ?? '';
+        expect(detail).toContain('stendar-mcp-http exited 6 before it listened');
+        expectLaunchReports(evidence, scenario.name, row?.id ?? '', detail, [
+          'private-http-error',
+          scratch,
+          release.root,
+        ]);
+        expect(evidenceText(evidence)).not.toContain('private-http-error');
+      }
       const snapshot = evidenceText(evidence);
       await wait(100);
       expect(evidenceText(evidence)).toBe(snapshot);
