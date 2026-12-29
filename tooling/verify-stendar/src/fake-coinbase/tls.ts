@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+import { runExchangeHelper } from './helper.js';
 
 export const opensslCommand = 'openssl';
 
@@ -17,16 +18,10 @@ export const mintFakeCoinbaseTls = async (input: {
   readonly directory: string;
   readonly hosts: readonly [string, ...string[]];
   readonly signal?: AbortSignal;
+  readonly cleanupSignal?: AbortSignal | undefined;
 }): Promise<FakeCoinbaseTls> => {
-  const openssl = (args: readonly string[]) => {
-    input.signal?.throwIfAborted();
-    return new Promise<void>((resolve, reject) => {
-      execFile(opensslCommand, args, { signal: input.signal }, (cause) => {
-        if (cause === null) resolve();
-        else reject(cause);
-      });
-    });
-  };
+  const openssl = (args: readonly string[]) =>
+    runExchangeHelper(opensslCommand, args, input.signal, input.cleanupSignal);
   const inDirectory = (name: string): string => join(input.directory, name);
   const extensionsPath = inDirectory('server.ext');
   const caCertificatePath = inDirectory('ca.crt');

@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { addAbortListener, once } from 'node:events';
 import {
   appendFileSync,
@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { connect } from 'node:tls';
 
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
+import { runExchangeHelper, UnreleasedHelper } from './helper.js';
 import {
   coinbaseLoopbackHosts,
   fakeCoinbaseLiveHosts,
@@ -133,23 +134,17 @@ export const stopFront = async (input: {
     command: killCommand,
     args: ['-s', 'KILL', String(input.pid)],
   });
-  await new Promise<void>((resolve, reject) => {
-    execFile(
-      kill.command,
-      kill.args,
-      { signal: input.cleanupSignal, timeout: input.deadlineMilliseconds },
-      (cause) => {
-        if (cause === null) resolve();
-        else
-          reject(
-            new Error(
-              `the fake Coinbase exchange still runs as process ${String(input.pid)}, and ${kill.command} could not end it. End that process to free the HTTPS port.`,
-              { cause },
-            ),
-          );
-      },
+  const timeout = AbortSignal.timeout(input.deadlineMilliseconds);
+  const signal = input.cleanupSignal ? AbortSignal.any([input.cleanupSignal, timeout]) : timeout;
+  try {
+    await runExchangeHelper(kill.command, kill.args, signal);
+  } catch (cause) {
+    if (cause instanceof UnreleasedHelper) throw cause;
+    throw new Error(
+      `the fake Coinbase exchange still runs as process ${String(input.pid)}, and ${kill.command} could not end it. End that process to free the HTTPS port.`,
+      { cause },
     );
-  });
+  }
   if (!(await frontExited())) {
     throw new Error(
       `the fake Coinbase exchange did not end after a kill of process ${String(input.pid)}. End that process to free the HTTPS port.`,
@@ -189,8 +184,10 @@ const probeTls = async (input: {
 
 const unreleased = new WeakMap<AggregateError, readonly number[]>();
 
-export const unreleasedFrontPids = (cause: unknown) =>
-  cause instanceof AggregateError ? unreleased.get(cause) : undefined;
+export const unreleasedFrontPids = (cause: unknown) => {
+  if (cause instanceof UnreleasedHelper) return [cause.pid];
+  return cause instanceof AggregateError ? unreleased.get(cause) : undefined;
+};
 
 function unreleasedFront(
   front: ChildProcess,
@@ -204,9 +201,12 @@ function unreleasedFront(
       : 'this run could not end the fake Coinbase exchange',
     { cause: errors[0] },
   );
-  unreleased.set(failure, [
-    ...new Set([front.pid, announced?.pid].filter((pid) => pid !== undefined)),
-  ]);
+  const pids = [
+    front.pid,
+    announced?.pid,
+    ...errors.flatMap((error) => unreleasedFrontPids(error) ?? []),
+  ];
+  unreleased.set(failure, [...new Set(pids.filter((pid) => pid !== undefined))]);
   return failure;
 }
 
@@ -236,6 +236,7 @@ export const openFakeCoinbaseWorld = async (input: {
     directory: input.directory,
     hosts: [firstHost, ...otherHosts],
     signal,
+    cleanupSignal: input.cleanupSignal,
   });
   const loopbackAddress = input.loopbackAddress ?? fakeCoinbaseLoopbackAddress();
   const hostsFile = join(input.directory, 'hosts');
