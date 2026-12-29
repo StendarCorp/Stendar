@@ -669,6 +669,7 @@ function evidenceJson(
     (_key, item: unknown) => {
       if (typeof item !== 'string') return item;
       const safe = redactText(item, secrets);
+      if (safe !== item) onForbidden?.();
       if (forbiddenEvidenceMaterial(safe) === undefined) return safe;
       onForbidden?.();
       return '[redacted]';

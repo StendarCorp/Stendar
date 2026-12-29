@@ -494,6 +494,7 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     environment: { ...bindings, HOME: home },
     input: `${context.passphrase}\n`,
   });
+  const failures: string[] = [];
   let server: RunningServer | undefined;
   let observation: McpRemoteObservation | undefined;
   try {
@@ -537,12 +538,25 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     };
   } catch (error) {
     const detail = failureDetail(error, 'stendar-mcp-http could not be driven');
-    context.writeEvidence(artifacts.server, server?.log() ?? detail);
-    return notReached(detail);
+    failures.push(detail);
+    try {
+      context.writeEvidence(artifacts.server, server?.log() ?? detail);
+    } catch (cause) {
+      failures.push(failureDetail(cause, 'The verifier could not write the MCP server log'));
+    }
   } finally {
-    await server?.stop();
-    rmSync(unitPath, { force: true });
+    try {
+      await server?.stop();
+    } catch {
+      failures.push('The verifier could not confirm MCP server shutdown');
+    }
+    try {
+      rmSync(unitPath, { force: true });
+    } catch {
+      failures.push('The verifier could not remove the MCP service unit');
+    }
   }
+  if (!observation || failures.length) return notReached(failures.join('. '));
   context.writeEvidence(
     artifacts.commands,
     JSON.stringify({

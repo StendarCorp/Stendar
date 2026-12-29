@@ -80,11 +80,13 @@ export const releaseStamp = async (
       stampBoundMilliseconds,
     ),
   );
-  if (printed.status !== 0)
+  const exit =
+    printed.status === null
+      ? 'stendar --version ended without an exit code'
+      : 'stendar --version exited ' + String(printed.status);
+  if (printed.timedOut || printed.status !== 0)
     throw reportedFailure(
-      printed.status === null
-        ? 'stendar --version ended without an exit code'
-        : 'stendar --version exited ' + String(printed.status),
+      printed.timedOut ? exit + '. The version probe timed out' : exit,
       { cause: printed },
       printed.status,
     );
@@ -92,7 +94,7 @@ export const releaseStamp = async (
   const version = stamped?.[1];
   const commit = stamped?.[2];
   if (version === undefined || commit === undefined) {
-    throw reportedFailure('stendar --version printed no release stamp');
+    throw reportedFailure(exit + '. No valid release stamp', { cause: printed }, printed.status);
   }
   return version;
 };
@@ -224,12 +226,12 @@ const olderVersionRefusal = async (
   context: ScenarioContext,
   release: InstalledRelease,
   outputs: InstalledOutputs,
-  version: string,
 ): Promise<InvariantResult> => {
   const id = 'release-install-refuses-older';
   const layout = freshHome(context, 'release-older-home');
-  const newerVersion = nextVersion(version);
   try {
+    const version = await releaseStamp(context, release, layout.home, outputs);
+    const newerVersion = nextVersion(version);
     const newer = await runRecorded(context, outputs, {
       command: join(release.root, 'bin', 'stendar'),
       args: ['install'],
@@ -396,7 +398,7 @@ const releaseLifecycle = async (
       ]),
     );
 
-    results.push(await olderVersionRefusal(context, release, outputs, version));
+    results.push(await olderVersionRefusal(context, release, outputs));
 
     const linked = join(layout.bin, 'stendar');
     const setup = await installation.observe('setup', () =>

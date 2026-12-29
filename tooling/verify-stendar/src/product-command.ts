@@ -68,6 +68,7 @@ function commandClosedInputUnread(error: NodeJS.ErrnoException): boolean {
 }
 
 export interface ProductCommandResult {
+  readonly timedOut?: true;
   readonly status: number | null;
   readonly stdout: string;
   readonly stderr: string;
@@ -180,8 +181,14 @@ export async function runProductCommand(options: {
     descriptorStream.end(options.descriptor.content);
   }
   const onAbort = () => terminate();
+  let timedOut = false;
   const timeout =
-    options.timeoutMs === undefined ? undefined : setTimeout(terminate, options.timeoutMs);
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          terminate();
+        }, options.timeoutMs);
   let stopping: Disposable | undefined;
   if (options.signal.aborted) onAbort();
   else stopping = addAbortListener(options.signal, onAbort);
@@ -215,6 +222,7 @@ export async function runProductCommand(options: {
     );
   }
   return {
+    ...(timedOut ? { timedOut: true as const } : {}),
     status,
     stdout: output,
     stderr: Buffer.concat(stderr).toString('utf8'),
