@@ -2607,6 +2607,10 @@ describe('verify-stendar verification launch groups', () => {
     { listing: true, length: 7, rollback: true, fault: 'append' },
     { listing: true, length: 7, rollback: true, fault: 'append restored' },
     { listing: true, length: 7, rollback: true, fault: 'append changed' },
+    { listing: true, length: 7, rollback: true, fault: 'append concurrent' },
+    { listing: true, length: 7, rollback: true, fault: 'append concurrent deferred' },
+    { listing: true, length: 7, rollback: true, fault: 'append tail replaced' },
+    { listing: true, length: 7, rollback: false, fault: 'append refused' },
     { listing: true, length: 7, rollback: false, fault: 'external' },
     { listing: true, length: 7, rollback: false, fault: 'recreated' },
   ])(
@@ -2616,6 +2620,12 @@ describe('verify-stendar verification launch groups', () => {
       const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
       dirs.push(scratch);
       const append = fault.startsWith('append');
+      const concurrent = fault.startsWith('append concurrent');
+      const lateAccess = [
+        'append changed',
+        'append restored',
+        'append concurrent deferred',
+      ].includes(fault);
       let pinned = false;
       let pendingFd = -1;
       let originalInode = 0;
@@ -2659,11 +2669,19 @@ describe('verify-stendar verification launch groups', () => {
                 return written;
               }
               interrupted = true;
+              if (concurrent) fs.appendFileSync(target, 'another entry');
+              if (fault === 'append tail replaced') writeFileSync(target, prior + 'updated');
               throw new Error('private output failure');
             }
             return write(fd, bytes, offset, typeof size === 'number' ? size : undefined, position);
           },
         );
+      const rename = fs.renameSync;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (fault === 'append refused' && to === target)
+          throw new Error('private replacement refusal');
+        rename(from, to);
+      });
       const truncateSpy = vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, size) => {
         if (interrupted && !rollback && atTarget(fd)) {
           refused = true;
@@ -2677,7 +2695,7 @@ describe('verify-stendar verification launch groups', () => {
           if (
             interrupted &&
             args[0] === target &&
-            fault !== 'append' &&
+            (!append || lateAccess) &&
             fault !== 'ordinary' &&
             (!inspecting || fault === 'persistent')
           ) {
@@ -2760,11 +2778,29 @@ describe('verify-stendar verification launch groups', () => {
         for (const pid of result.refusedSignals) remember(pid);
         expect(written).toBe(length);
         expect(interrupted).toBe(true);
-        const uncertain = ['persistent', 'replaced', 'recreated', 'append changed'].includes(fault);
+        const uncertain =
+          concurrent ||
+          [
+            'persistent',
+            'replaced',
+            'recreated',
+            'append changed',
+            'append tail replaced',
+            'append refused',
+          ].includes(fault);
         if (fault === 'ordinary') expect(refused).toBe(!rollback);
         else if (append) {
-          if (fault !== 'append') expect(metadataDenied).toBe(true);
-          if (fault === 'append changed')
+          if (lateAccess) expect(metadataDenied).toBe(true);
+          if (uncertain) {
+            expect(statSync(target).ino).toBe(originalInode);
+            expect(() => fs.fstatSync(pendingFd)).toThrow();
+          }
+          if (fault === 'append refused') {
+            expect(refused).toBe(true);
+            expect(readFileSync(target, 'utf8')).toBe(prior + 'fake se');
+          } else if (fault === 'append tail replaced')
+            expect(readFileSync(target, 'utf8')).toBe(prior + 'updated');
+          else if (fault === 'append changed' || concurrent)
             expect(readFileSync(target, 'utf8')).toBe(prior + 'fake seanother entry');
           else expect(readFileSync(target, 'utf8')).toBe(prior);
         } else expect(metadataDenied).toBe(true);
@@ -2803,7 +2839,7 @@ describe('verify-stendar verification launch groups', () => {
         expect(JSON.stringify(result.summary)).not.toContain('private');
         expect(existsSync(scratch)).toBe(false);
       } finally {
-        for (const spy of [writeSpy, truncateSpy, listSpy, statSpy]) spy.mockRestore();
+        for (const spy of [writeSpy, truncateSpy, listSpy, statSpy, renameSpy]) spy.mockRestore();
         syncBuiltinESMExports();
       }
     },
