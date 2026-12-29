@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 
 import { inheritedProcessEnvironment } from './process-environment.js';
-import { runProductCommand } from './product-command.js';
+import type { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';
 import type { InstalledRelease, InvariantResult, ProductLaunch, ScenarioContext } from './types.js';
 
@@ -131,6 +131,7 @@ export function createScenarioTools(options: {
   readonly installedRelease?: InstalledRelease;
   readonly secrets: string[];
   readonly scriptCommand: string;
+  readonly runCommand: typeof runProductCommand;
   readonly runCliInInstallation: ScenarioContext['runCliInInstallation'];
   readonly restartDaemon: ScenarioContext['restartDaemon'];
   readonly enrollThroughDescriptor?: ScenarioContext['enrollThroughDescriptor'];
@@ -150,7 +151,7 @@ export function createScenarioTools(options: {
   };
   const cliArgs = (args: readonly string[]) => [...options.cli.args, ...args];
   const runResult = (args: readonly string[], input?: string) =>
-    runProductCommand({
+    options.runCommand({
       command: options.cli.command,
       args: cliArgs(args),
       cwd: options.root,
@@ -226,7 +227,7 @@ export function createScenarioTools(options: {
     runCliInInstallation: AsyncLocalStorage.bind(options.runCliInInstallation),
     startCli: (args, { input, inputDescriptor }) => {
       let stdout = '';
-      const result = runProductCommand({
+      const result = options.runCommand({
         command: options.cli.command,
         args: cliArgs(args),
         cwd: options.root,
@@ -243,7 +244,7 @@ export function createScenarioTools(options: {
       return { stdout: () => stdout, result };
     },
     runCliWithOutputDescriptor: (args, input) =>
-      runProductCommand({
+      options.runCommand({
         command: options.cli.command,
         args: cliArgs(args),
         cwd: options.root,
@@ -253,7 +254,7 @@ export function createScenarioTools(options: {
         signal: options.signal,
       }),
     runProductWithInput: ({ command, args, environment = {}, input, inputDescriptor }) =>
-      runProductCommand({
+      options.runCommand({
         command,
         args,
         cwd: options.root,
@@ -265,7 +266,7 @@ export function createScenarioTools(options: {
         signal: options.signal,
       }),
     runProduct: (command, args, environment = {}, timeoutMs) =>
-      runProductCommand({
+      options.runCommand({
         command,
         args,
         cwd: options.root,

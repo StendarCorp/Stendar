@@ -12,6 +12,7 @@ type Launcher =
   | 'stendar setup'
   | 'stendar daemon start'
   | 'verification'
+  | 'Scenario command'
   | 'Nested installation command'
   | 'Nested installation stop';
 
@@ -31,6 +32,7 @@ const launchIssues = {
   spawn: 'The verifier could not spawn the daemon',
   previousRecord: 'The previous daemon record is unreadable',
   startup: 'The verifier could not confirm daemon startup',
+  admission: 'The namespace launcher did not deliver the admission connection',
   admissionCleanup: 'The verifier could not remove the admission socket',
   observation: 'The verifier could not observe the daemon process',
   daemonCleanup: 'The verifier could not confirm daemon cleanup',

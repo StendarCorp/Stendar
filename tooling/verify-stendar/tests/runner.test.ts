@@ -6703,13 +6703,11 @@ describe('verify-stendar runner process release', () => {
     await wait(350);
     if (mode === 'cancel') controller.abort();
     const started = performance.now();
-    const fallback = setTimeout(
-      () =>
-        connect(socket)
-          .on('error', () => undefined)
-          .end(),
-      5000,
-    );
+    const fallback = setTimeout(() => {
+      connect(socket)
+        .on('error', () => undefined)
+        .end();
+    }, 5000);
     try {
       const result = await running;
       expect(performance.now() - started).toBeLessThan(4200);

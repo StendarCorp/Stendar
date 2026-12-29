@@ -5,6 +5,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:tls';
 
+import { processMayRun } from '@stendar/control/resources/process-signal';
+
 import { openEvidenceLog, writeEvidenceFile } from '../evidence-file.js';
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
 import {
@@ -112,13 +114,21 @@ export const stopFront = async (input: {
 }): Promise<void> => {
   const launcherPid = input.front.pid;
   if (launcherPid === undefined) return;
+  const confirmExchangeExit = () => {
+    if (input.pid === undefined || input.pid === launcherPid) return true;
+    if (!processMayRun(input.pid)) return true;
+    throw exchangeError(
+      'the verifier could not confirm exchange process exit after the launcher ended',
+    );
+  };
   const frontExited = async () => {
-    if (input.front.exitCode !== null || input.front.signalCode !== null) return true;
+    if (input.front.exitCode !== null || input.front.signalCode !== null)
+      return confirmExchangeExit();
     const timeout = AbortSignal.timeout(input.deadlineMilliseconds);
     const signal = input.cleanupSignal ? AbortSignal.any([input.cleanupSignal, timeout]) : timeout;
     try {
       await once(input.front, 'exit', { signal });
-      return true;
+      return confirmExchangeExit();
     } catch (cause) {
       if (!timeout.aborted) throw cause;
       return false;
@@ -217,7 +227,7 @@ function unreleasedFront(
   }
   const failure = new AggregateError(errors, detail, { cause: errors[0] });
   const pids = [
-    front.pid,
+    front.exitCode === null && front.signalCode === null ? front.pid : undefined,
     announced?.pid,
     ...errors.flatMap((error) => exchangeReport(error)?.pids ?? []),
   ];
