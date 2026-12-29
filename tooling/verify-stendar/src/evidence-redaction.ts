@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { replaceStateFileSync } from '@stendar/control/resources/state-file';
+import { redactEvidenceFile } from './evidence-file.js';
 import { SECRET_FORMS } from '@stendar/core/secret-forms';
 
 const replacement = '[redacted]';
@@ -79,8 +79,7 @@ export function inspectAndRedactEvidence(
       const redacted = forbiddenEvidenceMaterial(sanitized) === undefined ? sanitized : replacement;
       if (redacted === text) continue;
       onLeak(name);
-      if (replaceStateFileSync({ path, contents: redacted, mode: 0o600 }).kind !== 'replaced')
-        onFailure(name);
+      if (!redactEvidenceFile(path, file, redacted)) onFailure(name);
     } catch {
       onFailure(name);
     }

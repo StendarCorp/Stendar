@@ -1,16 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { addAbortListener, once } from 'node:events';
-import {
-  appendFileSync,
-  mkdirSync,
-  openSync,
-  closeSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:tls';
 
+import { openEvidenceLog, writeEvidenceFile } from '../evidence-file.js';
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
 import {
   exchangeError,
@@ -297,19 +291,21 @@ export const openFakeCoinbaseWorld = async (input: {
     args: frontArguments,
   });
   if (signal.aborted) throw stoppedBeforeListening();
-  const logFd = openSync(input.logPath, 'a', 0o600);
+  const log = openEvidenceLog(input.logPath);
   let front: ChildProcess;
   try {
-    front = spawn(launch.command, [...launch.args], { stdio: ['pipe', 'pipe', logFd] });
-  } finally {
-    closeSync(logFd);
+    front = spawn(launch.command, [...launch.args], { stdio: ['pipe', 'pipe', log.fd] });
+  } catch (cause) {
+    log[Symbol.dispose]();
+    throw cause;
   }
   let announced: ListeningFront | undefined;
-  front.on('error', (cause) => {
-    appendFileSync(
-      input.logPath,
-      `${JSON.stringify({ kind: 'front-failed', detail: `${cause.name}: ${cause.message}` })}\n`,
-    );
+  front.on('error', () => {
+    try {
+      writeEvidenceFile(input.logPath, '{"kind":"front-failed"}\n', 'append');
+    } catch {
+      return;
+    }
   });
   const stop = (): Promise<void> =>
     stopFront({
@@ -320,6 +316,7 @@ export const openFakeCoinbaseWorld = async (input: {
       deadlineMilliseconds: input.stopDeadlineMilliseconds ?? stopTimeoutMilliseconds,
     });
   try {
+    log[Symbol.dispose]();
     announced = await waitForListening(front, signal);
     const port = announced.port;
     const caCertificatePem = readFileSync(tls.caCertificatePath, 'utf8');

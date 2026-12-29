@@ -3,14 +3,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import {
-  appendFileSync,
   chmodSync,
-  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -45,7 +42,7 @@ import {
   recordProcess,
   signalProcess,
 } from '@stendar/control/resources/process-signal';
-import { publishReport } from './report-file.js';
+import { openEvidenceLog, publishReport, writeEvidenceFile } from './evidence-file.js';
 import { defectOnRejection } from '@stendar/control/resources';
 
 import { delay } from './bounded-io.js';
@@ -720,10 +717,13 @@ function finishSummary(
   const encode = (value: unknown) => evidenceJson(value, secrets) + '\n';
   for (const [name, recorded] of scenarioResults) {
     const contents = () => encode({ name, invariants: rows.get(name)?.invariants ?? recorded });
-    using file = publishReport(evidenceRoot, name + '.result.json', contents());
-    if (file.kind === 'replaced') continue;
+    const file = publishReport(evidenceRoot, name + '.result.json', contents());
+    if (file.published) continue;
     record(name, publication);
-    if (file.kind === 'replaced-unsynced' && !file.correct(contents())) record(name, incomplete);
+    if (file.correct(contents()) === 'unconfirmed') {
+      record(name, incomplete);
+      file.correct(contents());
+    }
   }
   const finalize = (): VerifierSummary => {
     const result: VerifierSummary =
@@ -739,16 +739,21 @@ function finishSummary(
   };
   const result = finalize();
   const manifest = (row: VerifierSummary) => manifestFor(row, runId, !reasons.has(unreadable));
-  using savedSummary = publishReport(evidenceRoot, 'summary.json', encode(result));
-  using savedManifest = publishReport(evidenceRoot, 'manifest.json', encode(manifest(result)));
-  if (savedSummary.kind === 'replaced' && savedManifest.kind === 'replaced') return result;
+  const savedSummary = publishReport(evidenceRoot, 'summary.json', encode(result));
+  const savedManifest = publishReport(evidenceRoot, 'manifest.json', encode(manifest(result)));
+  if (savedSummary.published && savedManifest.published) return result;
   record(undefined, publication);
+  const reconcile = (row: VerifierSummary) => {
+    const summaryOk = savedSummary.correct(encode(row));
+    const manifestOk = savedManifest.correct(encode(manifest(row)));
+    return summaryOk === 'confirmed' && manifestOk === 'confirmed';
+  };
   const failed = finalize();
-  if (savedSummary.kind !== 'not-replaced' && !savedSummary.correct(encode(failed)))
-    record(undefined, incomplete);
-  if (savedManifest.kind !== 'not-replaced' && !savedManifest.correct(encode(manifest(failed))))
-    record(undefined, incomplete);
-  return finalize();
+  if (reconcile(failed) || reasons.has(incomplete)) return failed;
+  record(undefined, incomplete);
+  const unresolved = finalize();
+  reconcile(unresolved);
+  return unresolved;
 }
 
 export async function runVerifier(
@@ -1298,59 +1303,46 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         start: DaemonStart,
         report: LaunchReport,
       ): Promise<DaemonHandle | undefined> => {
-        const stdoutFd = openSync(
-          join(run.evidenceRoot, `${group.logName}.stdout.log`),
-          'a',
-          0o600,
-        );
-        const stderrFd = openSync(
-          join(run.evidenceRoot, `${group.logName}.stderr.log`),
-          'a',
-          0o600,
-        );
+        using stdout = openEvidenceLog(join(run.evidenceRoot, group.logName + '.stdout.log'));
+        using stderr = openEvidenceLog(join(run.evidenceRoot, group.logName + '.stderr.log'));
+        const child = spawn(group.launch.command, [...group.launch.args], {
+          cwd: input.root,
+          env: {
+            ...daemonEnvironment(startupNonce),
+            STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
+            ...(start.kind === 'create'
+              ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
+              : {}),
+          },
+          stdio: [
+            'ignore',
+            stdout.fd,
+            stderr.fd,
+            'pipe',
+            start.kind === 'create' ? 'pipe' : 'ignore',
+          ],
+          detached: true,
+        });
+        pendingPid = child.pid === 0 ? undefined : child.pid;
         try {
-          const child = spawn(group.launch.command, [...group.launch.args], {
-            cwd: input.root,
-            env: {
-              ...daemonEnvironment(startupNonce),
-              STENDAR_UNLOCK_PASSPHRASE_FD: String(verifierUnlockDescriptor),
-              ...(start.kind === 'create'
-                ? { STENDAR_ENROLLMENT_ADMISSION_FD: String(verifierAdmissionDescriptor) }
-                : {}),
-            },
-            stdio: [
-              'ignore',
-              stdoutFd,
-              stderrFd,
-              'pipe',
-              start.kind === 'create' ? 'pipe' : 'ignore',
-            ],
-            detached: true,
-          });
-          pendingPid = child.pid === 0 ? undefined : child.pid;
-          try {
-            await once(child, 'spawn');
-          } catch (cause) {
-            return report.note('spawn', cause);
-          }
-          if (child.pid === undefined || child.pid === 0) return report.note('spawn');
-          child.unref();
-          const unlock = child.stdio[verifierUnlockDescriptor];
-          if (unlock !== null && unlock !== undefined && 'end' in unlock) {
-            unlock.on('error', () => undefined);
-            unlock.once('finish', () => {
-              unlock.destroy();
-            });
-            unlock.end(verifierUnlockPassphrase);
-          }
-          if (start.kind === 'create') {
-            admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
-          }
-          return await identifyDaemon(child.pid, startupNonce, start, report);
-        } finally {
-          closeSync(stdoutFd);
-          closeSync(stderrFd);
+          await once(child, 'spawn');
+        } catch (cause) {
+          return report.note('spawn', cause);
         }
+        if (child.pid === undefined || child.pid === 0) return report.note('spawn');
+        child.unref();
+        const unlock = child.stdio[verifierUnlockDescriptor];
+        if (unlock !== null && unlock !== undefined && 'end' in unlock) {
+          unlock.on('error', () => undefined);
+          unlock.once('finish', () => {
+            unlock.destroy();
+          });
+          unlock.end(verifierUnlockPassphrase);
+        }
+        if (start.kind === 'create') {
+          admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
+        }
+        return await identifyDaemon(child.pid, startupNonce, start, report);
       };
       const launchInNamespace = async (
         startupNonce: string,
@@ -1650,13 +1642,18 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             },
             catch: (cause) => cause,
           }).pipe(
-            Effect.catch((cause) =>
+            Effect.catch(() =>
               Effect.sync(() => {
                 state.record('leftRunning', slot.current.pid);
-                appendFileSync(
-                  join(run.evidenceRoot, `${group.logName}.cleanup.log`),
-                  `daemon ${slot.current.pid} may still run: its release failed with ${cause instanceof Error ? cause.message : String(cause)}\n`,
-                );
+                try {
+                  writeEvidenceFile(
+                    join(run.evidenceRoot, group.logName + '.cleanup.log'),
+                    `daemon ${slot.current.pid} may still run: its release failed\n`,
+                    'append',
+                  );
+                } catch {
+                  state.cleanupDetail = 'The verifier could not record the daemon cleanup log';
+                }
               }),
             ),
           ),

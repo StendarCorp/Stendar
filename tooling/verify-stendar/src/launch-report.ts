@@ -1,4 +1,4 @@
-import { appendFileSync } from 'node:fs';
+import { writeEvidenceFile } from './evidence-file.js';
 
 import {
   namespaceExitDetail,
@@ -90,7 +90,7 @@ export class LaunchReport {
     if ('kind' in result) return undefined;
     const append = (suffix: string, text: string) => {
       try {
-        appendFileSync(`${logPrefix}.${suffix}.log`, text, { mode: 0o600 });
+        writeEvidenceFile(`${logPrefix}.${suffix}.log`, text, 'append');
       } catch (cause) {
         this.note('logWrite', cause);
       }

@@ -11,6 +11,7 @@ import {
   NamespaceDaemonPlanSchema,
   readConfigurationFile,
 } from './configuration.js';
+import { openEvidenceLog } from '../evidence-file.js';
 import { dropPrivileges } from './privilege.js';
 import { namespaceFailure, namespacePidRecord, namespacePidReceipt } from './namespace-daemon.js';
 
@@ -61,9 +62,16 @@ const connectAdmission = (socketPath: string): Promise<Socket> =>
 const admission =
   plan.admission === null ? null : await connectAdmission(plan.admission.socketPath);
 const unlock = openSync(plan.unlockPassphraseFile, 'r');
-const stdoutFd = openSync(plan.stdoutLog, 'a', 0o600);
-const stderrFd = openSync(plan.stderrLog, 'a', 0o600);
-const descriptors: StdioOptions = ['ignore', stdoutFd, stderrFd];
+const log = (path: string) => {
+  try {
+    return openEvidenceLog(path);
+  } catch {
+    return refuse(namespaceFailure.launch);
+  }
+};
+using stdout = log(plan.stdoutLog);
+using stderr = log(plan.stderrLog);
+const descriptors: StdioOptions = ['ignore', stdout.fd, stderr.fd];
 descriptors[plan.unlockDescriptor] = unlock;
 if (plan.admission !== null && admission !== null) {
   descriptors[plan.admission.descriptor] = admission;
@@ -92,5 +100,3 @@ if (published.kind !== 'replaced') {
 }
 admission?.destroy();
 closeSync(unlock);
-closeSync(stdoutFd);
-closeSync(stderrFd);

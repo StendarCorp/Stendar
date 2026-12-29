@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeEvidenceFile } from './evidence-file.js';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
@@ -100,7 +101,7 @@ function createEvidenceWriter(evidenceRoot: string): (name: string, body: string
     if (resolve(dirname(path)) !== resolve(evidenceRoot)) {
       throw new Error('evidence path rejected');
     }
-    writeFileSync(path, body.endsWith('\n') ? body : `${body}\n`, { mode: 0o600 });
+    writeEvidenceFile(path, body.endsWith('\n') ? body : `${body}\n`);
   };
 }
 

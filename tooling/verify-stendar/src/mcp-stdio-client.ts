@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeEvidenceFile } from './evidence-file.js';
 
 import { Client, ReadBuffer, serializeMessage, type Transport } from '@modelcontextprotocol/client';
 
@@ -279,8 +279,11 @@ async function connectedClient(
   else stopping = addAbortListener(input.signal, onAbort);
   const close = async () => {
     stopping?.[Symbol.dispose]();
-    writeFileSync(input.stderrPath, Buffer.concat(stderrChunks), { mode: 0o600 });
-    await client.close();
+    try {
+      writeEvidenceFile(input.stderrPath, Buffer.concat(stderrChunks));
+    } finally {
+      await client.close();
+    }
   };
   try {
     await client.connect(transport);
@@ -377,7 +380,7 @@ export async function driveMcpStdio(
       elicitations,
       appCards,
     };
-    writeFileSync(input.outputPath, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
+    writeEvidenceFile(input.outputPath, `${JSON.stringify(evidence, null, 2)}\n`);
     return evidence;
   } finally {
     await close();
