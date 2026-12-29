@@ -1757,18 +1757,23 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       const identifyDaemon = async (
         pid: number,
         startupNonce: string,
-        start: DaemonStart,
+        start: DaemonStart | 'reconcile',
         report: LaunchReport,
         expectedStart?: string,
       ): Promise<DaemonHandle | undefined> => {
+        const unreadable = (issue: 'unreadableStart' | 'unreadableEntry', cause: unknown) => {
+          if (start !== 'reconcile') return report.note(issue, cause);
+          report.note(issue);
+          throw cause;
+        };
         let startTime: string | undefined;
         try {
           startTime =
-            expectedStart === undefined
+            start !== 'reconcile' && expectedStart === undefined
               ? await waitForStartTime(pid, start.signal, readStartTime)
               : readStartTime(pid);
         } catch (cause) {
-          return report.note('unreadableStart', cause);
+          return unreadable('unreadableStart', cause);
         }
         if (!present(startTime)) return report.note('startTime');
         if (expectedStart !== undefined && startTime !== expectedStart)
@@ -1778,7 +1783,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         try {
           entry = commandLineEntry(pid, launchedEntry(group.launch));
         } catch (cause) {
-          return report.note('unreadableEntry', cause);
+          return unreadable('unreadableEntry', cause);
         }
         if (entry === undefined) return report.note('unexpectedEntry');
         return handle(pid, startTime, startupNonce, entry);
@@ -2028,14 +2033,19 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         if (report.failed || !launched) return undefined;
         return identifyDaemon(launched.pid, startupNonce, start, report, launched.startTimeTicks);
       };
-      const reconcileNamespace = async (startupNonce: string) => {
+      const reconcileNamespace = async (startupNonce: string, report: LaunchReport) => {
         if (pendingPid === undefined) return;
         const pid = pendingPid;
-        if (processMayRun(pid)) {
-          const startTime = readStartTime(pid);
-          const entry = commandLineEntry(pid, launchedEntry(group.launch));
-          if (present(startTime) && entry !== undefined) {
-            const daemon = handle(pid, startTime, startupNonce, entry);
+        let mayRun: boolean;
+        try {
+          mayRun = processMayRun(pid);
+        } catch (cause) {
+          report.note('observation');
+          throw cause;
+        }
+        if (mayRun) {
+          const daemon = await identifyDaemon(pid, startupNonce, 'reconcile', report);
+          if (daemon) {
             pendingPid = undefined;
             await releaseDaemon(
               daemon,
@@ -2062,7 +2072,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           }
           if (state.unresolved && group.namespace) {
             try {
-              await reconcileNamespace(startupNonce);
+              await reconcileNamespace(startupNonce, report);
             } catch (cause) {
               report.note('daemonCleanup', cause);
             }
