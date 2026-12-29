@@ -40,6 +40,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { openFakeCoinbaseWorld } from '../src/fake-coinbase/world.js';
 import { openMcpStdioSession } from '../src/mcp-stdio-client.js';
+import { failureDetail } from '../src/failure-detail.js';
 import { healthSchema } from '../src/daemon-http.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
 import { coinbaseFixtureReader } from '../src/coinbase-fixture-support.js';
@@ -1908,6 +1909,13 @@ describe('verify-stendar installed build', () => {
         expect(readFileSync(probes, 'utf8')).toBe(
           homes.map((path) => path + '|/usr/bin:/bin|C.UTF-8|\n').join(''),
         );
+      }
+      if (mode.startsWith('path ') || mode.startsWith('older')) {
+        const id = name + '-secrets-unprinted';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain('installed setup was not confirmed');
+        expectLaunchReports(evidence, name, id, detail, ['private-older', home, scratch]);
       }
       if (mode.startsWith('path ')) {
         expect(result.exitCode).toBe(1);
@@ -4733,7 +4741,8 @@ describe('verify-stendar verification launch groups', () => {
       expect(report).toMatchObject({
         cleanup: 'left-running',
         leftRunning: [first],
-        cleanupDetail: 'The verifier could not record the daemon cleanup log',
+        cleanupDetail:
+          'The verifier could not confirm daemon release. The verifier could not record the daemon cleanup log',
       });
       expect(JSON.stringify(report)).not.toContain('private identity failure');
       expect(JSON.stringify(report)).not.toContain(evidence);
@@ -7267,6 +7276,89 @@ function evidenceText(evidence: string): string {
 }
 
 describe('verify-stendar terminal scenarios', () => {
+  it.for(['mutation', 'afterStop'] as const)(
+    'retains %s failures and blocks later work when a terminal group cannot be confirmed stopped',
+    { timeout: 20000 },
+    async (mode, test) => {
+      requireLane(test, {
+        lane: 'ubuntu-latest',
+        condition: scriptAvailable,
+        reason: scriptReason,
+      });
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const leader = join(scratch, 'terminal-leader');
+      const holder = join(scratch, 'terminal-holder');
+      const phase: NonNullable<ScenarioModule['phases']['mutation']> = async (context) => {
+        try {
+          await context.runTerminal({
+            command: '/bin/sh',
+            args: [
+              '-c',
+              'trap "" HUP; sleep 0.25; sleep 14 & echo $! > "$2"; echo $$ > "$1"; exit 7',
+              'sh',
+              leader,
+              holder,
+            ],
+            steps: [],
+            exitTimeoutMs: 1500,
+          });
+          return [passed('interaction'), passed('observation')];
+        } catch (cause) {
+          return [
+            { id: 'interaction', status: 'failed', detail: failureDetail(cause) },
+            { id: 'observation', status: 'failed', detail: 'Terminal output was incomplete' },
+          ];
+        }
+      };
+      const { result, rejected } = await withFailedLivenessRead(
+        () => positivePidIn(leader),
+        () =>
+          runVerifier({
+            ...groupInput(packageRoot, evidence, scratch),
+            requiredEndStates: [],
+            scenarios: [
+              scenario('peer', ['peer'], async () => [passed('peer')]),
+              {
+                ...terminalScenario('terminal', phase),
+                invariantIds: ['interaction', 'observation'],
+                phases: { [mode]: phase },
+              },
+              verificationScenario('next', ['next'], async () => [passed('next')]),
+            ],
+          }),
+      );
+      const pid = readPid(leader);
+      const descendant = readPid(holder);
+      remember(descendant);
+      expect(rejected).toBe(pid);
+      expect(processRunning(pid)).toBe(false);
+      expect(processRunning(descendant)).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(result.summary.cleanup).toBe('unresolved-launch');
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('installation blocked');
+      for (const file of ['summary.json', 'manifest.json']) {
+        const report = readJsonRecord(join(evidence, file));
+        expect(report.leftRunning).not.toContain(pid);
+        expect(report.cleanup).toBe('unresolved-launch');
+      }
+      for (const [id, reason] of [
+        ['interaction', 'Terminal command exited 7. The terminal interaction failed'],
+        ['observation', 'Terminal output was incomplete'],
+      ] as const) {
+        const detail =
+          result.summary.scenarios[1]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain(reason);
+        expect(detail).toContain('could not confirm scenario child cleanup');
+        expectLaunchReports(evidence, 'terminal', id, detail, [
+          scratch,
+          'cannot observe launched process',
+        ]);
+      }
+    },
+  );
+
   it('keeps failed pairing diagnostics private when the terminal closes before login', async (test) => {
     requireLane(test, { lane: 'ubuntu-latest', condition: scriptAvailable, reason: scriptReason });
     const evidence = temporaryDirectory();
