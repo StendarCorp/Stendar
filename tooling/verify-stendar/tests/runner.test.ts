@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, ChildProcess } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import fs, {
   chmodSync,
@@ -1353,6 +1353,73 @@ describe('verify-stendar gate mode', () => {
       expect(detail).toContain('stendar-mcp-stdio exited 6');
       expect(detail).toContain('could not confirm MCP stream closure');
       expectLaunchReports(evidence, 'source', 'source', detail, ['private-mcp-error', scratch]);
+    },
+  );
+
+  it(
+    'retains the still-running stdio PID when both shutdown signals fail',
+    { timeout: 20000 },
+    async () => {
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const leader = join(scratch, 'leader');
+      const controller = new AbortController();
+      const signals: (NodeJS.Signals | number | undefined)[] = [];
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        requiredEndStates: [],
+        scenarios: [
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+          scenario('source', ['source'], async (context) => {
+            const opening = openMcpStdioSession({
+              command: process.execPath,
+              args: [
+                '-e',
+                "require('node:fs').writeFileSync(process.argv[1], String(process.pid));setTimeout(()=>{},16000)",
+                leader,
+              ],
+              cwd: packageRoot,
+              env: {},
+              protocol: '2025-06-18',
+              stderrPath: join(scratch, 'stderr'),
+              signal: AbortSignal.any([controller.signal, context.signal]),
+            });
+            const pid = await waitForPid(leader);
+            remember(pid);
+            const original = ChildProcess.prototype.kill;
+            const refused = vi
+              .spyOn(ChildProcess.prototype, 'kill')
+              .mockImplementation(function (this: ChildProcess, signal) {
+                if (this.pid !== pid) return original.call(this, signal);
+                signals.push(signal);
+                return false;
+              });
+            try {
+              controller.abort();
+              const session = await opening;
+              await session.close();
+            } finally {
+              refused.mockRestore();
+            }
+            return [passed('source')];
+          }),
+          verificationScenario('next', ['next'], async () => [passed('next')]),
+        ],
+      });
+      const pid = readPid(leader);
+      expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(processRunning(pid)).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('installation blocked');
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('stendar-mcp-stdio could not confirm process exit');
+      expectLaunchReports(evidence, 'source', 'source', detail, [scratch]);
+      for (const file of ['summary.json', 'manifest.json']) {
+        const report = readJsonRecord(join(evidence, file));
+        expect(report.cleanup).toBe('unresolved-launch');
+        expect(report.leftRunning).toEqual([pid]);
+      }
     },
   );
 
@@ -2747,7 +2814,15 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(['normal', 'unexpected status', 'write', 'stop', 'write and stop'])(
+  it.each([
+    'normal',
+    'unexpected status',
+    'documented status',
+    'error envelope',
+    'write',
+    'stop',
+    'write and stop',
+  ])(
     'reports a successful custody restart and a rejected repeated setup through %s',
     async (mode) => {
       const release = fakeInstalledRelease();
@@ -2785,11 +2860,22 @@ describe('verify-stendar installed build', () => {
                       ) {
                         const status =
                           command === 'setup' || action === 'stop' || action === 'status' ? 0 : 2;
+                        const response =
+                          mode === 'documented status'
+                            ? { runState: 'failed_to_start' }
+                            : mode === 'error envelope'
+                              ? {
+                                  requestId: 'request',
+                                  result: { kind: 'daemon-status', runState: 'record_unreadable' },
+                                }
+                              : mode === 'unexpected status'
+                                ? { runState: 'private-state ' + scratch }
+                                : { runState: 'stopped' };
                         return {
-                          status,
+                          status: action === 'status' && mode === 'error envelope' ? 5 : status,
                           stdout:
-                            mode === 'unexpected status' && action === 'status'
-                              ? JSON.stringify({ runState: 'private-state ' + scratch })
+                            action === 'status'
+                              ? JSON.stringify(response)
                               : '{"runState":"stopped"}',
                           stderr: '',
                           descriptor: '',
@@ -2830,11 +2916,19 @@ describe('verify-stendar installed build', () => {
         expect(result.summary.cleanup).toBe(
           mode.includes('stop') ? 'unresolved-launch' : 'released',
         );
-        if (mode === 'normal')
+        if (mode === 'normal' || mode.includes('write') || mode.includes('stop'))
           expect(result.summary.scenarios[0]?.invariants).toContainEqual(
             passed('daemon-restart-requires-unlock'),
           );
-        if (mode === 'unexpected status') {
+        if (mode !== 'normal') {
+          const stateDetail =
+            mode === 'unexpected status'
+              ? 'unrecognized state'
+              : mode === 'error envelope'
+                ? 'record_unreadable'
+                : mode === 'documented status'
+                  ? 'failed_to_start'
+                  : 'stopped';
           for (const [key, step] of [
             ['daemon-locked-start-without-passphrase', 'a locked start'],
             ['daemon-unlock-refuses-piped-passphrase', 'a piped unlock'],
@@ -2842,7 +2936,10 @@ describe('verify-stendar installed build', () => {
             const message =
               result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
             expect(message).toContain(step + ' exited 2');
-            expect(message).toContain('unrecognized state');
+            expect(message).toContain(stateDetail);
+            if (mode.includes('stop'))
+              expect(message).toContain('Nested installation stop exited 4');
+            if (mode.includes('write')) expect(message).toContain('could not write evidence');
             expectLaunchReports(evidence, module.name, key, message, ['private-state', scratch]);
           }
         }
@@ -8537,7 +8634,7 @@ describe('verify-stendar runner process release', () => {
     }
   });
 
-  it.each(['failed stop', 'exited wrapper', 'stop pipe'])(
+  it.each(['failed stop', 'exited wrapper', 'stop pipe', 'front exited'])(
     'reports a failed exchange stop without losing completed checks or exposing command output on %s',
     async (failure) => {
       const evidence = temporaryDirectory();
@@ -8546,9 +8643,12 @@ describe('verify-stendar runner process release', () => {
       const pidFile = join(evidence, 'front.pid');
       const elevate = join(evidence, 'elevate.sh');
       const holder = join(evidence, 'holder');
+      const exited = failure === 'front exited';
+      const finish = join(scratch, 'finish');
       writeFileSync(
         elevate,
         'if [ "$1" = kill ]; then ' +
+          (exited ? 'touch ' + JSON.stringify(finish) + '; sleep 0.4; ' : '') +
           (failure === 'stop pipe' ? 'sleep 8 & echo $! > ' + JSON.stringify(holder) + '; ' : '') +
           'echo "private stop command output" >&2; exit 1; fi\n' +
           (failure === 'exited wrapper' ? '"$@" </dev/null &\nread line\nexit 0\n' : 'exec "$@"\n'),
@@ -8556,7 +8656,7 @@ describe('verify-stendar runner process release', () => {
       writeFileSync(
         front,
         `
-      import { readFileSync, writeFileSync } from 'node:fs';
+      import { readFileSync, writeFileSync, existsSync } from 'node:fs';
       import { createServer } from 'node:tls';
       const config = JSON.parse(readFileSync(process.argv.at(-1)));
       const server = createServer({
@@ -8567,6 +8667,7 @@ describe('verify-stendar runner process release', () => {
         writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
         console.log(JSON.stringify({ kind: 'listening', port: server.address().port, pid: process.pid }));
       });
+      setInterval(()=>{if(existsSync(${JSON.stringify(finish)}))process.exit(0)},10);
       setTimeout(() => process.exit(1), 15000);
     `,
       );
@@ -8594,7 +8695,7 @@ describe('verify-stendar runner process release', () => {
               ...input,
               programPath: front,
               port: 0,
-              stopDeadlineMilliseconds: 200,
+              stopDeadlineMilliseconds: exited ? 1200 : 200,
             });
             remember(readPid(pidFile));
             return world;
@@ -8625,7 +8726,7 @@ describe('verify-stendar runner process release', () => {
       }
       const pid = readPid(pidFile);
       expect(result.exitCode).toBe(1);
-      expect(processRunning(pid)).toBe(true);
+      expect(processRunning(pid)).toBe(!exited);
       expect(existsSync(join(scratch, 'second'))).toBe(false);
       const summary = readJsonRecord(join(evidence, 'summary.json'));
       const manifest = readJsonRecord(join(evidence, 'manifest.json'));
@@ -8634,8 +8735,9 @@ describe('verify-stendar runner process release', () => {
         expect(report).toMatchObject({
           result: 'failed',
           cleanup: 'unresolved-launch',
-          leftRunning: [pid],
+          leftRunning: exited ? [] : [pid],
         });
+        if (exited) expect(report.cleanupDetail).not.toContain('End that process');
         expect(report.cleanupDetail).toEqual(
           matching.stringContaining(
             failure === 'exited wrapper'
