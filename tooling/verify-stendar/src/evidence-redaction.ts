@@ -79,7 +79,7 @@ export function inspectAndRedactEvidence(
       const redacted = forbiddenEvidenceMaterial(sanitized) === undefined ? sanitized : replacement;
       if (redacted === text) continue;
       onLeak(name);
-      if (!redactEvidenceFile(path, file, redacted)) onFailure(name);
+      if (!redactEvidenceFile(path, file, redacted, known.has(name))) onFailure(name);
     } catch {
       onFailure(name);
     }

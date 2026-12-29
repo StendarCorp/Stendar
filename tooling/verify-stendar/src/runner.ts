@@ -80,6 +80,7 @@ import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-drive
 import { inheritedProcessEnvironment } from './process-environment.js';
 import {
   cliCompileCache,
+  createEvidenceWriter,
   createRunSecrets,
   createScenarioTools,
   definedEnvironment,
@@ -2083,10 +2084,9 @@ function scenarioTools(
 ): ScenarioContext {
   return {
     ...context,
-    writeEvidence: (name, body) => {
-      context.writeEvidence(name, body);
+    writeEvidence: createEvidenceWriter(context.evidenceRoot, (name) => {
       owners.set(name, owner);
-    },
+    }),
   };
 }
 

@@ -10,7 +10,7 @@ import {
   unlinkSync,
   type Stats,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   nodeStateFileSystem,
@@ -94,10 +94,16 @@ function overwrite(path: string, file: Stats, contents: string): 'confirmed' | '
   }
 }
 
-function destination(path: string, original: Stats | undefined) {
+function destination(path: string, original?: Stats) {
   let expected = original;
-  const replace = (contents: string) => {
+  let inspected = original !== undefined;
+  let directoryPending = false;
+  const replace = (contents: string): boolean => {
     try {
+      if (!inspected) {
+        expected = current(path);
+        inspected = true;
+      }
       checkIdentity(expected, current(path));
       let staged: ReturnType<typeof openOutput> | undefined;
       const result = replaceStateFileSync(
@@ -110,11 +116,13 @@ function destination(path: string, original: Stats | undefined) {
             checkIdentity(expected, current(to));
             nodeStateFileSystem.renameSync(from, to);
             expected = next;
+            directoryPending = true;
           },
         },
       );
       using output = staged;
       if (result.kind !== 'replaced' || !output) return false;
+      directoryPending = false;
       checkIdentity(expected, checkFile(fstatSync(output.fd)));
       checkIdentity(expected, current(path));
       return true;
@@ -122,15 +130,31 @@ function destination(path: string, original: Stats | undefined) {
       return false;
     }
   };
-  const correct = (contents: string): 'confirmed' | 'unconfirmed' => {
-    if (expected && expected !== original && overwrite(path, expected, contents) === 'confirmed')
-      return 'confirmed';
-    if (replace(contents)) return 'confirmed';
-    if (expected && overwrite(path, expected, contents) === 'confirmed') return 'confirmed';
+
+  const rewrite = (contents: string): boolean => {
+    if (!expected || overwrite(path, expected, contents) !== 'confirmed') return false;
+    if (!directoryPending) return true;
     try {
-      if (expected && expected !== original) {
+      const dir = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
+      try {
+        fsyncSync(dir);
+      } finally {
+        closeSync(dir);
+      }
+      directoryPending = false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const correct = (contents: string, owned = true): 'confirmed' | 'unconfirmed' => {
+    if (rewrite(contents) || replace(contents) || rewrite(contents)) return 'confirmed';
+    try {
+      if (owned && expected) {
         checkIdentity(expected, current(path));
         if (readFileSync(path, 'utf8') === contents) return 'unconfirmed';
+        checkIdentity(expected, current(path));
         unlinkSync(path);
         expected = undefined;
       }
@@ -139,24 +163,22 @@ function destination(path: string, original: Stats | undefined) {
     }
     return 'unconfirmed';
   };
-  const redact = (contents: string) =>
-    replace(contents) ||
-    (expected !== undefined && overwrite(path, expected, contents) === 'confirmed');
-  return { replace, correct, redact };
+  return { replace, correct };
 }
 
-export function redactEvidenceFile(path: string, file: Stats, contents: string): boolean {
+export function redactEvidenceFile(
+  path: string,
+  file: Stats,
+  contents: string,
+  owned: boolean,
+): boolean {
   const saved = destination(path, checkFile(file));
-  return saved.redact(contents);
+  return saved.replace(contents) || saved.correct(contents, owned) === 'confirmed';
 }
 
 export function publishReport(root: string, name: string, contents: string) {
-  const path = join(root, name);
-  try {
-    if (basename(name) !== name) throw new Error(denied);
-    const saved = destination(path, current(path));
-    return { published: saved.replace(contents), correct: saved.correct };
-  } catch {
+  if (basename(name) !== name || name === '.' || name === '..')
     return { published: false, correct: () => 'unconfirmed' as const };
-  }
+  const saved = destination(join(root, name));
+  return { published: saved.replace(contents), correct: saved.correct };
 }

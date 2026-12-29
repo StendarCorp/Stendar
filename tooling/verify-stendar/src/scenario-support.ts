@@ -92,7 +92,10 @@ export function verdict(id: string, failures: readonly string[]): InvariantResul
   return failures.length === 0 ? passed(id) : failed(id, failures.join('; '));
 }
 
-function createEvidenceWriter(evidenceRoot: string): (name: string, body: string) => void {
+export function createEvidenceWriter(
+  evidenceRoot: string,
+  record?: (name: string) => void,
+): (name: string, body: string) => void {
   return (name, body) => {
     if (!evidenceNamePattern.test(name)) {
       throw new Error('evidence file name rejected');
@@ -101,6 +104,7 @@ function createEvidenceWriter(evidenceRoot: string): (name: string, body: string
     if (resolve(dirname(path)) !== resolve(evidenceRoot)) {
       throw new Error('evidence path rejected');
     }
+    record?.(name);
     writeEvidenceFile(path, body.endsWith('\n') ? body : `${body}\n`);
   };
 }
