@@ -321,7 +321,9 @@ function confirmedExit(pid: number, report?: LaunchReport): boolean {
 function newCliProcess(
   previous: ReadDaemonRunRecord,
   current: ReadDaemonRunRecord,
+  report: LaunchReport,
 ): LaunchedDaemonRunRecord | undefined {
+  if (current.kind === 'unreadable') return report.note('unreadableRecord');
   if (current.kind !== 'present' || !('pid' in current.record)) return undefined;
   if (
     previous.kind === 'present' &&
@@ -1397,7 +1399,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       const after = readCliRecord(directory);
       if (after.kind === 'present' && 'pid' in after.record) pids.add(after.record.pid);
       if (launch) {
-        const fresh = newCliProcess(previous, after);
+        const fresh = newCliProcess(previous, after, report);
         const repeatedSetup =
           !fresh &&
           args[0] === 'setup' &&
@@ -1571,7 +1573,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
               report.note('nestedCleanup');
             else pids.clear();
           } else {
-            const fresh = newCliProcess(previous, after);
+            const fresh = newCliProcess(previous, after, report);
             if (!fresh) {
               state.blockLaunches();
               report.note('missingRecord');
@@ -2017,7 +2019,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             join(run.evidenceRoot, group.logName),
           );
         } finally {
-          launched = newCliProcess(previous, readCliRecord(directory));
+          const after = readCliRecord(directory);
+          launched = newCliProcess(previous, after, report);
+          if (!launched && after.kind !== 'unreadable' && report.exitStatus !== undefined)
+            report.note('missingRecord');
           pendingPid = launched?.pid;
           state.unresolved = launched?.end.kind !== 'started';
           if (launched?.end.kind === 'failed_to_start' && confirmedExit(launched.pid, report)) {

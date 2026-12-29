@@ -38,6 +38,7 @@ const launchIssues = {
   commandFailure: 'The verifier could not complete command processing',
   spawn: 'The verifier could not spawn the daemon',
   previousRecord: 'The previous daemon record is unreadable',
+  unreadableRecord: 'The new daemon record is unreadable',
   startup: 'The verifier could not confirm daemon startup',
   admission: 'The namespace launcher did not deliver the admission connection',
   admissionCleanup: 'The verifier could not remove the admission socket',

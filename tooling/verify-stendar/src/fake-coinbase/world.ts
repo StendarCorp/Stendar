@@ -314,7 +314,9 @@ export const openFakeCoinbaseWorld = async (input: {
   if (signal.aborted) throw stoppedBeforeListening();
   let log: ReturnType<typeof openEvidenceLog>;
   try {
-    log = openEvidenceLog(input.logPath);
+    log = openEvidenceLog(input.logPath, (cause) => {
+      throw exchangeError('the fake Coinbase exchange could not close the exchange log', cause);
+    });
   } catch (cause) {
     throw exchangeError('the fake Coinbase exchange could not open the exchange log', cause);
   }
