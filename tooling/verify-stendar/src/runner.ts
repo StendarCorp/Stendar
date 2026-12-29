@@ -1227,7 +1227,7 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
 function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const { state, signal } = run;
   let current: string | undefined;
-  let rejectedSetup: Error | undefined;
+  let rejectedLaunch: Error | undefined;
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
   let owner: ScenarioModule | undefined;
@@ -1243,7 +1243,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   const invoke = (action: () => Promise<readonly InvariantResult[]>) => {
     running = phaseChildren.run({ signal: phase.signal, children }, action);
     return running.catch((cause: unknown) => {
-      if (rejectedSetup) failures.set(rejectedSetup.message, rejectedSetup);
+      if (rejectedLaunch) failures.set(rejectedLaunch.message, rejectedLaunch);
       throw cause;
     });
   };
@@ -1372,7 +1372,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           if (missing && report.exitStatus !== undefined) report.note('missingRecord');
           if (unconfirmed) report.note('nestedCleanup');
         }
-        if (args[0] === 'setup' && result && rejected) rejectedSetup = report.failure();
+        if (result && rejected) rejectedLaunch = report.failure();
         if (result && report.failed && (!rejected || missing || unconfirmed)) {
           const failure = report.failure();
           failures.set(failure.message, failure);
@@ -1569,7 +1569,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     children = new Set();
     running = undefined;
     settling = undefined;
-    rejectedSetup = undefined;
+    rejectedLaunch = undefined;
     failures.clear();
   };
   const drain = async () => {
@@ -1601,10 +1601,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     };
     await Promise.all([...Array.from(children, drainChild), Promise.allSettled(commands)]);
     await pending?.catch(() => undefined);
-    if (installedStop) {
-      await installedStop();
-      if (running) await waitForWalkthrough(running);
-    }
+    if (installedStop) await installedStop();
+    if (running && run.entrypoints.installedRelease) await waitForWalkthrough(running);
     if (current !== undefined) {
       try {
         await execute({ installation: current, args: ['daemon', 'stop'] });
@@ -1613,7 +1611,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       }
     }
     if (failures.size === 0) return undefined;
-    if (rejectedSetup) failures.set(rejectedSetup.message, rejectedSetup);
+    if (rejectedLaunch) failures.set(rejectedLaunch.message, rejectedLaunch);
     const detail = [...failures.keys()].join('. ');
     if (incompleteCleanup(state) !== undefined) state.cleanupDetails.add(detail);
     return detail;
@@ -2063,6 +2061,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       const commands = phaseCommands(run, group);
       let closing = false;
       let restarting: Promise<void> | undefined;
+      let initiallyReady = false;
       const daemon = yield* Effect.acquireRelease(
         Effect.tryPromise({
           try: async () => {
@@ -2079,6 +2078,12 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           Effect.tryPromise({
             try: async () => {
               closing = true;
+              if (signal.aborted && !initiallyReady) {
+                slot.report.note('readinessInterrupted');
+                const detail = slot.report.failure().message;
+                for (const scenario of group.scenarios)
+                  failScenario(scenario, detail, run.scenarioResults, true);
+              }
               const drained = commands.close();
               try {
                 await restarting;
@@ -2115,6 +2120,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         try: () => waitForReady(daemon, startupTimeoutMs, input.startupIntervalMs ?? 250, signal),
         catch: (cause) => cause,
       });
+      initiallyReady = daemon.ready;
       if (!daemon.ready) {
         if (group.kind === 'verification-entry')
           return yield* Effect.fail(

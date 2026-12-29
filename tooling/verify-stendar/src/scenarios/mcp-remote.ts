@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -476,28 +476,33 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     `stendar-mcp-http-${remoteName}.service`,
   );
 
-  const add = await cli([
-    'add',
-    remoteName,
-    '--output-fd',
-    '1',
-    '--allowed-host',
-    'agent.example.com',
-    '--service',
-  ]);
-  for (const token of printedTokens(add.stdout)) context.rememberSecret(token);
-  const tokenFile = observedTokenFile(tokenPath);
-  const serviceUnit = existsSync(unitPath) ? readFileSync(unitPath, 'utf8') : undefined;
-  const doctor = await context.runProductWithInput({
-    command: context.cli.command,
-    args: [...context.cli.args, 'doctor', '--automation'],
-    environment: { ...bindings, HOME: home },
-    input: `${context.passphrase}\n`,
-  });
+  if (lstatSync(unitPath, { throwIfNoEntry: false }))
+    return notReached('The MCP service unit already exists');
   const failures: string[] = [];
   let server: RunningServer | undefined;
   let observation: McpRemoteObservation | undefined;
+  let createdUnit: Stats | undefined;
   try {
+    const add = await cli([
+      'add',
+      remoteName,
+      '--output-fd',
+      '1',
+      '--allowed-host',
+      'agent.example.com',
+      '--service',
+    ]).finally(() => {
+      createdUnit = lstatSync(unitPath, { throwIfNoEntry: false });
+    });
+    for (const token of printedTokens(add.stdout)) context.rememberSecret(token);
+    const tokenFile = observedTokenFile(tokenPath);
+    const serviceUnit = createdUnit?.isFile() ? readFileSync(unitPath, 'utf8') : undefined;
+    const doctor = await context.runProductWithInput({
+      command: context.cli.command,
+      args: [...context.cli.args, 'doctor', '--automation'],
+      environment: { ...bindings, HOME: home },
+      input: `${context.passphrase}\n`,
+    });
     server = await startServer({
       launcher: join(release.bin, 'stendar-mcp-http'),
       cwd: context.root,
@@ -537,7 +542,12 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
       doctor,
     };
   } catch (error) {
-    const detail = failureDetail(error, 'stendar-mcp-http could not be driven');
+    const detail = failureDetail(
+      error,
+      context.signal.aborted
+        ? 'MCP remote verification was interrupted'
+        : 'stendar-mcp-http could not be driven',
+    );
     failures.push(detail);
     try {
       context.writeEvidence(artifacts.server, server?.log() ?? detail);
@@ -551,7 +561,16 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
       failures.push('The verifier could not confirm MCP server shutdown');
     }
     try {
-      rmSync(unitPath, { force: true });
+      const remaining = lstatSync(unitPath, { throwIfNoEntry: false });
+      if (remaining) {
+        if (
+          createdUnit?.isFile() &&
+          remaining.dev === createdUnit.dev &&
+          remaining.ino === createdUnit.ino
+        )
+          rmSync(unitPath, { force: true });
+        else failures.push('The verifier could not remove the MCP service unit');
+      }
     } catch {
       failures.push('The verifier could not remove the MCP service unit');
     }

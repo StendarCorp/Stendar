@@ -49,6 +49,7 @@ const launchIssues = {
   installationReadiness: 'the daemon in its own installation did not reach nonce-bound liveness',
   namespaceReadiness:
     'the daemon in the fake Coinbase namespace did not reach nonce-bound liveness',
+  readinessInterrupted: 'Initial daemon readiness was interrupted',
   replacementReadiness: 'replacement daemon did not reach nonce-bound liveness',
 } as const;
 
