@@ -21,7 +21,12 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { generateKeyPairSync } from 'node:crypto';
 
-import { daemonRunRecordPath, readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import {
+  daemonRunRecordPath,
+  readDaemonRunRecord,
+  writeDaemonRunRecord,
+  readHostBootIdentity,
+} from '@stendar/client-protocol/installation';
 import * as processes from '@stendar/control/resources/process-signal';
 import { openVenueStore } from '@stendar/verification-venue';
 import {
@@ -1556,6 +1561,113 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it.each(
+    ['release-install', 'quick-start'].flatMap((name) =>
+      [false, true].map((survives) => ({ name, survives })),
+    ),
+  )(
+    'keeps the final stop for the installed $name home through cancellation, survives $survives',
+    async ({ name, survives }) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const command = join(evidence, 'stop');
+      const called = join(evidence, 'called');
+      const controller = new AbortController();
+      const scenarioModule = productionScenarios.find((item) => item.name === name);
+      const mutation = scenarioModule?.phases.mutation;
+      if (!scenarioModule || !mutation) throw new Error('installed walkthrough missing');
+      const original = readFileSync(release.program, 'utf8');
+      writeFileSync(
+        release.program,
+        [
+          '#!/bin/sh',
+          'version=0.1.0-beta.7',
+          'root="$HOME/.local/share/stendar"',
+          'target="$root/releases/$version"',
+          'case "$1" in',
+          '  --version) echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
+          '  install)',
+          '    mkdir -p "$target/bin" "$HOME/.local/bin"',
+          '    ln -sfn "$target" "$root/current"',
+          '    for name in stendar stendar-mcp-stdio stendar-mcp-http; do',
+          '      cp "$0" "$target/bin/$name"',
+          '      ln -sfn "$root/current/bin/$name" "$HOME/.local/bin/$name"',
+          '    done',
+          '    echo "Add $HOME/.local/bin to PATH" >&2',
+          `    echo '{"kind":"installed"}'; exit 0 ;;`,
+          '  daemon) if [ "$2" = stop ]; then',
+          '    echo "$HOME" >> ' + JSON.stringify(called),
+          survives ? '    exit 0' : '    touch ' + JSON.stringify(command),
+          '    sleep 0.4; exit 0',
+          '  fi ;;',
+          'esac',
+          original,
+        ].join('\n'),
+      );
+      let child: ChildProcess | undefined;
+      const home = join(scratch, name === 'release-install' ? 'release-home' : 'quick-start-home');
+      const interruptSetup = async (): Promise<never> => {
+        child = spawn(
+          process.execPath,
+          [
+            '-e',
+            "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync(process.argv[1]))process.exit(0)},10);setTimeout(()=>process.exit(1),15000)",
+            command,
+          ],
+          { stdio: 'ignore' },
+        );
+        const identity = child.pid === undefined ? undefined : recordProcess(child.pid);
+        if (!identity) throw new Error('fixture child missing');
+        remember(identity.pid);
+        writeDaemonRunRecord(join(home, '.local', 'state', 'stendar'), {
+          version: 'daemon-process.v1',
+          boot: readHostBootIdentity(),
+          pid: identity.pid,
+          startTimeTicks: identity.startTime,
+          startedAt: new Date().toISOString(),
+          end: { kind: 'started' },
+        });
+        controller.abort();
+        throw new Error('interrupted after setup');
+      };
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        signal: controller.signal,
+        scenarios: [
+          {
+            ...scenarioModule,
+            phases: {
+              mutation: (context) =>
+                mutation({
+                  ...context,
+                  runTerminal: (input) =>
+                    input.args[0] === 'setup' ? interruptSetup() : context.runTerminal(input),
+                  runProductWithInput: (input) =>
+                    input.args[0] === 'setup'
+                      ? interruptSetup()
+                      : context.runProductWithInput(input),
+                }),
+            },
+          },
+        ],
+      });
+      expect(child?.pid).toBeDefined();
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(called)).toBe(true);
+      expect(readFileSync(called, 'utf8')).toBe(home + '\n');
+      expect(processRunning(Number(child?.pid))).toBe(survives);
+      expect(result.summary.cleanup).toBe(survives ? 'left-running' : 'released');
+      expect(result.summary.leftRunning).toEqual(survives ? [child?.pid] : undefined);
+      if (survives) {
+        expect(result.summary.cleanupDetail).toContain('Installed home stop exited 0');
+        expect(readJsonRecord(join(evidence, 'manifest.json')).leftRunning).toEqual([child?.pid]);
+      }
+    },
+  );
+
   it.each(['nested stop', 'replacement'])(
     'finishes cancellation reports when the stalled %s command cannot be stopped',
     { timeout: 30_000 },
@@ -2274,6 +2386,7 @@ describe('verify-stendar installed build', () => {
       if (existsSync(pidFile)) remember(readPid(pidFile));
       expect(result.exitCode).toBe(1);
       expect(existsSync(pidFile)).toBe(false);
+      if (installedBin) expect(JSON.stringify(result.summary)).not.toContain(installedBin);
       expect(result.summary.scenarios).toEqual([
         {
           name: 'alpha',
@@ -4236,6 +4349,33 @@ describe('verify-stendar verification launch groups', () => {
     }
   });
 
+  it.each(['reserved', 'missing release'])(
+    'replaces a stale pass on early refusal for %s',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pid = join(evidence, 'launch');
+      const owner = scenario('owner', ['owner'], async () => [passed('owner')]);
+      const stale = join(evidence, 'owner.result.json');
+      writeFileSync(stale, JSON.stringify({ name: 'owner', invariants: [passed('owner')] }));
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        ...(fault === 'missing release'
+          ? { build: 'installed' as const, installedBin: temporaryDirectory() }
+          : {}),
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pid },
+        scenarios: [{ ...owner, artifacts: fault === 'reserved' ? ['owner.result.json'] : [] }],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(existsSync(pid)).toBe(false);
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain(
+        fault === 'reserved' ? 'reserved evidence artifact' : 'STENDAR_VERIFY_INSTALLED_BIN',
+      );
+      expectLaunchReports(evidence, 'owner', 'owner', detail, [scratch]);
+    },
+  );
+
   it('rejects a declared artifact reserved for a runner report before launch', () => {
     const owner = scenario('owner', ['owner'], async () => [passed('owner')]);
     expect(scenarioDeclarationFailures([{ ...owner, artifacts: ['owner.result.json'] }])).toEqual([
@@ -4608,11 +4748,16 @@ describe('verify-stendar verification launch groups', () => {
     }
   });
 
-  it.each([true, false])(
-    'allows another mount only after a failed opening was cleaned up, stubborn front %s',
-    async (stubborn) => {
+  it.each(['stubborn', 'cooperative', 'unannounced wrapper'])(
+    'allows another mount only after a failed opening was cleaned up, %s',
+    async (mode) => {
+      const wrapper = mode === 'unannounced wrapper';
+      const stubborn = mode === 'stubborn';
+      const unresolved = stubborn || wrapper;
       const evidence = temporaryDirectory();
       const pidFile = join(evidence, 'front.pid');
+      const launcher = join(evidence, 'wrapper.sh');
+      writeFileSync(launcher, '"$@" </dev/null &\nread line\nexit 0\n');
       const programPath = join(evidence, 'front.mjs');
       writeFileSync(
         programPath,
@@ -4642,7 +4787,7 @@ describe('verify-stendar verification launch groups', () => {
           ],
         },
         {
-          capability: () => ({ kind: 'available', elevate: [] }),
+          capability: () => ({ kind: 'available', elevate: wrapper ? ['/bin/sh', launcher] : [] }),
           open: async (input) => {
             attempts++;
             if (attempts > 1) throw new Error('private exchange error');
@@ -4667,17 +4812,24 @@ describe('verify-stendar verification launch groups', () => {
         },
       );
       const pid = readPid(pidFile);
-      expect(processRunning(pid)).toBe(stubborn);
+      expect(processRunning(pid)).toBe(unresolved);
       expect(result.exitCode).toBe(1);
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
-      expect(attempts).toBe(stubborn ? 1 : 2);
-      expect(result.summary.cleanup).toBe(stubborn ? 'unresolved-launch' : 'released');
+      expect(attempts).toBe(unresolved ? 1 : 2);
+      expect(result.summary.cleanup).toBe(unresolved ? 'unresolved-launch' : 'released');
       if (stubborn) expect(result.summary.leftRunning).toContain(pid);
+      if (wrapper) {
+        expect(result.summary.leftRunning).toEqual([]);
+        const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+        expect(detail).toContain('stopped before the fake Coinbase exchange listened');
+        expect(detail).toContain('could not confirm exchange process exit');
+        expectLaunchReports(evidence, 'first', 'first', detail, [launcher]);
+      }
       expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
-        includedInEvidence: stubborn ? null : false,
+        includedInEvidence: unresolved ? null : false,
       });
       expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
-        stubborn ? 'incomplete daemon cleanup' : 'the fake Coinbase exchange did not open',
+        unresolved ? 'incomplete daemon cleanup' : 'the fake Coinbase exchange did not open',
       );
       for (const file of ['summary.json', 'manifest.json', 'second.result.json'])
         expect(readFileSync(join(evidence, file), 'utf8')).not.toContain('private exchange error');
@@ -6240,6 +6392,42 @@ describe('verify-stendar afterStop phase', () => {
     },
   );
 
+  it('allows offline commands in afterStop once release is confirmed', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    let read: string | undefined;
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      scenarios: [
+        {
+          ...verificationScenario('owned', ['before', 'after'], async () => []),
+          phases: {
+            mutation: async (context) => {
+              writeFileSync(join(context.scratchRoot, 'snapshot'), 'completed');
+              return [passed('before')];
+            },
+            afterStop: async (context) => {
+              const result = await context.runProduct(process.execPath, [
+                '-e',
+                "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+                join(context.scratchRoot, 'snapshot'),
+              ]);
+              read = result.stdout;
+              return [passed('after')];
+            },
+          },
+        },
+      ],
+    });
+    expect(read).toBe('completed');
+    expect(result.exitCode).toBe(0);
+    expect(result.summary.cleanup).toBe('released');
+    expect(readJsonRecord(join(evidence, 'owned.result.json')).invariants).toEqual([
+      passed('before'),
+      passed('after'),
+    ]);
+  });
+
   it('does not run afterStop while the daemon ignores SIGTERM, and fails the invariants afterStop would have proved', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
@@ -6251,8 +6439,12 @@ describe('verify-stendar afterStop phase', () => {
       scenarios: [
         {
           ...verificationScenario('owned', ['owned-mutated', 'owned-stopped'], async () => []),
+          artifacts: ['mutation.json', 'custody.json'],
           phases: {
-            mutation: async () => [passed('owned-mutated')],
+            mutation: async (context) => {
+              context.writeEvidence('mutation.json', '{}');
+              return [passed('owned-mutated')];
+            },
             afterStop: async () => {
               ran = true;
               return [passed('owned-stopped')];
@@ -6269,6 +6461,14 @@ describe('verify-stendar afterStop phase', () => {
     expect(ran).toBe(false);
     expect(result.exitCode).toBe(1);
     expect(result.summary.cleanup).toBe('left-running');
+    const detail =
+      'the scenario daemon was still running when afterStop was due. missing evidence artifact custody.json';
+    expectLaunchReports(evidence, 'owned', 'owned-stopped', detail, [scratch]);
+    expect(readJsonRecord(join(evidence, 'manifest.json')).invariants).toContainEqual(
+      passed('owned-mutated'),
+    );
+    expect(existsSync(join(evidence, 'mutation.json'))).toBe(true);
+    expect(existsSync(join(evidence, 'custody.json'))).toBe(false);
     expect(result.summary.scenarios).toEqual([
       {
         name: 'owned',
@@ -6277,7 +6477,7 @@ describe('verify-stendar afterStop phase', () => {
           {
             id: 'owned-stopped',
             status: 'failed',
-            detail: 'the scenario daemon was still running when afterStop was due',
+            detail,
           },
         ],
       },
