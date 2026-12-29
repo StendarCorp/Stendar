@@ -3780,15 +3780,16 @@ describe('verify-stendar runner process release', () => {
     const scratch = temporaryDirectory();
     const front = join(evidence, 'front.mjs');
     const pidFile = join(evidence, 'front.pid');
+    const elevate = join(evidence, 'elevate.sh');
+    writeFileSync(
+      elevate,
+      'if [ "$1" = kill ]; then echo "private stop command output" >&2; exit 1; fi\nexec "$@"\n',
+    );
     writeFileSync(
       front,
       `
       import { readFileSync, writeFileSync } from 'node:fs';
       import { createServer } from 'node:tls';
-      if (process.argv[2] === 'kill') {
-        process.stderr.write('private stop command output');
-        process.exit(1);
-      }
       const config = JSON.parse(readFileSync(process.argv.at(-1)));
       const server = createServer({
         key: readFileSync(config.privateKeyPath),
@@ -3819,10 +3820,11 @@ describe('verify-stendar runner process release', () => {
         ],
       },
       {
-        capability: () => ({ kind: 'available', elevate: [process.execPath, front] }),
+        capability: () => ({ kind: 'available', elevate: ['/bin/sh', elevate] }),
         open: async (input) => {
           const world = await openFakeCoinbaseWorld({
             ...input,
+            programPath: front,
             port: 0,
             stopDeadlineMilliseconds: 200,
           });
@@ -3861,7 +3863,9 @@ describe('verify-stendar runner process release', () => {
         cleanup: 'unresolved-launch',
         leftRunning: [pid],
       });
-      expect(report.cleanupDetail).toEqual(matching.stringContaining('stop command failed'));
+      expect(report.cleanupDetail).toEqual(
+        matching.stringContaining('stop command failed with exit code 1'),
+      );
       expect(JSON.stringify(report)).not.toContain('private stop command output');
     }
     for (const [name, id] of [

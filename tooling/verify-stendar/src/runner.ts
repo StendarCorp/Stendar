@@ -71,13 +71,10 @@ import {
   type HostRedirectCapability,
 } from './fake-coinbase/privilege.js';
 import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
-import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
+import { exchangeError, exchangeReport } from './fake-coinbase/helper.js';
+import { namespaceDaemonLaunch, namespaceExitDetail } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
-import {
-  openFakeCoinbaseWorld,
-  exchangeReport,
-  type FakeCoinbaseWorld,
-} from './fake-coinbase/world.js';
+import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
 import { productionScenarios } from './scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from './terminal-driver.js';
@@ -1289,23 +1286,21 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             `${launched.stdout}${launched.stderr}`,
             { mode: 0o600 },
           );
-          if (launched.status !== 0) {
-            throw new Error(
-              `the fake Coinbase namespace launcher exited ${String(launched.status)}: ${launched.stderr.trim()}`,
-            );
-          }
+          if (launched.status !== 0) throw exchangeError(namespaceExitDetail(launched.status));
           const pid = Number(readFileSync(pidFile, 'utf8').trim());
           if (!Number.isSafeInteger(pid) || pid <= 0) {
-            throw new Error('the namespace launcher recorded no daemon pid');
+            throw exchangeError('the namespace launcher recorded no daemon pid');
           }
           pendingPid = pid;
           const startTime = await waitForStartTime(pid, start.signal, readStartTime);
           if (!present(startTime)) {
-            throw new Error('daemon start time was not proved');
+            throw exchangeError('daemon start time was not proved');
           }
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
           if (entry === undefined) {
-            throw new Error('the daemon in the mount namespace does not run the expected entry');
+            throw exchangeError(
+              'the daemon in the mount namespace does not run the expected entry',
+            );
           }
           if (connected !== undefined) {
             admission = admitThroughDescriptor(await connected);
@@ -1414,10 +1409,23 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               const daemon = await launchInNamespace(startupNonce, start);
               state.unresolved = false;
               return daemon;
-            } catch (error) {
-              if (state.unresolved && group.namespace)
-                await reconcileNamespace(group.namespace.directory, startupNonce);
-              throw error;
+            } catch (cause) {
+              const detail =
+                exchangeReport(cause)?.detail ??
+                'the fake Coinbase namespace launcher could not run';
+              if (state.unresolved && group.namespace) {
+                try {
+                  await reconcileNamespace(group.namespace.directory, startupNonce);
+                } catch (cleanup) {
+                  const failure = new AggregateError(
+                    [cause, cleanup],
+                    `${detail}. The verifier could not confirm daemon cleanup`,
+                    { cause },
+                  );
+                  throw failure;
+                }
+              }
+              throw new Error(detail, { cause });
             }
           case 'verification-entry':
             return launchVerificationEntry(startupNonce, start);
@@ -1829,7 +1837,7 @@ function runProgram(
             if (report?.pids) unresolvedFront(report);
             failScenario(
               scenario,
-              report?.detail ?? 'the fake Coinbase exchange did not open: ' + causeMessage(cause),
+              report?.detail ?? 'the fake Coinbase exchange did not open',
               scenarioResults,
               true,
             );

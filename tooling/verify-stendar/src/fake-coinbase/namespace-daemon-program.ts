@@ -10,22 +10,18 @@ import {
   readConfigurationFile,
 } from './configuration.js';
 import { dropPrivileges } from './privilege.js';
+import { namespaceFailure } from './namespace-daemon.js';
 
-const usageExit = 64;
-const mountExit = 71;
-const resolutionExit = 72;
-const launchExit = 73;
-const clockExit = 74;
 const systemHostsPath = '/etc/hosts';
 
-function refuse(code: number, detail: string): never {
+function refuse(failure: { status: number; detail: string }, detail = failure.detail): never {
   process.stderr.write(`${detail}\n`);
-  process.exit(code);
+  process.exit(failure.status);
 }
 
 const [planPath] = process.argv.slice(2);
 if (planPath === undefined) {
-  refuse(usageExit, 'the namespace daemon launcher needs a plan path');
+  refuse(namespaceFailure.usage);
 }
 
 const plan = readConfigurationFile({
@@ -36,28 +32,20 @@ const plan = readConfigurationFile({
 
 const disagreement = clockDisagreement({ plannedAt: plan.plannedAt, now: Date.now() });
 if (disagreement !== undefined) {
-  refuse(clockExit, `the namespace daemon launcher will not start: ${disagreement}`);
+  refuse(namespaceFailure.clock, `the namespace daemon launcher will not start: ${disagreement}`);
 }
 
 const mounted = spawnSync('mount', ['--bind', plan.hostsFile, systemHostsPath], {
-  encoding: 'utf8',
+  stdio: 'ignore',
 });
-if (mounted.status !== 0) {
-  refuse(
-    mountExit,
-    `binding ${plan.hostsFile} over ${systemHostsPath} in the mount namespace failed: ${mounted.stderr?.trim() ?? String(mounted.error?.message)}`,
-  );
-}
+if (mounted.status !== 0) refuse(namespaceFailure.mount);
 
 dropPrivileges({ uid: plan.uid, gid: plan.gid });
 
 for (const host of plan.loopbackHosts) {
   const resolved = await lookup(host).catch(() => undefined);
   if (resolved?.address !== plan.loopbackAddress) {
-    refuse(
-      resolutionExit,
-      `${host} resolves to ${resolved?.address ?? 'nothing'} inside the mount namespace, expected ${plan.loopbackAddress}`,
-    );
+    refuse(namespaceFailure.resolution);
   }
 }
 
@@ -89,7 +77,7 @@ const child = spawn(plan.command, [...plan.args], {
 });
 child.unref();
 if (child.pid === undefined || child.pid === 0) {
-  refuse(launchExit, `${plan.command} did not start inside the mount namespace`);
+  refuse(namespaceFailure.launch);
 }
 writeFileSync(plan.pidFile, `${child.pid}\n`, { mode: 0o600 });
 admission?.destroy();

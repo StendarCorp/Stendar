@@ -15,6 +15,9 @@ export function reportExchangeFailure(failure: Error, pids?: readonly number[]):
   return failure;
 }
 
+export const exchangeError = (detail: string, cause?: unknown) =>
+  reportExchangeFailure(new Error(detail, { cause }));
+
 export async function runExchangeHelper(
   operation: 'certificate preparation' | 'stop command',
   command: string,

@@ -12,7 +12,12 @@ import { join } from 'node:path';
 import { connect } from 'node:tls';
 
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
-import { exchangeReport, reportExchangeFailure, runExchangeHelper } from './helper.js';
+import {
+  exchangeError,
+  exchangeReport,
+  reportExchangeFailure,
+  runExchangeHelper,
+} from './helper.js';
 import {
   coinbaseLoopbackHosts,
   fakeCoinbaseLiveHosts,
@@ -27,8 +32,8 @@ const listeningTimeoutMilliseconds = 20_000;
 const probeTimeoutMilliseconds = 10_000;
 const stopTimeoutMilliseconds = 10_000;
 
-const frontError = (detail: string, cause?: unknown) =>
-  reportExchangeFailure(new Error(detail, { cause }));
+const stoppedBeforeListening = () =>
+  exchangeError('the run stopped before the fake Coinbase exchange listened');
 
 export interface FakeCoinbaseWorld {
   readonly port: number;
@@ -73,21 +78,21 @@ const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<Lis
     };
     const onExit = (code: number | null) => {
       settle(() =>
-        reject(frontError(`the fake Coinbase exchange exited ${String(code)} before it listened`)),
+        reject(
+          exchangeError(`the fake Coinbase exchange exited ${String(code)} before it listened`),
+        ),
       );
     };
     const onError = (cause: Error) => {
-      settle(() => reject(frontError('the fake Coinbase exchange could not be started', cause)));
+      settle(() => reject(exchangeError('the fake Coinbase exchange could not be started', cause)));
     };
     const deadline = setTimeout(() => {
       settle(() =>
-        reject(frontError('the fake Coinbase exchange did not announce a listening port')),
+        reject(exchangeError('the fake Coinbase exchange did not announce a listening port')),
       );
     }, listeningTimeoutMilliseconds);
     const onAbort = () => {
-      settle(() =>
-        reject(frontError('the run stopped before the fake Coinbase exchange listened')),
-      );
+      settle(() => reject(stoppedBeforeListening()));
     };
     const settle = (finish: () => void) => {
       clearTimeout(deadline);
@@ -130,7 +135,7 @@ export const stopFront = async (input: {
   if (input.pid === undefined) {
     input.front.kill('SIGTERM');
     if (await frontExited()) return;
-    throw frontError(
+    throw exchangeError(
       `the fake Coinbase exchange announced no process id, and process ${String(launcherPid)}, which this run started it through, did not end after a termination signal. Find the process that holds the HTTPS port and end it.`,
     );
   }
@@ -146,13 +151,13 @@ export const stopFront = async (input: {
   } catch (cause) {
     const report = exchangeReport(cause);
     if (report?.pids) throw cause;
-    throw frontError(
+    throw exchangeError(
       `the fake Coinbase exchange ${report?.detail ?? 'stop command failed'} for process ${String(input.pid)}. End that process to free the HTTPS port.`,
       cause,
     );
   }
   if (!(await frontExited())) {
-    throw frontError(
+    throw exchangeError(
       `the fake Coinbase exchange did not end after a kill of process ${String(input.pid)}. End that process to free the HTTPS port.`,
     );
   }
@@ -165,7 +170,16 @@ const probeTls = async (input: {
   readonly address: string;
   readonly signal: AbortSignal;
 }): Promise<void> => {
-  input.signal.throwIfAborted();
+  const checkCancellation = () => {
+    if (!input.signal.aborted) return;
+    const error = exchangeError(
+      'the run stopped during the fake Coinbase exchange handshake',
+      input.signal.reason,
+    );
+    error.name = 'AbortError';
+    throw error;
+  };
+  checkCancellation();
   const socket = connect({
     host: input.address,
     port: input.port,
@@ -177,19 +191,17 @@ const probeTls = async (input: {
   try {
     await once(socket, 'secureConnect', { signal: AbortSignal.any([input.signal, timeout]) });
   } catch (cause) {
-    input.signal.throwIfAborted();
+    checkCancellation();
     if (timeout.aborted)
-      throw frontError(
+      throw exchangeError(
         `the fake Coinbase exchange did not finish a handshake for ${input.host}`,
         cause,
       );
-    throw frontError(`the fake Coinbase exchange refused a handshake for ${input.host}`, cause);
+    throw exchangeError(`the fake Coinbase exchange refused a handshake for ${input.host}`, cause);
   } finally {
     socket.destroy();
   }
 };
-
-export { exchangeReport };
 
 function unreleasedFront(
   front: ChildProcess,
@@ -205,11 +217,7 @@ function unreleasedFront(
   let detail = cleanup;
   if (errors.length === 2) {
     const [cause] = errors;
-    const opening =
-      exchangeReport(cause)?.detail ??
-      (cause instanceof Error && cause.name === 'AbortError'
-        ? 'the run stopped during the fake Coinbase exchange handshake'
-        : 'the fake Coinbase exchange could not open');
+    const opening = exchangeReport(cause)?.detail ?? 'the fake Coinbase exchange could not open';
     detail = `${opening}. Cleanup failed because ${cleanup}`;
   }
   const failure = new AggregateError(errors, detail, { cause: errors[0] });
@@ -238,11 +246,11 @@ export const openFakeCoinbaseWorld = async (input: {
   const signal = input.cleanupSignal
     ? AbortSignal.any([input.signal, input.cleanupSignal])
     : input.signal;
-  if (signal.aborted) throw new Error('the run stopped before the fake Coinbase exchange listened');
+  if (signal.aborted) throw stoppedBeforeListening();
   const stateDirectory = join(input.directory, 'state');
   mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
   const [firstHost = '', ...otherHosts] = fakeCoinbaseLiveHosts;
-  if (firstHost === '') throw new Error('the Coinbase connector declares no live host');
+  if (firstHost === '') throw exchangeError('the Coinbase connector declares no live host');
   const tls = await mintFakeCoinbaseTls({
     directory: input.directory,
     hosts: [firstHost, ...otherHosts],
@@ -288,7 +296,7 @@ export const openFakeCoinbaseWorld = async (input: {
     command: frontCommand,
     args: frontArguments,
   });
-  signal.throwIfAborted();
+  if (signal.aborted) throw stoppedBeforeListening();
   const logFd = openSync(input.logPath, 'a', 0o600);
   let front: ChildProcess;
   try {
