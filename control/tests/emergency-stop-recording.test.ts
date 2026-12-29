@@ -257,7 +257,7 @@ describe('recording an emergency stop', () => {
         status: 'fulfilled',
         value: {
           kind: 'stopped',
-          cancelledActionIds: [first.record.id, last.record.id].toSorted(),
+          cancelledActionIds: [last.record.id, first.record.id],
           coversUnlistedActions: true,
         },
       });
@@ -273,7 +273,7 @@ describe('recording an emergency stop', () => {
         access: {
           ...access,
           queryRows: (context, sql, parameters) => {
-            if (/^SELECT id FROM stendar_actions_records .* LIMIT \?$/u.test(sql)) {
+            if (sql.includes('AS place, id FROM stendar_actions_records')) {
               refused += 1;
               throw new Error('refused');
             }
@@ -295,7 +295,7 @@ describe('recording an emergency stop', () => {
 
       expect(await stop(harness, stopInput(human, globalScope, 'stop-key-2'))).toMatchObject({
         kind: 'stopped',
-        cancelledActionIds: waiting.map(({ record }) => record.id).toSorted(),
+        cancelledActionIds: waiting.map(({ record }) => record.id).toReversed(),
         coversUnlistedActions: false,
       });
     });
@@ -365,7 +365,7 @@ describe('recording an emergency stop', () => {
       expect(result).toMatchObject({ kind: 'stopped', coversUnlistedActions: false });
       expect(result).toHaveProperty(
         'cancelledActionIds',
-        waiting.map(({ record }) => record.id).toSorted(),
+        waiting.map(({ record }) => record.id).toReversed(),
       );
     });
   });
@@ -391,7 +391,7 @@ describe('recording an emergency stop', () => {
           ...access,
           queryRows: (context, sql, parameters) => {
             const rows = access.queryRows(context, sql, parameters);
-            if (/^SELECT id FROM stendar_actions_records .* LIMIT \?$/u.test(sql)) {
+            if (sql.includes('AS place, id FROM stendar_actions_records')) {
               looked += rows.length;
             }
             return rows;

@@ -77,6 +77,7 @@ import {
   venueA,
   venueB,
 } from './support/emergency-stop-fixtures.js';
+import { unreadableAtFirst } from './support/held-work-fixtures.js';
 import {
   actionNumbersTable as numbers,
   checkNotStopped,
@@ -106,7 +107,12 @@ const scopes: readonly EmergencyScope[] = [
 ];
 
 type Step =
-  | { readonly step: 'stop'; readonly scope: EmergencyScope; readonly cancels: boolean }
+  | {
+      readonly step: 'stop';
+      readonly scope: EmergencyScope;
+      readonly cancels: boolean;
+      readonly disturbed?: boolean;
+    }
   | { readonly step: 'resume'; readonly scope: EmergencyScope }
   | { readonly step: 'end held work'; readonly restarted: boolean }
   | { readonly step: 'propose'; readonly agent: Agent; readonly venue: Venue }
@@ -425,15 +431,13 @@ const runSequence = (steps: readonly Step[]) =>
     const endHeld = (isListed: (action: ExpectedAction) => boolean): readonly string[] => {
       if (!events.every((event) => event.readable)) return [];
       const ended = actions.filter((action) => isOpen(action) && action.numbered);
-      return ended
-        .filter(isListed)
-        .flatMap((action) => {
-          const endedFor = expectedHold(events, action)?.id;
-          if (endedFor === undefined) return [];
-          Object.assign(action, { state: 'cancelled', claim: null, endedFor });
-          return [action.id];
-        })
-        .toSorted();
+      const newestFirst = ended.filter(isListed).toReversed();
+      return newestFirst.flatMap((action) => {
+        const endedFor = expectedHold(events, action)?.id;
+        if (endedFor === undefined) return [];
+        Object.assign(action, { state: 'cancelled', claim: null, endedFor });
+        return [action.id];
+      });
     };
 
     for (const [index, step] of steps.entries()) {
@@ -449,7 +453,11 @@ const runSequence = (steps: readonly Step[]) =>
             events.push({ event: 'stop', scope, readable: true, id });
             return id;
           }
-          const stopped = await stop(harness, stopInput(human, scope, key));
+          const during =
+            step.disturbed === true
+              ? unreadableAtFirst(harness, stoppedWork.endHeldWork).harness
+              : harness;
+          const stopped = await stop(during, stopInput(human, scope, key));
           if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
           const { id } = stopped.restriction;
           events.push({ event: 'stop', scope, readable: true, id });
@@ -457,6 +465,7 @@ const runSequence = (steps: readonly Step[]) =>
           expect(stopped.coversUnlistedActions).toBe(
             actions.some((action) => isOpen(action) && !(readable && action.numbered)),
           );
+          if (step.disturbed === true) endHeld(() => true);
           return id;
         };
         const id = readable ? await record() : await record().catch(reasonOf);
@@ -742,7 +751,12 @@ const scopeOf = fc.constantFrom(...scopes);
 const stepOf: fc.Arbitrary<Step> = fc.oneof(
   {
     weight: 2,
-    arbitrary: fc.record({ step: fc.constant('stop'), scope: scopeOf, cancels: fc.boolean() }),
+    arbitrary: fc.record({
+      step: fc.constant('stop'),
+      scope: scopeOf,
+      cancels: fc.boolean(),
+      disturbed: fc.boolean(),
+    }),
   },
   { weight: 3, arbitrary: fc.record({ step: fc.constant('resume'), scope: scopeOf }) },
   {

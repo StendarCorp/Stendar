@@ -90,9 +90,9 @@ import {
   stopInput,
 } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
-  idsIn,
+  idsNewestFirst,
   stopEndingNothing,
-  waitingActions,
+  waitingActionsNewestFirst,
 } from '../../../../control/tests/support/held-work-fixtures.js';
 import {
   damageStopFacts,
@@ -2139,16 +2139,16 @@ describe('reconciliation loop', () => {
     await withWorld(async (world) => {
       const { harness, venue } = world;
       await uncertainAfterSubmit(world, 'caller-loop-held-work');
-      const waiting = await waitingActions(harness, 101);
+      const waiting = await waitingActionsNewestFirst(harness, 101);
       await grantHumanStop(harness, globalScope);
       await stopEndingNothing(harness);
       const leftAtLookups: number[] = [];
       const lookup = Effect.promise(async () => {
-        leftAtLookups.push((await idsIn(harness, 'awaiting_approval')).length);
+        leftAtLookups.push((await idsNewestFirst(harness, 'awaiting_approval')).length);
         return { kind: 'unavailable' } as const;
       });
       venue.queueLookup(lookup, lookup);
-      expect(await idsIn(harness, 'awaiting_approval')).toHaveLength(waiting.length);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toHaveLength(waiting.length);
 
       await withTestClock(
         Effect.gen(function* () {

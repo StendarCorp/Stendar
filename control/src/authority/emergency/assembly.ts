@@ -1233,16 +1233,18 @@ export const stopHolding = (
     : { kind: 'held', stop: { id: stop.id, scopeKey: stop.scopeKey } };
 };
 
-export const stopQuestion = (
-  context: TransactionContext,
-  access: EmergencyPersistenceAccess,
-  stopId?: EmergencyRestrictionId,
-) => {
-  let events: readonly EmergencyEvent[] | undefined;
+export const recordedStops = (context: TransactionContext, access: EmergencyPersistenceAccess) => {
+  const events = readEvents(context, access);
+  return (actionId: string, stopId?: EmergencyRestrictionId) =>
+    holdingStop(context, { access, events, actionId, stopId });
+};
+
+export const stopQuestion = (context: TransactionContext, access: EmergencyPersistenceAccess) => {
+  let stops: ReturnType<typeof recordedStops> | undefined;
   return (actionId: string) =>
     answerOrUnreadable(() => {
-      events ??= readEvents(context, access);
-      return holdingStop(context, { access, events, actionId, stopId });
+      stops ??= recordedStops(context, access);
+      return stops(actionId);
     });
 };
 

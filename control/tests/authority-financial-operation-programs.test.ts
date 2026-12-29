@@ -459,7 +459,7 @@ describe('financial authority operations over the coordination programs and SQLi
           );
 
           const cancelled = await financial.query(
-            "SELECT id FROM stendar_actions_records WHERE state = 'cancelled' ORDER BY id",
+            "SELECT id FROM stendar_actions_records WHERE state = 'cancelled' ORDER BY rowid DESC",
           );
           expect(cancelled).toHaveLength(100);
           expect(answer).toMatchObject({

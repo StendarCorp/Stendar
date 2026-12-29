@@ -5,15 +5,21 @@ import {
   removeFinancialDatabases,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
-import { dependencies } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
-  idsIn,
+  dependencies,
+  recordStopAlone,
+  venueB,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import {
+  idsNewestFirst,
   makeScopeUnclear,
   refuseEnding,
   stopEndingNothing,
-  waitingActions,
+  unreadableAtFirst,
+  waitingActionsNewestFirst,
   withStops,
 } from '../../../../control/tests/support/held-work-fixtures.js';
+import { restrictionsTable } from '../../../../control/tests/support/stop-check.js';
 import { daemonLogs } from './daemon-logs.js';
 
 const warningsOfRounds = (harness: FinancialHarness) => {
@@ -32,7 +38,7 @@ afterEach(removeFinancialDatabases);
 describe('warnings about work that a stop holds and that cannot be ended', () => {
   it('warns once about each action that it cannot end, however many rounds follow', async () => {
     await withStops(async (harness) => {
-      const [first, second] = await waitingActions(harness, 2);
+      const [first, second] = await waitingActionsNewestFirst(harness, 2);
       if (first === undefined || second === undefined) throw new Error('expected two actions');
       await refuseEnding(harness, first);
       await refuseEnding(harness, second);
@@ -47,7 +53,7 @@ describe('warnings about work that a stop holds and that cannot be ended', () =>
 
   it('goes on in a later round when the waiting work could not be listed, and warns once until it can', async () => {
     await withStops(async (harness) => {
-      await waitingActions(harness, 1);
+      await waitingActionsNewestFirst(harness, 1);
       await stopEndingNothing(harness);
       const warningsOfRound = warningsOfRounds(harness);
       const hide = 'ALTER TABLE stendar_actions_records RENAME TO hidden_records';
@@ -58,16 +64,73 @@ describe('warnings about work that a stop holds and that cannot be ended', () =>
       expect(await warningsOfRound()).toHaveLength(0);
       await harness.execute(show);
       expect(await warningsOfRound()).toHaveLength(0);
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([]);
       await harness.execute(hide);
       expect(await warningsOfRound()).toHaveLength(1);
       await harness.execute(show);
     });
   });
 
+  it.each([
+    ['before a round', 0, 0],
+    ['during a round', 2, 2],
+  ])(
+    'warns once and tries no further action when the stops cannot be read %s, and ends the work once they can',
+    async (_, readsThatWork, tried) => {
+      await withStops(async (harness) => {
+        const waiting = await waitingActionsNewestFirst(harness, 3);
+        const ids = waiting.map(({ record }) => record.id);
+        await stopEndingNothing(harness);
+        const { access, resource } = harness;
+        let readsLeft = readsThatWork;
+        let writes = 0;
+        const warningsOfRound = warningsOfRounds({
+          ...harness,
+          access: {
+            ...access,
+            queryRows: (context, sql, parameters) => {
+              if (sql.includes(`FROM ${restrictionsTable}`)) {
+                readsLeft -= 1;
+                if (readsLeft < 0) throw new Error('refused');
+              }
+              return access.queryRows(context, sql, parameters);
+            },
+          },
+          resource: {
+            ...resource,
+            write: (operation) => {
+              writes += 1;
+              return resource.write(operation);
+            },
+          },
+        });
+
+        expect(await warningsOfRound()).toStrictEqual([undefined]);
+        expect(await warningsOfRound()).toStrictEqual([]);
+        expect(writes).toBe(tried);
+        readsLeft = Infinity;
+        expect(await warningsOfRound()).toStrictEqual([]);
+        expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids);
+      });
+    },
+  );
+
+  it('leaves work that no stop holds, without a warning, when it could not be read at first', async () => {
+    await withStops(async (harness) => {
+      const [free] = await waitingActionsNewestFirst(harness, 1);
+      await recordStopAlone(harness, { kind: 'connector', bindingId: venueB }, 'stop-key-1');
+      const during = unreadableAtFirst(harness, Effect.void);
+
+      expect(await warningsOfRounds(during.harness)()).toStrictEqual([]);
+
+      expect([...during.refused]).toStrictEqual([free?.record.id]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([free?.record.id]);
+    });
+  });
+
   it('warns once, not for each action, while a stop cannot be read', async () => {
     await withStops(async (harness) => {
-      await waitingActions(harness, 3);
+      await waitingActionsNewestFirst(harness, 3);
       const { id } = await stopEndingNothing(harness);
       await makeScopeUnclear(harness, id);
       const warningsOfRound = warningsOfRounds(harness);

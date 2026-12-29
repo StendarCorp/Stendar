@@ -1,3 +1,4 @@
+import { Effect } from 'effect';
 import type { ActionRow } from '@stendar/control/actions/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import {
@@ -54,10 +55,10 @@ export const refuseEnding = (harness: FinancialHarness, { record }: ActionRow) =
 export const allowEnding = (harness: FinancialHarness, { record }: ActionRow) =>
   harness.execute(`DROP TRIGGER refuse_ending_${record.id}`);
 
-export const waitingActions = async (harness: FinancialHarness, count: number) => {
+export const waitingActionsNewestFirst = async (harness: FinancialHarness, count: number) => {
   const waiting: ActionRow[] = [];
   for (let index = 0; index < count; index += 1) waiting.push(await pendingAction(harness));
-  return waiting.toSorted((left, right) => (left.record.id < right.record.id ? -1 : 1));
+  return waiting.toReversed();
 };
 
 export const stopEndingNothing = async (
@@ -71,11 +72,12 @@ export const stopEndingNothing = async (
   return stopped.restriction;
 };
 
-export const idsIn = async (harness: FinancialHarness, state: string) =>
+export const idsNewestFirst = async (harness: FinancialHarness, state: string) =>
   (
-    await harness.query('SELECT id FROM stendar_actions_records WHERE state = ? ORDER BY id', [
-      state,
-    ])
+    await harness.query(
+      'SELECT id FROM stendar_actions_records WHERE state = ? ORDER BY rowid DESC',
+      [state],
+    )
   ).map(({ id }) => id);
 
 export const withStops = (run: (harness: FinancialHarness) => Promise<void>) =>
@@ -84,3 +86,36 @@ export const withStops = (run: (harness: FinancialHarness) => Promise<void>) =>
     await seedAgentInWorkspace(harness, 'agent-1', 'default');
     await run(harness);
   });
+
+export const unreadableAtFirst = (
+  harness: FinancialHarness,
+  whileItCancels: Effect.Effect<void>,
+) => {
+  const { access, resource } = harness;
+  const refused = new Set<unknown>();
+  let writes = 0;
+  const during: FinancialHarness = {
+    ...harness,
+    access: {
+      ...access,
+      queryRows: (context, sql, parameters) => {
+        const asked = parameters?.[0];
+        if (sql.includes('AS acceptedAfter') && !refused.has(asked)) {
+          refused.add(asked);
+          throw new Error('refused');
+        }
+        return access.queryRows(context, sql, parameters);
+      },
+    },
+    resource: {
+      ...resource,
+      write: (operation) => {
+        writes += 1;
+        return writes === 2
+          ? Effect.andThen(whileItCancels, resource.write(operation))
+          : resource.write(operation);
+      },
+    },
+  };
+  return { harness: during, refused };
+};

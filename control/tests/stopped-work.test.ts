@@ -12,22 +12,31 @@ import {
   dependencies,
   globalScope,
   human,
+  pendingAction,
+  recordStopAlone,
   resume,
+  stop,
   stopInput,
+  venueA,
+  venueB,
 } from './support/emergency-stop-fixtures.js';
 import {
   allowEnding,
   damageId,
-  idsIn,
+  idsNewestFirst,
   makePlanUnreadable,
   makeScopeUnclear,
   refuseEnding,
   stopEndingNothing,
-  waitingActions,
+  unreadableAtFirst,
+  waitingActionsNewestFirst,
   withStops,
 } from './support/held-work-fixtures.js';
+import { restrictionsTable } from './support/stop-check.js';
 
 const roundCap = 100;
+const connectorA = { kind: 'connector', bindingId: venueA } as const;
+const connectorB = { kind: 'connector', bindingId: venueB } as const;
 
 const endingRounds = (harness: FinancialHarness) => {
   const { endHeldWork } = makeStoppedWork(dependencies(harness));
@@ -45,20 +54,29 @@ const refusingReadsOf = (
   },
 });
 
+const stopWithFirstReadsRefused = async (
+  harness: FinancialHarness,
+  whileItCancels: Effect.Effect<void> = Effect.void,
+) => {
+  const during = unreadableAtFirst(harness, whileItCancels);
+  const answer = await stop(during.harness, stopInput(human, connectorA, 'stop-key-2'));
+  return { answer, refused: [...during.refused] };
+};
+
 afterEach(removeFinancialDatabases);
 
 describe('ending the work that a stop holds', () => {
   it('ends what the stop left, once, and names the stop in the audit record', async () => {
     await withStops(async (harness) => {
-      const [first, second] = await waitingActions(harness, 2);
+      const [first, second] = await waitingActionsNewestFirst(harness, 2);
       const { id: restrictionId } = await stopEndingNothing(harness);
-      expect(await idsIn(harness, 'awaiting_approval')).toHaveLength(2);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toHaveLength(2);
 
       const endRound = endingRounds(harness);
       await endRound();
       await endRound();
 
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([
         first?.record.id,
         second?.record.id,
       ]);
@@ -82,7 +100,7 @@ describe('ending the work that a stop holds', () => {
 
   it('ends an action together with its audit record or not at all, and ends it in the next round', async () => {
     await withStops(async (harness) => {
-      const [held] = await waitingActions(harness, 1);
+      const [held] = await waitingActionsNewestFirst(harness, 1);
       await stopEndingNothing(harness);
       const auditChain = () => harness.query('SELECT * FROM stendar_audit_chain_state');
       const chain = await auditChain();
@@ -116,33 +134,35 @@ describe('ending the work that a stop holds', () => {
       await Effect.runPromise(endHeldWork);
 
       expect(refused).toBe(1);
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([held?.record.id]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([held?.record.id]);
       expect(await auditRecords()).toStrictEqual(records);
       expect(await auditChain()).toStrictEqual(chain);
 
       await endingRounds(harness)();
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([held?.record.id]);
       expect(await auditRecords()).toHaveLength(records.length + 1);
     });
   });
 
   it('ends held work after a resume and leaves the work proposed since', async () => {
     await withStops(async (harness) => {
-      const [held] = await waitingActions(harness, 1);
+      const [held] = await waitingActionsNewestFirst(harness, 1);
       await stopEndingNothing(harness);
       await resume(harness, globalScope, 'resume-key-1');
-      const [proposedSince] = await waitingActions(harness, 1);
+      const [proposedSince] = await waitingActionsNewestFirst(harness, 1);
 
       await endingRounds(harness)();
 
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([proposedSince?.record.id]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([held?.record.id]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([
+        proposedSince?.record.id,
+      ]);
     });
   });
 
   it('lets other work of the daemon run between two actions', async () => {
     await withStops(async (harness) => {
-      await waitingActions(harness, 20);
+      await waitingActionsNewestFirst(harness, 20);
       await stopEndingNothing(harness);
       const { endHeldWork } = makeStoppedWork(dependencies(harness));
       let turns = 0;
@@ -161,33 +181,33 @@ describe('ending the work that a stop holds', () => {
         ),
       );
 
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([]);
       expect(turns).toBeGreaterThan(1);
     });
   });
 
   it('ends held work while the clock is not trusted', async () => {
     await withStops(async (harness) => {
-      await waitingActions(harness, 1);
+      await waitingActionsNewestFirst(harness, 1);
       await stopEndingNothing(harness);
       await markTrustedTimeBehind(harness);
 
       await endingRounds(harness)();
 
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([]);
     });
   });
 
   it('looks at no more than its cap in a round and goes on where it left off', async () => {
     await withStops(async (harness) => {
-      await waitingActions(harness, roundCap * 2 + 1);
+      await waitingActionsNewestFirst(harness, roundCap * 2 + 1);
       await stopEndingNothing(harness);
       const endRound = endingRounds(harness);
 
       const cancelled: number[] = [];
       for (let round = 0; round < 3; round += 1) {
         await endRound();
-        cancelled.push((await idsIn(harness, 'cancelled')).length);
+        cancelled.push((await idsNewestFirst(harness, 'cancelled')).length);
       }
 
       expect(cancelled).toStrictEqual([roundCap, roundCap * 2, roundCap * 2 + 1]);
@@ -196,43 +216,99 @@ describe('ending the work that a stop holds', () => {
 
   it('reaches the work behind a full cap of actions that it cannot end, and tries those again in its next turn', async () => {
     await withStops(async (harness) => {
-      const waiting = await waitingActions(harness, roundCap + 1);
+      const waiting = await waitingActionsNewestFirst(harness, roundCap + 1);
       const refusing = waiting.slice(0, roundCap);
       for (const action of refusing) await refuseEnding(harness, action);
       await stopEndingNothing(harness);
       const endRound = endingRounds(harness);
 
       await endRound();
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([]);
       await endRound();
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([waiting.at(-1)?.record.id]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([waiting.at(-1)?.record.id]);
 
       const [allowed] = refusing;
       if (allowed === undefined) throw new Error('expected a refusing action');
       await allowEnding(harness, allowed);
       await endRound();
       await endRound();
-      expect(await idsIn(harness, 'cancelled')).toContain(allowed.record.id);
+      expect(await idsNewestFirst(harness, 'cancelled')).toContain(allowed.record.id);
+    });
+  }, 60_000);
+
+  it('reaches the oldest work although a full round of new work arrives before every round', async () => {
+    await withStops(async (harness) => {
+      const oldest = await pendingAction(harness, { bindingId: venueA });
+      const newWork = async (count: number) => {
+        for (let index = 0; index < count; index += 1) {
+          await pendingAction(harness, { bindingId: venueB });
+        }
+      };
+      await newWork(roundCap - 1);
+      const endRound = endingRounds(harness);
+      await endRound();
+      await recordStopAlone(harness, connectorA, 'stop-key-1');
+
+      for (let round = 0; round < 4; round += 1) {
+        await newWork(roundCap);
+        await endRound();
+      }
+
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([oldest.record.id]);
+    });
+  }, 60_000);
+
+  it('takes up the same page after a round that was cut short', async () => {
+    await withStops(async (harness) => {
+      const waiting = await waitingActionsNewestFirst(harness, roundCap + 1);
+      await stopEndingNothing(harness);
+      const { access } = harness;
+      let readsLeft = 2;
+      const { endHeldWork } = makeStoppedWork({
+        ...dependencies(harness),
+        access: {
+          ...access,
+          queryRows: (context, sql, parameters) => {
+            if (sql.includes(`FROM ${restrictionsTable}`)) {
+              readsLeft -= 1;
+              if (readsLeft < 0) throw new Error('refused');
+            }
+            return access.queryRows(context, sql, parameters);
+          },
+        },
+      });
+      const ids = waiting.map(({ record }) => record.id);
+
+      await Effect.runPromise(endHeldWork);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids.slice(0, 1));
+      readsLeft = Infinity;
+      await Effect.runPromise(endHeldWork);
+
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids);
     });
   }, 60_000);
 
   it('leaves an action whose connector cannot be read, and ends the others', async () => {
     await withStops(async (harness) => {
-      const [unreadable, held] = await waitingActions(harness, 2);
+      const [unreadable, held] = await waitingActionsNewestFirst(harness, 2);
       if (unreadable === undefined) throw new Error('expected an action');
       await makePlanUnreadable(harness, unreadable);
       await stopEndingNothing(harness);
 
       await endingRounds(harness)();
 
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([unreadable.record.id]);
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([
+        unreadable.record.id,
+      ]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([held?.record.id]);
     });
   });
 
   it('leaves an action that cannot be read, ends the others on both sides and on the next page, and ends it once it can be read', async () => {
     await withStops(async (harness) => {
-      const ids = (await waitingActions(harness, roundCap + 1)).map(({ record }) => record.id);
+      const ids = (await waitingActionsNewestFirst(harness, roundCap + 1)).map(
+        ({ record }) => record.id,
+      );
       const refused = ids[1];
       if (refused === undefined) throw new Error('expected an action');
       await stopEndingNothing(harness);
@@ -249,18 +325,18 @@ describe('ending the work that a stop holds', () => {
       await Effect.runPromise(endHeldWork);
       await Effect.runPromise(endHeldWork);
 
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([refused]);
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual(others);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([refused]);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(others);
 
       ({ access } = harness);
       await Effect.runPromise(endHeldWork);
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual(ids);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual(ids);
     });
   }, 60_000);
 
   it('answers a stop with the others and says that more may wait when one action cannot be read', async () => {
     await withStops(async (harness) => {
-      const ids = (await waitingActions(harness, 3)).map(({ record }) => record.id);
+      const ids = (await waitingActionsNewestFirst(harness, 3)).map(({ record }) => record.id);
       const refused = ids[1];
       if (refused === undefined) throw new Error('expected an action');
       const { emergencyStop } = makeEmergencyStop({
@@ -275,27 +351,132 @@ describe('ending the work that a stop holds', () => {
         cancelledActionIds: ids.filter((id) => id !== refused),
         coversUnlistedActions: true,
       });
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([refused]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([refused]);
+    });
+  });
+
+  it.each([
+    ['still waits', false],
+    ['was ended by the loop meanwhile', true],
+  ])(
+    'names the work that it covers and not what only another stop holds, when neither could be read at first and it %s',
+    async (_, loopRuns) => {
+      await withStops(async (harness) => {
+        const other = await pendingAction(harness, { bindingId: venueB });
+        const own = await pendingAction(harness, { bindingId: venueA });
+        await recordStopAlone(harness, connectorB, 'stop-key-1');
+        const { endHeldWork } = makeStoppedWork(dependencies(harness));
+
+        const { answer, refused } = await stopWithFirstReadsRefused(
+          harness,
+          loopRuns ? endHeldWork : Effect.void,
+        );
+
+        expect(answer).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: [own.record.id],
+          coversUnlistedActions: false,
+        });
+        expect(refused).toStrictEqual([own.record.id, other.record.id]);
+        await Effect.runPromise(endHeldWork);
+        expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([
+          own.record.id,
+          other.record.id,
+        ]);
+      });
+    },
+  );
+
+  it('ends and names its own work with the answer, however much work of other stops waits before it', async () => {
+    await withStops(async (harness) => {
+      for (let index = 0; index <= roundCap; index += 1) {
+        await pendingAction(harness, { bindingId: venueB });
+      }
+      const own = await pendingAction(harness, { bindingId: venueA });
+      await recordStopAlone(harness, connectorB, 'stop-key-1');
+
+      expect(await stop(harness, stopInput(human, connectorA, 'stop-key-2'))).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: [own.record.id],
+        coversUnlistedActions: false,
+      });
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([own.record.id]);
+    });
+  });
+
+  it('leaves work that no stop holds, and does not name it, when it could not be read at first', async () => {
+    await withStops(async (harness) => {
+      const free = await pendingAction(harness, { bindingId: venueB });
+
+      const { answer, refused } = await stopWithFirstReadsRefused(harness);
+
+      expect(refused).toStrictEqual([free.record.id]);
+      expect(answer).toMatchObject({
+        kind: 'stopped',
+        cancelledActionIds: [],
+        coversUnlistedActions: false,
+      });
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([free.record.id]);
+    });
+  });
+
+  it('finds each page by its place in the index of a state, so it reads no other waiting or finished work', async () => {
+    await withStops(async (harness) => {
+      await waitingActionsNewestFirst(harness, 1);
+      await stopEndingNothing(harness);
+      const { access } = harness;
+      const searches = new Map<string, Parameters<typeof access.queryRows>[2]>();
+      const { endHeldWork } = makeStoppedWork({
+        ...dependencies(harness),
+        access: {
+          ...access,
+          queryRows: (context, sql, parameters) => {
+            if (/ FROM stendar_actions_records .* LIMIT \?/u.test(sql)) {
+              searches.set(sql, parameters);
+            }
+            return access.queryRows(context, sql, parameters);
+          },
+        },
+      });
+      await Effect.runPromise(endHeldWork);
+
+      const [search, ...others] = searches;
+      if (search === undefined) throw new Error('expected a search');
+      expect(others).toStrictEqual([]);
+      const [sql, parameters] = search;
+      await harness.execute('ANALYZE');
+      await harness.execute(
+        "UPDATE sqlite_stat1 SET stat = '100000 99900' WHERE idx = 'stendar_actions_records_state'",
+      );
+      await harness.execute('ANALYZE sqlite_schema');
+      const plan = await harness.query(`EXPLAIN QUERY PLAN ${sql}`, parameters);
+      const byPlace =
+        'SEARCH stendar_actions_records USING INDEX stendar_actions_records_state (state=? AND rowid<?)';
+      expect(
+        plan
+          .map(({ detail }) => String(detail))
+          .filter((detail) => detail.includes('stendar_actions_records')),
+      ).toStrictEqual([byPlace, byPlace]);
     });
   });
 
   it('ends the others when the ID of a waiting action is damaged', async () => {
     await withStops(async (harness) => {
-      const [damaged, held] = await waitingActions(harness, 2);
+      const [damaged, held] = await waitingActionsNewestFirst(harness, 2);
       if (damaged === undefined) throw new Error('expected an action');
       await stopEndingNothing(harness);
       await damageId(harness, damaged);
 
       await endingRounds(harness)();
 
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual(['a damaged ID']);
-      expect(await idsIn(harness, 'cancelled')).toStrictEqual([held?.record.id]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual(['a damaged ID']);
+      expect(await idsNewestFirst(harness, 'cancelled')).toStrictEqual([held?.record.id]);
     });
   });
 
   it('names an action that the loop ended while a stop was still cancelling', async () => {
     await withStops(async (harness) => {
-      const waiting = await waitingActions(harness, 2);
+      const waiting = await waitingActionsNewestFirst(harness, 2);
       const { resource } = harness;
       const { endHeldWork } = makeStoppedWork(dependencies(harness));
       const stopsIn = () =>
@@ -328,13 +509,13 @@ describe('ending the work that a stop holds', () => {
 
   it('ends nothing while a stop cannot be read', async () => {
     await withStops(async (harness) => {
-      const [held] = await waitingActions(harness, 1);
+      const [held] = await waitingActionsNewestFirst(harness, 1);
       const { id } = await stopEndingNothing(harness);
       await makeScopeUnclear(harness, id);
 
       await endingRounds(harness)();
 
-      expect(await idsIn(harness, 'awaiting_approval')).toStrictEqual([held?.record.id]);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toStrictEqual([held?.record.id]);
     });
   });
 });

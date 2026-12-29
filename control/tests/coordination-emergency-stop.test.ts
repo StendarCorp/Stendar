@@ -257,6 +257,9 @@ const unreadableStop = {
   failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
 };
 
+const newestFirst = (actions: readonly ActionRow[]): string[] =>
+  actions.map(({ record }) => record.id).toReversed();
+
 const sortedIds = (actions: readonly ActionRow[]): string[] =>
   actions.map((action) => action.record.id).sort();
 
@@ -277,7 +280,7 @@ describe('emergency stop transition', () => {
 
       const result = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
 
-      const expectedIds = sortedIds([routed, scheduled]);
+      const expectedIds = newestFirst([routed, scheduled]);
       if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
       expect(result.replayed).toBe(false);
       expect(result.cancelledActionIds).toStrictEqual(expectedIds);
@@ -313,7 +316,9 @@ describe('emergency stop transition', () => {
         stendarAttribution: { actorId: 'human-1', subjectCredentialIds: [] },
       });
       expect(await endedAudits(harness)).toStrictEqual(
-        expectedIds.map((actionId) => endedByStop(actionId, result.restriction.id)),
+        sortedIds([routed, scheduled]).map((actionId) =>
+          endedByStop(actionId, result.restriction.id),
+        ),
       );
     });
   });
@@ -1127,7 +1132,7 @@ describe('emergency stop audit records', () => {
         const result = await send(harness);
 
         if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
-        expect(result.cancelledActionIds).toStrictEqual(sortedIds(waiting).slice(0, 100));
+        expect(result.cancelledActionIds).toStrictEqual(newestFirst(waiting).slice(0, 100));
         expect(result.coversUnlistedActions).toBe(true);
         const { endHeldWork } = makeStoppedWork(dependencies(harness));
         for (let round = 0; round < 19; round += 1) await Effect.runPromise(endHeldWork);
@@ -1165,7 +1170,7 @@ describe('emergency stop audit records', () => {
       );
 
       if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
-      expect(result.cancelledActionIds).toStrictEqual(sortedIds(covered));
+      expect(result.cancelledActionIds).toStrictEqual(newestFirst(covered));
       expect(await endedAudits(harness)).toStrictEqual(
         sortedIds(covered).map((actionId) => endedByStop(actionId, result.restriction.id)),
       );
@@ -1213,7 +1218,7 @@ describe('emergency stop audit records', () => {
       await Effect.runPromise(endHeldWork);
 
       if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
-      expect(result.cancelledActionIds).toStrictEqual(sortedIds(covered).slice(0, 100));
+      expect(result.cancelledActionIds).toStrictEqual(newestFirst(covered).slice(0, 100));
       expect(await endedAudits(harness)).toStrictEqual(
         sortedIds(covered).map((actionId) => endedByStop(actionId, result.restriction.id)),
       );
