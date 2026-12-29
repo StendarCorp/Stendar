@@ -279,7 +279,7 @@ After resolving the cause, log in as the installation owner. Run `stendar emerge
 stendar emergency resume --scope global
 ```
 
-Resuming leaves cancelled work cancelled. An action that a stop holds and that is still open cannot start after the resume either: `stendar actions show <id>` prints the blocker `EMERGENCY_STOP`, and `stendar proposals list` leaves it out. If you answer an older card, button or prompt for it, Stendar refuses an approval and says that a stop holds it. Make a new proposal instead. Other stops stay in effect.
+Resuming leaves cancelled work cancelled. An action that a stop holds and that is still open cannot start after the resume either: `stendar actions show <id>` prints the blocker `EMERGENCY_STOP`, and `stendar proposals list` leaves it out. If you answer an older card, button or prompt for it, Stendar refuses an approval. The refusal usually says that a stop holds it, but it can give another reason. Make a new proposal instead. Other stops stay in effect.
 
 If the daemon cannot read a record it needs to check for a stop, it does not start, approve or offer the actions that the record concerns. `stendar actions list` still shows them, with the blocker `EMERGENCY_STOP_UNKNOWN`. You can still cancel an action.
 
