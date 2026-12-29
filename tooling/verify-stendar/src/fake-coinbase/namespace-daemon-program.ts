@@ -64,7 +64,9 @@ const admission =
 const unlock = openSync(plan.unlockPassphraseFile, 'r');
 const log = (path: string) => {
   try {
-    return openEvidenceLog(path);
+    return openEvidenceLog(path, () => {
+      process.exitCode = namespaceFailure.logClose.status;
+    });
   } catch {
     return refuse(namespaceFailure.log);
   }

@@ -309,10 +309,11 @@ function readNamespacePid(file: string) {
   }
 }
 
-function confirmedExit(pid: number): boolean {
+function confirmedExit(pid: number, report?: LaunchReport): boolean {
   try {
     return !processMayRun(pid);
-  } catch {
+  } catch (cause) {
+    report?.note('observation', cause);
     return false;
   }
 }
@@ -1415,7 +1416,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
         const unconfirmed =
           fresh !== undefined &&
           (result?.status !== 0 || fresh.end.kind !== 'started') &&
-          !confirmedExit(fresh.pid);
+          !confirmedExit(fresh.pid, report);
         if (report.exitStatus === 0 && fresh && fresh.end.kind !== 'started')
           report.note('missingRecord');
         if (missing || unconfirmed) {
@@ -1433,7 +1434,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
         current = undefined;
         const retry = [...pids].some((pid) => state.leftRunning.includes(pid));
         for (const pid of pids) {
-          if (confirmedExit(pid)) {
+          if (confirmedExit(pid, report)) {
             state.confirmStopped(pid);
             pids.delete(pid);
           } else state.record('leftRunning', pid);
@@ -1566,7 +1567,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           const after = snapshot();
           if (operation === 'stop') {
             if (after.kind === 'unreadable') state.blockLaunches();
-            if (after.kind === 'unreadable' || [...pids].some((pid) => !confirmedExit(pid)))
+            if (after.kind === 'unreadable' || [...pids].some((pid) => !confirmedExit(pid, report)))
               report.note('nestedCleanup');
             else pids.clear();
           } else {
@@ -1795,7 +1796,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       ): Promise<DaemonHandle | undefined> => {
         const log = (stream: 'stdout' | 'stderr') => {
           try {
-            return openEvidenceLog(join(run.evidenceRoot, group.logName + '.' + stream + '.log'));
+            return openEvidenceLog(
+              join(run.evidenceRoot, group.logName + '.' + stream + '.log'),
+              (cause) => report.note('logClose', cause),
+            );
           } catch (cause) {
             return report.note('logWrite', cause);
           }
@@ -2016,7 +2020,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           launched = newCliProcess(previous, readCliRecord(directory));
           pendingPid = launched?.pid;
           state.unresolved = launched?.end.kind !== 'started';
-          if (launched?.end.kind === 'failed_to_start' && confirmedExit(launched.pid)) {
+          if (launched?.end.kind === 'failed_to_start' && confirmedExit(launched.pid, report)) {
             pendingPid = undefined;
             state.unresolved = false;
           }
@@ -2025,7 +2029,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         if (status === undefined) return undefined;
         if (status !== 0) {
           if (start.kind === 'restart' && start.signal.aborted) report.note('restartTimeout');
-          else if (launched?.end.kind === 'started' && confirmedExit(launched.pid))
+          else if (launched?.end.kind === 'started' && confirmedExit(launched.pid, report))
             pendingPid = undefined;
         } else if (launched?.end.kind !== 'started') {
           report.note('missingRecord');
@@ -2033,7 +2037,11 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         if (report.failed || !launched) return undefined;
         return identifyDaemon(launched.pid, startupNonce, start, report, launched.startTimeTicks);
       };
-      const reconcileNamespace = async (startupNonce: string, report: LaunchReport) => {
+      const reconcileLaunch = async (
+        startupNonce: string,
+        report: LaunchReport,
+        identified: DaemonHandle | undefined,
+      ) => {
         if (pendingPid === undefined) return;
         const pid = pendingPid;
         let mayRun: boolean;
@@ -2044,7 +2052,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           throw cause;
         }
         if (mayRun) {
-          const daemon = await identifyDaemon(pid, startupNonce, 'reconcile', report);
+          const daemon =
+            identified ?? (await identifyDaemon(pid, startupNonce, 'reconcile', report));
           if (daemon) {
             pendingPid = undefined;
             await releaseDaemon(
@@ -2054,6 +2063,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               AbortSignal.timeout(2_000),
               readStartTime,
             );
+            if (state.refusedSignals.includes(pid) || state.leftRunning.includes(pid))
+              report.note('daemonCleanup');
           } else state.record('refusedSignals', pid);
         }
         pendingPid = undefined;
@@ -2061,8 +2072,9 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       };
       const acquireDaemon = async (startupNonce: string, start: DaemonStart) => {
         const attempt = async (report: LaunchReport, launch: typeof launchThroughCli) => {
+          let daemon: DaemonHandle | undefined;
           try {
-            const daemon = await launch(startupNonce, start, report);
+            daemon = await launch(startupNonce, start, report);
             if (daemon && !report.failed) {
               state.unresolved = false;
               return { daemon, report };
@@ -2070,9 +2082,9 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           } catch (cause) {
             report.note('startup', cause);
           }
-          if (state.unresolved && group.namespace) {
+          if (daemon || (state.unresolved && group.namespace)) {
             try {
-              await reconcileNamespace(startupNonce, report);
+              await reconcileLaunch(startupNonce, report, daemon);
             } catch (cause) {
               report.note('daemonCleanup', cause);
             }

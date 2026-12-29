@@ -82,7 +82,12 @@ function checkIdentity(expected: Stats | undefined, file: Stats | undefined): vo
 
 type EvidenceMode = 'replace' | 'append' | 'shared-append';
 
-function openOutput(path: string, expected: Stats | undefined, mode: EvidenceMode) {
+function openOutput(
+  path: string,
+  expected: Stats | undefined,
+  mode: EvidenceMode,
+  onCloseFailure?: (cause: unknown) => void,
+) {
   const flags =
     constants.O_NOFOLLOW |
     constants.O_NONBLOCK |
@@ -98,7 +103,12 @@ function openOutput(path: string, expected: Stats | undefined, mode: EvidenceMod
       fd,
       file,
       [Symbol.dispose]() {
-        closeSync(fd);
+        try {
+          closeSync(fd);
+        } catch (cause) {
+          if (!onCloseFailure) throw cause;
+          onCloseFailure(cause);
+        }
       },
     };
   } catch (cause) {
@@ -107,10 +117,10 @@ function openOutput(path: string, expected: Stats | undefined, mode: EvidenceMod
   }
 }
 
-export function openEvidenceLog(path: string) {
+export function openEvidenceLog(path: string, onCloseFailure?: (cause: unknown) => void) {
   try {
     checkWritable(path);
-    return openOutput(path, current(path), 'shared-append');
+    return openOutput(path, current(path), 'shared-append', onCloseFailure);
   } catch (cause) {
     throw reportedFailure(denied, { cause });
   }

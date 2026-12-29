@@ -24,6 +24,7 @@ type Launcher =
 
 const launchIssues = {
   logWrite: 'The verifier could not record the launcher log',
+  logClose: 'The verifier could not close the daemon log',
   absentPid: 'The namespace launcher recorded no daemon pid',
   invalidPid: 'The namespace launcher recorded an invalid daemon pid',
   unreadablePid: 'The verifier could not read the daemon pid',
