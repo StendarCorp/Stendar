@@ -45,7 +45,7 @@ import {
   recordProcess,
   signalProcess,
 } from '@stendar/control/resources/process-signal';
-import { replaceStateFileSync } from '@stendar/control/resources/state-file';
+import { publishReport } from './report-file.js';
 import { defectOnRejection } from '@stendar/control/resources';
 
 import { delay } from './bounded-io.js';
@@ -612,20 +612,6 @@ function evidenceJson(
   );
 }
 
-function publishReport(root: string, name: string, contents: string): boolean {
-  if (basename(name) !== name) return false;
-  const path = join(root, name);
-  try {
-    const file = lstatSync(path, { throwIfNoEntry: false });
-    if (file && !file.isFile()) return false;
-    return (
-      replaceStateFileSync({ path, contents: contents + '\n', mode: 0o600 }).kind === 'replaced'
-    );
-  } catch {
-    return false;
-  }
-}
-
 function manifestFor(summary: VerifierSummary, runId: string, inspected: boolean) {
   return {
     schemaVersion: 1,
@@ -690,6 +676,7 @@ function finishSummary(
     ...owners.keys(),
     ...scenarios.flatMap((scenario) => scenario.artifacts),
   ]);
+  const known = new Set([...required, 'summary.json', 'manifest.json']);
   const production = scenarios.filter((scenario) => scenario.daemon.kind === 'production-entry');
   const shared = production.length === 1 ? production[0]?.name : undefined;
   const checkLog = (root: string, owner: string | undefined) => {
@@ -706,34 +693,37 @@ function finishSummary(
   checkLog(scratchRoot, shared);
   for (const { name, daemon, artifacts } of scenarios) {
     owners.set(name + '.result.json', name);
+    known.add(name + '.result.json');
     for (const artifact of artifacts) if (!owners.has(artifact)) owners.set(artifact, name);
     const productionEntry = daemon.kind === 'production-entry';
     if (!productionEntry && scenarioNamePattern.test(name)) checkLog(join(scratchRoot, name), name);
     const prefix = productionEntry ? 'daemon' : name + '.daemon';
     const owner = productionEntry ? shared : name;
-    if (owner !== undefined) {
-      for (const suffix of ['stdout', 'stderr', 'cleanup', 'launcher'])
-        owners.set(prefix + '.' + suffix + '.log', owner);
-      if (daemon.kind === 'production-entry-fake-coinbase')
-        owners.set(name + '.coinbase.log', name);
+    const logNames = ['stdout', 'stderr', 'cleanup', 'launcher'].map(
+      (suffix) => prefix + '.' + suffix + '.log',
+    );
+    if (daemon.kind === 'production-entry-fake-coinbase') logNames.push(name + '.coinbase.log');
+    for (const log of logNames) {
+      known.add(log);
+      if (owner !== undefined) owners.set(log, owner);
     }
   }
   inspectAndRedactEvidence(
     evidenceRoot,
     secrets,
     required,
+    known,
     (name) => record(owners.get(name), leak),
     (name) => record(name === undefined ? undefined : owners.get(name), unreadable),
   );
-  const publish = (name: string, value: unknown) =>
-    publishReport(evidenceRoot, name, evidenceJson(value, secrets));
+  const incomplete = 'The verifier could not confirm correction of all reports';
+  const encode = (value: unknown) => evidenceJson(value, secrets) + '\n';
   for (const [name, recorded] of scenarioResults) {
-    const write = () =>
-      publish(name + '.result.json', { name, invariants: rows.get(name)?.invariants ?? recorded });
-    if (!write()) {
-      record(name, publication);
-      write();
-    }
+    const contents = () => encode({ name, invariants: rows.get(name)?.invariants ?? recorded });
+    using file = publishReport(evidenceRoot, name + '.result.json', contents());
+    if (file.kind === 'replaced') continue;
+    record(name, publication);
+    if (file.kind === 'replaced-unsynced' && !file.correct(contents())) record(name, incomplete);
   }
   const finalize = (): VerifierSummary => {
     const result: VerifierSummary =
@@ -749,14 +739,16 @@ function finishSummary(
   };
   const result = finalize();
   const manifest = (row: VerifierSummary) => manifestFor(row, runId, !reasons.has(unreadable));
-  const savedSummary = publish('summary.json', result);
-  const savedManifest = publish('manifest.json', manifest(result));
-  if (savedSummary && savedManifest) return result;
+  using savedSummary = publishReport(evidenceRoot, 'summary.json', encode(result));
+  using savedManifest = publishReport(evidenceRoot, 'manifest.json', encode(manifest(result)));
+  if (savedSummary.kind === 'replaced' && savedManifest.kind === 'replaced') return result;
   record(undefined, publication);
   const failed = finalize();
-  publish('summary.json', failed);
-  publish('manifest.json', manifest(failed));
-  return failed;
+  if (savedSummary.kind !== 'not-replaced' && !savedSummary.correct(encode(failed)))
+    record(undefined, incomplete);
+  if (savedManifest.kind !== 'not-replaced' && !savedManifest.correct(encode(manifest(failed))))
+    record(undefined, incomplete);
+  return finalize();
 }
 
 export async function runVerifier(
@@ -941,6 +933,7 @@ export async function runVerifier(
           : 'refused-signal',
     };
   }
+  const exactSecrets = rememberExactSecrets(secretValues);
   try {
     summary = finishSummary(
       evidenceRoot,
@@ -949,12 +942,17 @@ export async function runVerifier(
       evidenceOwners,
       summary,
       scenarioResults,
-      rememberExactSecrets(secretValues),
+      exactSecrets,
     );
   } finally {
     if (releaseScratch) removeOwnedScratch(scratchRoot);
   }
-  if (input.suppressMarker !== true && process.env.STENDAR_VERIFY_SUPPRESS_MARKER !== '1') {
+  if (
+    input.suppressMarker !== true &&
+    process.env.STENDAR_VERIFY_SUPPRESS_MARKER !== '1' &&
+    redactText(evidenceRoot, exactSecrets) === evidenceRoot &&
+    forbiddenEvidenceMaterial(evidenceRoot) === undefined
+  ) {
     process.stdout.write(`VERIFY_STENDAR_EVIDENCE=${evidenceRoot}\n`);
   }
   return {
@@ -1180,7 +1178,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       }
     }
     const uncertain = stop && incompleteCleanup(state) !== undefined;
-    if (!result || uncertain) {
+    if (!result || uncertain || (stop && failures.size > 0)) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
       failures.set(failure.message, failure);
@@ -1189,7 +1187,6 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
         cause: failure,
       });
     }
-    if (stop) failures.clear();
     return result;
   };
   const command: ScenarioContext['runCliInInstallation'] = async (input) => {
@@ -1202,6 +1199,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       signal.throwIfAborted();
       if (incompleteCleanup(state) !== undefined)
         throw new Error('nested installation blocked by incomplete cleanup');
+      if (current === undefined) failures.clear();
     }
     current = input.installation;
     pending = execute(input);

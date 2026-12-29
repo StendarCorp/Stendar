@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync, lstatSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, lstatSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { replaceStateFileSync } from '@stendar/control/resources/state-file';
 import { SECRET_FORMS } from '@stendar/core/secret-forms';
 
 const replacement = '[redacted]';
@@ -49,6 +50,7 @@ export function inspectAndRedactEvidence(
   evidenceRoot: string,
   secrets: readonly string[],
   required: ReadonlySet<string>,
+  known: ReadonlySet<string>,
   onLeak: (name: string) => void,
   onFailure: (name?: string) => void,
 ): void {
@@ -57,16 +59,18 @@ export function inspectAndRedactEvidence(
     names = readdirSync(evidenceRoot);
   } catch {
     onFailure();
-    names = [...required].filter(
-      (name) => name !== '' && !name.includes('/') && name !== '.' && name !== '..',
-    );
+    names = [...known].filter((name) => basename(name) === name && name !== '.' && name !== '..');
   }
   for (const name of names) {
     try {
       const path = join(evidenceRoot, name);
-      const file = lstatSync(path);
+      const file = lstatSync(path, { throwIfNoEntry: false });
+      if (!file) {
+        if (required.has(name)) onFailure(name);
+        continue;
+      }
       if (file.isDirectory() && !required.has(name)) continue;
-      if (!file.isFile()) {
+      if (!file.isFile() || file.nlink !== 1) {
         onFailure(name);
         continue;
       }
@@ -75,7 +79,8 @@ export function inspectAndRedactEvidence(
       const redacted = forbiddenEvidenceMaterial(sanitized) === undefined ? sanitized : replacement;
       if (redacted === text) continue;
       onLeak(name);
-      writeFileSync(path, redacted, { mode: 0o600 });
+      if (replaceStateFileSync({ path, contents: redacted, mode: 0o600 }).kind !== 'replaced')
+        onFailure(name);
     } catch {
       onFailure(name);
     }
