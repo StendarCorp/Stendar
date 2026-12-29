@@ -2530,7 +2530,7 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
-  it.each(['trace.txt', 'owner.daemon.stdout.log', 'daemon.stdout.log'])(
+  it.each(['trace.txt', 'owner.daemon.stdout.log', 'daemon.stdout.log', 'owner.daemon.stderr.log'])(
     'protects another file before opening %s for output',
     async (file) => {
       const evidence = temporaryDirectory();
@@ -2540,20 +2540,28 @@ describe('verify-stendar verification launch groups', () => {
       writeFileSync(original, 'original contents');
       const linked = join(evidence, file);
       fs.linkSync(original, linked);
+      const shared = file === 'daemon.stdout.log';
+      const dedicated = file === 'owner.daemon.stderr.log';
       const result = await runVerifier({
         ...groupInput(packageRoot, evidence, scratch),
         releaseScratch: true,
         requiredEndStates: [],
         scenarios: [
-          file === 'daemon.stdout.log'
-            ? scenario('owner', ['owner'], async () => [passed('owner')])
+          shared || dedicated
+            ? {
+                ...scenario('owner', ['owner'], async () => [passed('owner')]),
+                daemon: { kind: shared ? 'production-entry' : 'production-entry-own-installation' },
+              }
             : verificationScenario('owner', ['owner'], async (context) => {
-                context.writeEvidence('trace.txt', context.daemonToken);
+                const marker = 'synthetic-evidence-test-material';
+                context.rememberSecret(marker);
+                context.writeEvidence('trace.txt', marker);
                 return [passed('owner')];
               }),
           verificationScenario('peer', ['peer'], async () => [passed('peer')]),
         ],
       });
+      for (const pid of result.refusedSignals) remember(pid);
       expect(readFileSync(original, 'utf8')).toBe('original contents');
       expect(fs.statSync(linked).nlink).toBe(2);
       expect(fs.statSync(linked).ino).toBe(fs.statSync(original).ino);
@@ -2566,9 +2574,23 @@ describe('verify-stendar verification launch groups', () => {
       expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
         result.summary.scenarios[0],
       );
-      expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
-        passed('peer'),
-      ]);
+      const peer = readJsonRecord(join(evidence, 'peer.result.json')).invariants;
+      expect(peer).toEqual(result.summary.scenarios[1]?.invariants);
+      if (shared || dedicated) {
+        expect(result.summary.cleanup).toBe('refused-signal');
+        expect(result.refusedSignals).toHaveLength(1);
+      }
+      if (shared) {
+        expect(peer).toEqual([
+          {
+            id: 'peer',
+            status: 'failed',
+            detail:
+              'installation blocked by incomplete daemon cleanup for PID ' +
+              String(result.refusedSignals[0]),
+          },
+        ]);
+      } else expect(peer).toEqual([passed('peer')]);
       expect(JSON.stringify(result.summary)).not.toContain(evidence);
     },
   );
@@ -2715,7 +2737,10 @@ describe('verify-stendar verification launch groups', () => {
       for (const row of result.summary.scenarios)
         expect(readJsonRecord(join(evidence, row.name + '.result.json'))).toEqual(row);
       for (const name of ['summary.json', 'manifest.json']) {
-        if (fault === 'correction' && name === file) continue;
+        if (fault === 'correction' && name === file) {
+          expect(existsSync(target)).toBe(false);
+          continue;
+        }
         expect(readJsonRecord(join(evidence, name))).toMatchObject({
           result: 'failed',
           detail: result.summary.detail,
