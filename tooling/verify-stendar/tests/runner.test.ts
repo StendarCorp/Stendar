@@ -1575,7 +1575,7 @@ describe('verify-stendar installed build', () => {
         'slow stop',
         ...(name === 'quick-start'
           ? ['terminal setup', 'terminal restart', 'clock retry']
-          : ['overflow', 'overflow leak']),
+          : ['overflow', 'overflow leak', 'older exit', 'older malformed']),
       ].map((mode) => ({ name, mode })),
     ),
   )(
@@ -1619,7 +1619,13 @@ describe('verify-stendar installed build', () => {
           'case "$1" in',
           '  --version) if [ "$HOME" = ' +
             JSON.stringify(join(scratch, 'release-older-home')) +
-            ' ]; then exit 9; fi; echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
+            ' ]; then ' +
+            (mode === 'older exit'
+              ? 'echo private-older >&2; exit 9'
+              : mode === 'older malformed'
+                ? 'echo private-older; exit 0'
+                : 'true') +
+            '; fi; echo "$version (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0 ;;',
           '  install)',
           '    mkdir -p "$target/bin" "$HOME/.local/bin"',
           '    ln -sfn "$target" "$root/current"',
@@ -1778,6 +1784,24 @@ describe('verify-stendar installed build', () => {
           },
         ],
       });
+      if (mode.startsWith('older')) {
+        expect(result.exitCode).toBe(1);
+        expect(launches).toEqual([]);
+        expect(existsSync(join(scratch, 'release-older-home'))).toBe(false);
+        expect(result.summary.scenarios[0]?.invariants).toContainEqual(
+          passed('release-install-path-hint'),
+        );
+        const id = 'release-install-refuses-older';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
+        expect(detail).toContain(
+          mode === 'older exit'
+            ? 'stendar --version exited 9'
+            : 'stendar --version exited 0. No valid release stamp',
+        );
+        expectLaunchReports(evidence, name, id, detail, ['private-older', home, scratch]);
+        return;
+      }
       if (mode !== 'terminal setup') expect(child?.pid).toBeDefined();
       if (mode === 'clock retry') {
         expect(readFileSync(attempts, 'utf8')).toBe('login\nlogin\n');
@@ -1889,7 +1913,7 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(['exit', 'overflow', 'cancel'])(
+  it.each(['exit', 'overflow', 'cancel', 'timeout'])(
     'accounts for a source stamp %s before the installed walkthrough',
     { timeout: 20_000 },
     async (mode) => {
@@ -1906,14 +1930,17 @@ describe('verify-stendar installed build', () => {
         release.program,
         [
           '#!/bin/sh',
+          'if [ "$1" = install ]; then touch ' + JSON.stringify(finished) + '; fi',
           'if [ "$1" = --version ]; then',
           '  echo $$ > ' + JSON.stringify(pidFile),
           '  echo private-stamp >&2',
-          mode === 'cancel'
-            ? '  sleep 4; touch ' + JSON.stringify(finished)
-            : mode === 'overflow'
-              ? '  head -c 1100000 /dev/zero'
-              : '  echo private-diagnostic',
+          mode === 'timeout'
+            ? `  trap 'echo "0.1.0-beta.7 (commit 0123456789abcdef0123456789abcdef01234567)"; exit 0' TERM; sleep 8`
+            : mode === 'cancel'
+              ? '  sleep 4; touch ' + JSON.stringify(finished)
+              : mode === 'overflow'
+                ? '  head -c 1100000 /dev/zero'
+                : '  echo private-diagnostic',
           '  exit 9',
           'fi',
           original,
@@ -1923,7 +1950,27 @@ describe('verify-stendar installed build', () => {
         ...baseInput(packageRoot, evidence, scratch),
         build: 'installed',
         installedBin: release.bin,
-        scenarios: [scenario],
+        scenarios: [
+          {
+            ...scenario,
+            phases: {
+              mutation: async (context) => {
+                const mutation = scenario.phases.mutation;
+                if (!mutation) throw new Error('expected release mutation');
+                return mutation({
+                  ...context,
+                  runProduct: (command, args, env, timeout) =>
+                    context.runProduct(
+                      command,
+                      args,
+                      env,
+                      mode === 'timeout' ? Math.min(timeout ?? 8000, 1200) : timeout,
+                    ),
+                });
+              },
+            },
+          },
+        ],
         signal: controller.signal,
       });
       const pid = await waitForPid(pidFile);
@@ -1932,14 +1979,17 @@ describe('verify-stendar installed build', () => {
       expect(processRunning(pid)).toBe(false);
       expect(result.exitCode).toBe(1);
       expect(existsSync(finished)).toBe(false);
+      if (mode === 'timeout') expect(result.summary.cleanup).toBe('released');
       if (mode !== 'cancel') {
         const id = 'release-install-secrets-unprinted';
         const detail =
           result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
         expect(detail).toContain(
-          mode === 'exit'
-            ? 'stendar --version exited 9'
-            : 'product command output exceeded the byte limit',
+          mode === 'timeout'
+            ? 'stendar --version exited 0. The version probe timed out'
+            : mode === 'exit'
+              ? 'stendar --version exited 9'
+              : 'product command output exceeded the byte limit',
         );
         expectLaunchReports(evidence, scenario.name, id, detail, [
           'private-stamp',
@@ -1951,7 +2001,7 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(['cancellation', 'early exit'])(
+  it.each(['cancellation', 'early exit', 'write failure', 'unit failure', 'both failures'])(
     'waits for the installed HTTP server on %s before it listens',
     { timeout: 20_000 },
     async (mode) => {
@@ -1959,6 +2009,19 @@ describe('verify-stendar installed build', () => {
       const scratch = temporaryDirectory();
       const evidence = temporaryDirectory();
       const ready = join(scratch, 'listening');
+      const unit = join(
+        release.bin,
+        '..',
+        '..',
+        '.config',
+        'systemd',
+        'user',
+        'stendar-mcp-http-grok-bot.service',
+      );
+      const logBlocked = mode === 'write failure' || mode === 'both failures';
+      const unitBlocked = mode === 'unit failure' || mode === 'both failures';
+      if (logBlocked) mkdirSync(join(evidence, 'mcp-remote-03-server-stderr.log'));
+
       const controller = new AbortController();
       const scenario = productionScenarios.find((item) => item.name === 'mcp-remote');
       if (!scenario) throw new Error('expected installed HTTP scenario');
@@ -1967,7 +2030,8 @@ describe('verify-stendar installed build', () => {
         [
           '#!' + process.execPath,
           "const fs=require('node:fs')",
-          mode === 'early exit'
+          unitBlocked ? 'fs.mkdirSync(' + JSON.stringify(unit) + ',{recursive:true})' : '',
+          mode !== 'cancellation'
             ? "process.stderr.write('private-http-error');process.exitCode=6"
             : 'const fallback=setTimeout(()=>{process.exitCode=1},15000)',
           "process.on('SIGTERM',()=>setTimeout(()=>clearTimeout(fallback),1200))",
@@ -1990,20 +2054,26 @@ describe('verify-stendar installed build', () => {
       expect(processRunning(pid)).toBe(false);
       for (const file of ['manifest', 'summary'])
         expect(readJsonRecord(join(evidence, file + '.json')).cleanup).toBe('released');
-      if (mode === 'early exit') {
+      if (mode !== 'cancellation') {
         const row = result.summary.scenarios[0]?.invariants[0];
         const detail = row?.detail ?? '';
         expect(detail).toContain('stendar-mcp-http exited 6 before it listened');
+        if (logBlocked) expect(detail).toContain('could not write evidence');
+        if (unitBlocked) expect(detail).toContain('could not remove the MCP service unit');
         expectLaunchReports(evidence, scenario.name, row?.id ?? '', detail, [
           'private-http-error',
           scratch,
           release.root,
         ]);
-        expect(evidenceText(evidence)).not.toContain('private-http-error');
+        if (!logBlocked) expect(evidenceText(evidence)).not.toContain('private-http-error');
       }
-      const snapshot = evidenceText(evidence);
+      const snapshot = logBlocked
+        ? readFileSync(join(evidence, 'summary.json'), 'utf8')
+        : evidenceText(evidence);
       await wait(100);
-      expect(evidenceText(evidence)).toBe(snapshot);
+      expect(
+        logBlocked ? readFileSync(join(evidence, 'summary.json'), 'utf8') : evidenceText(evidence),
+      ).toBe(snapshot);
     },
   );
 
@@ -3134,28 +3204,61 @@ describe('verify-stendar verification launch groups', () => {
     expect(readEnvironmentLog(launches).filter((row) => processRunning(row.pid))).toEqual([]);
   });
 
-  it('retains sanitized evidence for a successful prerequisite omitted from the named summary', async () => {
+  it('retains clean prerequisite evidence outside a successful named summary', async () => {
     const evidence = temporaryDirectory();
     const result = await runVerifier({
       ...baseInput(packageRoot, evidence, temporaryDirectory()),
       scenarioNames: ['beta'],
       scenarios: [
-        scenario('alpha', ['a'], async (context) => {
-          const detail = 'registered "diagnostic" value';
-          context.rememberSecret(detail);
-          return [{ ...passed('a'), detail }];
-        }),
+        scenario('alpha', ['a'], async () => [passed('a')]),
         scenario('beta', ['b'], async () => [passed('b')], ['alpha']),
       ],
     });
     expect(result.exitCode).toBe(0);
     expect(result.summary.scenarios.map((row) => row.name)).toEqual(['beta']);
-    expect(existsSync(join(evidence, 'alpha.result.json'))).toBe(true);
     expect(readJsonRecord(join(evidence, 'alpha.result.json'))).toEqual({
       name: 'alpha',
-      invariants: [{ ...passed('a'), detail: '[redacted]' }],
+      invariants: [passed('a')],
     });
   });
+
+  it.each(['selected', 'prerequisite', 'quoted prerequisite'])(
+    'fails a %s with a registered secret in its result and preserves peers',
+    async (mode) => {
+      const evidence = temporaryDirectory();
+      let detail = '';
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, temporaryDirectory()),
+        ...(mode === 'selected' ? {} : { scenarioNames: ['beta'] }),
+        scenarios: [
+          scenario('alpha', ['a'], async (context) => {
+            detail =
+              mode === 'quoted prerequisite'
+                ? 'registered "diagnostic" value'
+                : context.daemonToken;
+            if (mode === 'quoted prerequisite') context.rememberSecret(detail);
+            return [{ ...passed('a'), detail }];
+          }),
+          scenario('beta', ['b'], async () => [passed('b')], ['alpha']),
+        ],
+      });
+      expect(detail.length).toBeGreaterThan(15);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.scenarios.map((row) => row.name)).toEqual(['alpha', 'beta']);
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('b')]);
+      expectLaunchReports(
+        evidence,
+        'alpha',
+        'a',
+        '[redacted]. generated secret remained in evidence',
+        [detail],
+      );
+      expect(readJsonRecord(join(evidence, 'beta.result.json')).invariants).toEqual([passed('b')]);
+      expect(readJsonRecord(join(evidence, 'manifest.json')).invariants).toEqual(
+        result.summary.scenarios.flatMap((row) => row.invariants),
+      );
+    },
+  );
 
   it.each(['evidence', 'runtime', 'unattributed'])(
     'fails on leaked %s without overwriting independent results',
