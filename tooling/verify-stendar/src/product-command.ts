@@ -15,6 +15,7 @@ export interface PhaseChild {
 export const phaseChildren = new AsyncLocalStorage<{
   readonly signal: AbortSignal;
   readonly children: Set<PhaseChild>;
+  readonly unconfirmedCleanup: (failure: Error) => void;
 }>();
 
 export const terminationGraceMs = 2_000;

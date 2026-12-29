@@ -1241,7 +1241,17 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let children = new Set<PhaseChild>();
   let running: Promise<readonly InvariantResult[]> | undefined;
   const invoke = (action: () => Promise<readonly InvariantResult[]>) => {
-    running = phaseChildren.run({ signal: phase.signal, children }, action);
+    running = phaseChildren.run(
+      {
+        signal: phase.signal,
+        children,
+        unconfirmedCleanup: (failure) => {
+          state.blockLaunches();
+          state.cleanupDetails.add(failureDetail(failure));
+        },
+      },
+      action,
+    );
     return running.catch((cause: unknown) => {
       if (rejectedLaunch) failures.set(rejectedLaunch.message, rejectedLaunch);
       throw cause;

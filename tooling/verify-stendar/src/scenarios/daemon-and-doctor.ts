@@ -300,7 +300,7 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
         ? passed('daemon-restart-through-descriptor')
         : failed(
             'daemon-restart-through-descriptor',
-            `a start with the unlock passphrase exited ${String(restarted.status)}`,
+            `a start with the unlock passphrase exited ${String(restarted.status)}. The repeated setup exited ${String(again.status)}`,
           ),
       printed.some(
         (text) => text.includes(unlockPassphrase) || text.includes(wrongUnlockPassphrase),

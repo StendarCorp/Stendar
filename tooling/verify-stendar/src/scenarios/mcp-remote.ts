@@ -380,7 +380,9 @@ const startServer = async (input: {
     listened,
     errored,
     exited,
-    delay(startupBudgetMs, AbortSignal.any([budget.signal, signal])).then(() => 'timeout' as const),
+    delay(startupBudgetMs, AbortSignal.any([budget.signal, signal])).then(() =>
+      signal.aborted ? ('interrupted' as const) : ('timeout' as const),
+    ),
   ]);
   budget.abort();
   if (outcome instanceof URL) return { url: outcome, log: () => log, stop };
@@ -390,11 +392,13 @@ const startServer = async (input: {
   const status = child.exitCode;
   const exit = status === null ? 'ended without an exit code' : 'exited ' + String(status);
   const detail = 'stendar-mcp-http ' + exit + ' before it listened';
-  throw reportedFailure(
-    outcome === 'exited' ? detail : 'stendar-mcp-http startup timed out. ' + detail,
-    { cause: log },
-    status,
-  );
+  const reason =
+    outcome === 'interrupted'
+      ? 'stendar-mcp-http startup was interrupted. '
+      : outcome === 'timeout'
+        ? 'stendar-mcp-http startup timed out. '
+        : '';
+  throw reportedFailure(reason + detail, { cause: log }, status);
 };
 
 const capabilitiesCall = async (url: URL, token: string | undefined): Promise<unknown> => {
@@ -496,7 +500,7 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     });
     for (const token of printedTokens(add.stdout)) context.rememberSecret(token);
     const tokenFile = observedTokenFile(tokenPath);
-    const serviceUnit = createdUnit?.isFile() ? readFileSync(unitPath, 'utf8') : undefined;
+    const serviceUnit = createdUnit?.isFile() === true ? readFileSync(unitPath, 'utf8') : undefined;
     const doctor = await context.runProductWithInput({
       command: context.cli.command,
       args: [...context.cli.args, 'doctor', '--automation'],
@@ -560,19 +564,26 @@ const mutation = async (context: ScenarioContext): Promise<readonly InvariantRes
     } catch {
       failures.push('The verifier could not confirm MCP server shutdown');
     }
+    const removalFailed = (cause?: unknown) => {
+      const failure = reportedFailure('The verifier could not remove the MCP service unit', {
+        cause,
+      });
+      phaseChildren.getStore()?.unconfirmedCleanup(failure);
+      failures.push(failure.message);
+    };
     try {
       const remaining = lstatSync(unitPath, { throwIfNoEntry: false });
       if (remaining) {
         if (
-          createdUnit?.isFile() &&
+          createdUnit?.isFile() === true &&
           remaining.dev === createdUnit.dev &&
           remaining.ino === createdUnit.ino
         )
           rmSync(unitPath, { force: true });
-        else failures.push('The verifier could not remove the MCP service unit');
+        else removalFailed();
       }
-    } catch {
-      failures.push('The verifier could not remove the MCP service unit');
+    } catch (cause) {
+      removalFailed(cause);
     }
   }
   if (!observation || failures.length) return notReached(failures.join('. '));
