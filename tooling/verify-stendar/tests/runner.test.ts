@@ -299,6 +299,7 @@ function spawnLifetimeHarness(input: {
   readonly ready: string;
   readonly restart?: boolean;
   readonly front?: string;
+  readonly helpers?: string | undefined;
   readonly daemonEnvironment: Record<string, string>;
 }): {
   readonly child: ReturnType<typeof spawn>;
@@ -313,6 +314,7 @@ function spawnLifetimeHarness(input: {
       ...inheritedProcessEnvironment(),
       STENDAR_VERIFY_HARNESS_READY: input.ready,
       STENDAR_VERIFY_HARNESS_FRONT: input.front,
+      STENDAR_VERIFY_HARNESS_HELPERS: input.helpers,
       STENDAR_VERIFY_HARNESS_RESTART: input.restart ? '1' : '0',
       STENDAR_VERIFY_HARNESS_INPUT: JSON.stringify({
         ...baseInput(packageRoot, input.evidence, input.scratch),
@@ -3725,32 +3727,58 @@ describe('verify-stendar detached product processes', () => {
 });
 
 describe('verify-stendar runner process release', () => {
-  it(
-    'records a stalled mount opening and completed peer before termination',
+  it.each([
+    { phase: 'stalled mount opening', helper: undefined, exits: false },
+    { phase: 'stalled certificate helper', helper: 'openssl', exits: false },
+    { phase: 'exiting certificate helper', helper: 'openssl', exits: true },
+    { phase: 'stalled stop helper', helper: 'kill', exits: false },
+  ])(
+    'records $phase and completed peer before termination',
     { timeout: 35_000 },
-    async () => {
+    async ({ helper, exits }) => {
       const evidence = temporaryDirectory();
       const scratch = temporaryDirectory();
-      const ready = join(evidence, 'front.pid');
+      const ready = join(evidence, 'ready.pid');
       const front = join(evidence, 'stalled.mjs');
+      const frontPid = join(evidence, 'front.pid');
       const stopped = join(evidence, 'terminated');
+      const helpers = temporaryDirectory();
+      if (helper === 'kill') {
+        writeFileSync(
+          front,
+          [
+            "import { writeFileSync } from 'node:fs';",
+            `writeFileSync(${JSON.stringify(frontPid)}, String(process.pid));`,
+            "console.log(JSON.stringify({ kind: 'listening', port: 0, pid: process.pid }));",
+            'setTimeout(() => undefined, 40000);',
+          ].join('\n'),
+        );
+      }
       writeFileSync(
-        front,
+        helper === undefined ? front : join(helpers, helper),
         [
+          '#!/usr/bin/env node',
           "import { writeFileSync } from 'node:fs';",
-          `process.on('SIGTERM',()=>writeFileSync(${JSON.stringify(stopped)}, String(process.pid)));`,
+          "process.on('SIGTERM', () => {",
+          `  writeFileSync(${JSON.stringify(stopped)}, String(process.pid));`,
+          exits ? '  setTimeout(() => process.exit(0), 250);' : '',
+          '});',
           `writeFileSync(${JSON.stringify(ready)},String(process.pid));`,
           'setTimeout(()=>undefined, 40000);',
         ].join('\n'),
+        { mode: 0o700 },
       );
       const harness = spawnLifetimeHarness({
         evidence,
         scratch,
         ready,
         front,
+        helpers: helper === undefined ? undefined : helpers,
         daemonEnvironment: {},
       });
       remember(harness.child.pid);
+      const fronts = helper === 'kill' ? [await waitForPid(frontPid, harness.child)] : [];
+      for (const pid of fronts) remember(pid);
       const pid = await waitForPid(ready, harness.child);
       remember(pid);
       const ended = new Promise<number | null>((resolve) => {
@@ -3760,17 +3788,20 @@ describe('verify-stendar runner process release', () => {
       harness.child.kill('SIGTERM');
       expect(await ended).toBe(1);
       expect(performance.now() - start).toBeLessThan(19_000);
-      expect(readPid(stopped)).toBe(pid);
-      expect(processRunning(pid)).toBe(true);
+      expect(processRunning(pid)).toBe(!exits);
+      expect(await waitForPid(stopped)).toBe(pid);
       const peer = passed('hold-steady');
       const summary = readJsonRecord(join(evidence, 'summary.json'));
       const manifest = readJsonRecord(join(evidence, 'manifest.json'));
       for (const report of [summary, manifest]) {
-        expect(report).toMatchObject({
-          result: 'failed',
-          cleanup: 'unresolved-launch',
-          leftRunning: [pid],
-        });
+        expect(report.result).toBe('failed');
+        if (exits) {
+          expect(report.cleanup).toBe('released');
+          expect(report.leftRunning).toBeUndefined();
+        } else {
+          expect(report.leftRunning).toEqual([...fronts, pid]);
+          expect(report.cleanup).toBe('unresolved-launch');
+        }
       }
       expect(summary.scenarios).toContainEqual({ name: 'hold', invariants: [peer] });
       expect(manifest.invariants).toContainEqual(peer);

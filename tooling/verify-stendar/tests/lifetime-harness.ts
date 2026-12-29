@@ -1,4 +1,5 @@
 import { Schema } from 'effect';
+import { addAbortListener } from 'node:events';
 import { writeFileSync } from 'node:fs';
 
 import { runUntilTermination } from '@stendar/control/resources/termination';
@@ -23,6 +24,7 @@ if (readyFile === undefined) {
 }
 
 const front = process.env.STENDAR_VERIFY_HARNESS_FRONT;
+const helpers = process.env.STENDAR_VERIFY_HARNESS_HELPERS;
 const hold: ScenarioModule = {
   name: 'hold',
   invariantIds: ['hold-steady'],
@@ -67,7 +69,21 @@ await runUntilTermination(
             { ...input, signal, requiredEndStates: [], scenarios: [hold, ...mounts] },
             {
               capability: () => ({ kind: 'available', elevate: [] }),
-              open: (options) => openFakeCoinbaseWorld({ ...options, programPath: front, port: 0 }),
+              open: async (options) => {
+                const world = { ...options, programPath: front, port: 0 };
+                if (helpers === undefined) return openFakeCoinbaseWorld(world);
+                process.env.PATH = `${helpers}:${process.env.PATH ?? ''}`;
+                if (!options.cleanupSignal) throw new Error('missing cleanup deadline');
+                const deadline = new AbortController();
+                using _stopping = addAbortListener(options.signal, () => {
+                  setTimeout(() => deadline.abort(), 1_000).unref();
+                });
+                return await openFakeCoinbaseWorld({
+                  ...world,
+                  stopDeadlineMilliseconds: 2_000,
+                  cleanupSignal: AbortSignal.any([options.cleanupSignal, deadline.signal]),
+                });
+              },
               launch: () => {
                 throw new Error('stalled front cannot launch a daemon');
               },
