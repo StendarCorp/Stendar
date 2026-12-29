@@ -303,7 +303,12 @@ export const openFakeCoinbaseWorld = async (input: {
     args: frontArguments,
   });
   if (signal.aborted) throw stoppedBeforeListening();
-  const log = openEvidenceLog(input.logPath);
+  let log: ReturnType<typeof openEvidenceLog>;
+  try {
+    log = openEvidenceLog(input.logPath);
+  } catch (cause) {
+    throw exchangeError('the fake Coinbase exchange could not open the exchange log', cause);
+  }
   let front: ChildProcess;
   try {
     front = spawn(launch.command, [...launch.args], { stdio: ['pipe', 'pipe', log.fd] });

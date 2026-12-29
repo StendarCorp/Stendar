@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { phaseChildren } from './product-command.js';
+import { manageMcpChild, phaseChildren } from './product-command.js';
 import { reportedFailure } from './failure-detail.js';
 import { writeEvidenceFile } from './evidence-file.js';
 
@@ -139,16 +139,6 @@ const textOf = (content: unknown): string =>
         .join('')
     : '';
 
-const closeGraceMs = 2_000;
-
-const exitedWithin = (exited: Promise<void>, ms: number): Promise<boolean> =>
-  Promise.race([
-    exited.then(() => true),
-    new Promise<boolean>((resolve) => {
-      setTimeout(() => resolve(false), ms).unref();
-    }),
-  ]);
-
 function detachedStdioTransport(input: {
   readonly command: string;
   readonly args: readonly string[];
@@ -159,21 +149,11 @@ function detachedStdioTransport(input: {
 }): Transport & { pids: () => readonly (number | undefined)[] } {
   const readBuffer = new ReadBuffer();
   let child: ChildProcessWithoutNullStreams | undefined;
+  let managed: ReturnType<typeof manageMcpChild> | undefined;
   let closing: Promise<void> | undefined;
   const close = async () => {
-    const running = child;
-
     readBuffer.clear();
-    if (!running) return;
-    const exited = new Promise<void>((resolve) => {
-      running.once('close', () => resolve());
-    });
-    running.stdin.end();
-    if (await exitedWithin(exited, closeGraceMs)) return;
-    running.kill('SIGTERM');
-    if (await exitedWithin(exited, closeGraceMs)) return;
-    running.kill('SIGKILL');
-    await exited;
+    await managed?.stop();
   };
   const transport: Transport & { pids: () => readonly (number | undefined)[] } = {
     pids: () => [child?.pid],
@@ -188,12 +168,13 @@ function detachedStdioTransport(input: {
           detached: true,
         });
         child = started;
+        managed = manageMcpChild(started, 'stdio');
         started.once('error', (error) => {
           reject(error);
           transport.onerror?.(error);
         });
         started.once('spawn', () => resolve());
-        started.once('close', () => {
+        void managed.closed.then(() => {
           if (child === started) child = undefined;
           transport.onclose?.();
         });

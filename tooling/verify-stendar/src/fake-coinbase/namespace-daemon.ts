@@ -11,6 +11,7 @@ export const namespaceFailure = {
   launch: { status: 73, detail: 'daemon did not start' },
   clock: { status: 74, detail: 'clock disagreement' },
   pid: { status: 75, detail: 'daemon pid publication failed' },
+  log: { status: 76, detail: 'could not open the daemon log' },
 } as const;
 
 export const namespacePidRecord = (pid: number) => `${String(pid)}\n`;

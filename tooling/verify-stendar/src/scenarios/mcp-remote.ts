@@ -12,14 +12,13 @@ import { z } from 'zod';
 import { failureDetail, reportedFailure } from '../failure-detail.js';
 import { delay } from '../bounded-io.js';
 import { inheritedProcessEnvironment } from '../process-environment.js';
-import { phaseChildren, type ProductCommandResult } from '../product-command.js';
+import { manageMcpChild, phaseChildren, type ProductCommandResult } from '../product-command.js';
 import { failed, localRuntimeBindings, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
 const remoteName = 'grok-bot';
 const listening = /listening on http:\/\/127\.0\.0\.1:(\d{1,5})\/mcp/u;
 const startupBudgetMs = 15_000;
-const stopGraceMs = 2_000;
 
 const artifacts = {
   commands: 'mcp-remote-01-commands.json',
@@ -338,27 +337,8 @@ const startServer = async (input: {
     { cwd: input.cwd, env: input.env, stdio: ['pipe', 'pipe', 'pipe'] },
   );
   let log = '';
-  const exited = new Promise<'exited'>((done) => {
-    child.once('close', () => done('exited'));
-  });
-  const shutdown = async () => {
-    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
-      await exited;
-      return;
-    }
-    child.kill('SIGTERM');
-    const grace = new AbortController();
-    const outcome = await Promise.race([
-      exited,
-      delay(stopGraceMs, grace.signal).then(() => 'waiting' as const),
-    ]);
-    grace.abort();
-    if (outcome === 'exited') return;
-    child.kill('SIGKILL');
-    await exited;
-  };
-  let stopping: Promise<void> | undefined;
-  const stop = () => (stopping ??= shutdown());
+  const { closed, stop } = manageMcpChild(child, 'http');
+  const exited = closed.then(() => 'exited' as const);
   phase?.children.add({ close: stop, pids: () => [child.pid] });
   const listener = addAbortListener(signal, () => {
     void stop().catch(() => undefined);

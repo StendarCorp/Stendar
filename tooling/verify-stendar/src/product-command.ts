@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener, once } from 'node:events';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 
 import { stopChild, stopProcess } from '@stendar/control/resources/process-signal';
 
+import { reportedFailure } from './failure-detail.js';
 import type { ProcessIdentity } from './process-ownership.js';
 
 export interface PhaseChild {
@@ -19,6 +20,58 @@ export const phaseChildren = new AsyncLocalStorage<{
 }>();
 
 export const terminationGraceMs = 2_000;
+
+export function manageMcpChild(child: ChildProcessWithoutNullStreams, transport: 'stdio' | 'http') {
+  const phase = phaseChildren.getStore();
+  const closed = Promise.withResolvers<Error | undefined>();
+  let timeout: NodeJS.Timeout | undefined;
+  const running = () =>
+    child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+  const boundClosure = () => {
+    timeout ??= setTimeout(() => {
+      const status =
+        child.exitCode === null ? 'ended without an exit code' : 'exited ' + String(child.exitCode);
+      const reason = running() ? 'could not confirm process exit' : status;
+      const failure = reportedFailure(
+        `stendar-mcp-${transport} ${reason}. The verifier could not confirm MCP stream closure`,
+      );
+      phase?.unconfirmedCleanup(failure);
+      child.unref();
+      for (const stream of child.stdio) stream?.destroy();
+      closed.resolve(failure);
+    }, terminationGraceMs);
+  };
+  child.once('exit', boundClosure);
+  child.once('close', () => {
+    clearTimeout(timeout);
+    closed.resolve(undefined);
+  });
+  const waitForClose = () =>
+    Promise.race([
+      closed.promise,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, terminationGraceMs).unref();
+      }),
+    ]);
+  const shutdown = async () => {
+    if (running() && transport === 'stdio') {
+      child.stdin.end();
+      await waitForClose();
+    }
+    if (running()) {
+      child.kill('SIGTERM');
+      await waitForClose();
+    }
+    if (running()) {
+      child.kill('SIGKILL');
+      boundClosure();
+    }
+    const failure = await closed.promise;
+    if (failure && !phase) throw failure;
+  };
+  let stopping: Promise<void> | undefined;
+  return { closed: closed.promise, stop: () => (stopping ??= shutdown()) };
+}
 
 const stoppingChildren = new WeakSet<ChildProcess>();
 

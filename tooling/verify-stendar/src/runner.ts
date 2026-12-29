@@ -1247,8 +1247,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let phase = new AbortController();
   let children = new Set<PhaseChild>();
   let running: Promise<readonly InvariantResult[]> | undefined;
-  const retainRefusal = () => {
-    if (pendingLaunch?.exitStatus !== 2) return;
+  const retainPendingLaunch = () => {
+    if (!pendingLaunch) return;
     const failure = pendingLaunch.failure();
     failures.set(failure.message, failure);
   };
@@ -1282,13 +1282,15 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
         children,
         unconfirmedCleanup: (failure) => {
           state.blockLaunches();
-          state.cleanupDetails.add(failureDetail(failure));
+          const detail = failureDetail(failure);
+          failures.set(detail, failure);
+          state.cleanupDetails.add(detail);
         },
       },
       action,
     );
     return running.catch((cause: unknown) => {
-      retainRefusal();
+      retainPendingLaunch();
       throw cause;
     });
   };
@@ -1662,8 +1664,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       }
     }
     if (publicationFailure) failures.set(publicationFailure.message, publicationFailure);
+    if (failures.size > 0 || signal.aborted) retainPendingLaunch();
     if (failures.size === 0) return undefined;
-    retainRefusal();
     const detail = [...failures.keys()].join('. ');
     if (incompleteCleanup(state) !== undefined) state.cleanupDetails.add(detail);
     return detail;
@@ -1676,9 +1678,10 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     if (owner && detail !== undefined) failScenario(owner, detail, run.scenarioResults, true);
   };
   const results = async (rows: readonly InvariantResult[]) => {
+    const failed = rows.some((row) => row.status === 'failed');
+    if (failed) retainPendingLaunch();
     const detail = await finish();
     if (detail === undefined) return rows;
-    const failed = rows.some((row) => row.status === 'failed');
     if (!installedStop && !failed) throw reportedFailure(detail);
     return rows.map((row) => {
       if (row.status !== 'failed' && (failed || installedInvariant !== row.id)) return row;
@@ -1686,7 +1689,12 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       return {
         ...row,
         status: 'failed' as const,
-        detail: reason !== undefined && !detail.includes(reason) ? reason + '. ' + detail : detail,
+        detail:
+          reason !== undefined && reason.includes(detail)
+            ? reason
+            : reason !== undefined && !detail.includes(reason)
+              ? reason + '. ' + detail
+              : detail,
       };
     });
   };

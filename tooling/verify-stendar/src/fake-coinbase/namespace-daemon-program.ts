@@ -66,7 +66,7 @@ const log = (path: string) => {
   try {
     return openEvidenceLog(path);
   } catch {
-    return refuse(namespaceFailure.launch);
+    return refuse(namespaceFailure.log);
   }
 };
 using stdout = log(plan.stdoutLog);
