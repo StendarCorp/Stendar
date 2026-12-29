@@ -1515,6 +1515,58 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it('keeps cleanup uncertain without listing an exited command as a survivor', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const leader = join(scratch, 'leader');
+    const holder = join(scratch, 'holder');
+    const entered: string[] = [];
+    const { result, rejected } = await withFailedLivenessRead(
+      () => positivePidIn(leader),
+      () =>
+        runVerifier({
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          scenarios: [
+            scenario('pending', ['pending'], async (context) => {
+              await context.runProduct(
+                '/bin/sh',
+                ['-c', 'echo $$ > "$1"; sleep 12 & echo $! > "$2"; exit 7', 'sh', leader, holder],
+                {},
+                1500,
+              );
+              return [passed('pending')];
+            }),
+            verificationScenario('peer', ['peer'], async () => {
+              entered.push('peer');
+              return [passed('peer')];
+            }),
+          ],
+        }),
+    );
+    const pid = readPid(leader);
+    const descendant = readPid(holder);
+    remember(descendant);
+    expect(rejected).toBe(pid);
+    expect(processRunning(pid)).toBe(false);
+    expect(processRunning(descendant)).toBe(true);
+    expect(result.exitCode).toBe(1);
+    expect(entered).toEqual([]);
+    expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain('installation blocked');
+    const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+    expect(detail).toContain('Scenario command exited 7');
+    expect(detail).toContain('command cleanup could not be confirmed');
+    expectLaunchReports(evidence, 'pending', 'pending', detail, [
+      scratch,
+      'cannot observe launched process',
+    ]);
+    for (const file of ['summary.json', 'manifest.json']) {
+      const report = readJsonRecord(join(evidence, file));
+      expect(report.cleanup).toBe('unresolved-launch');
+      expect(report.leftRunning).not.toContain(pid);
+    }
+  });
+
   it.each(['timeout', 'overflow', 'cancel'])(
     'accounts for an ordinary command that cannot stop after %s',
     async (mode) => {
@@ -2484,16 +2536,17 @@ describe('verify-stendar installed build', () => {
   );
 
   it.each([
-    { setup: 7, first: 0 },
-    { setup: 2, first: 4 },
-    { setup: 7, first: 4 },
-    { setup: 2, first: 0 },
+    { setup: 7, first: 0, final: 0 },
+    { setup: 2, first: 4, final: 0 },
+    { setup: 7, first: 4, final: 0 },
+    { setup: 2, first: 0, final: 0 },
+    { setup: 2, first: 0, final: 4 },
   ])(
-    'retains nested setup exit $setup and intermediate stop $first across final cleanup',
-    async ({ setup, first }) => {
+    'retains nested setup exit $setup and intermediate stop $first across final cleanup $final',
+    async ({ setup, first, final }) => {
       const release = fakeInstalledRelease();
       const evidence = temporaryDirectory();
-      const unsafe = setup !== 2 || first !== 0;
+      const unsafe = setup !== 2 || first !== 0 || final !== 0;
       const calls: (number | null)[] = [];
       const result = await runVerifier({
         ...baseInput(packageRoot, evidence, temporaryDirectory()),
@@ -2517,7 +2570,7 @@ describe('verify-stendar installed build', () => {
               await run(['daemon', 'stop'], first);
               return [passed('nested')];
             } finally {
-              await run(['daemon', 'stop'], 0);
+              await run(['daemon', 'stop'], final);
             }
           }),
           ...(unsafe
@@ -2542,7 +2595,7 @@ describe('verify-stendar installed build', () => {
       expect(detail).toContain('Nested installation command exited ' + String(setup));
       if (setup === 7) expect(detail).toContain('no new readable record');
       if (first === 4) expect(detail).toContain('Nested installation stop exited 4');
-      expect(detail).toContain('Nested installation stop exited 0');
+      expect(detail).toContain('Nested installation stop exited ' + String(final));
       expect(detail).toContain('cleanup could not be confirmed');
       expectLaunchReports(evidence, 'outer', 'nested', detail, [
         release.root,
@@ -2550,6 +2603,49 @@ describe('verify-stendar installed build', () => {
       ]);
     },
   );
+
+  it('retains nested setup rejection when evidence fails before the successful final stop', async () => {
+    const release = fakeInstalledRelease();
+    const evidence = temporaryDirectory();
+    const calls: (number | null)[] = [];
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, temporaryDirectory()),
+      installedBin: release.bin,
+      build: 'installed',
+      scenarios: [
+        scenario('outer', ['nested'], async (context) => {
+          const run = async (args: string[], status: number) => {
+            writeFileSync(release.program, '#!/bin/sh\nexit ' + String(status) + '\n');
+            const result = await context.runCliInInstallation({
+              installation: 'custody-installation',
+              args,
+            });
+            calls.push(result.status);
+          };
+          try {
+            await run(['setup'], 2);
+            mkdirSync(join(evidence, 'setup.json'));
+            context.writeEvidence('setup.json', 'private-setup-output');
+            return [passed('nested')];
+          } finally {
+            await run(['daemon', 'stop'], 0);
+          }
+        }),
+        scenario('peer', ['peer'], async () => [passed('peer')]),
+      ],
+    });
+    expect(calls).toEqual([2, 0]);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('released');
+    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+    const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+    expect(detail).toContain('The verifier could not write evidence');
+    expect(detail).toContain('Nested installation command exited 2');
+    expectLaunchReports(evidence, 'outer', 'nested', detail, [
+      release.root,
+      'private-setup-output',
+    ]);
+  });
 
   it('keeps the failing fresh nested launch through a confirmed stop and a failed final stop', async () => {
     const release = fakeInstalledRelease();
@@ -3921,10 +4017,12 @@ describe('verify-stendar verification launch groups', () => {
       fs.linkSync(original, linked);
       const shared = file === 'daemon.stdout.log';
       const dedicated = file === 'owner.daemon.stderr.log';
+      const launches = join(evidence, 'launches');
       const result = await runVerifier({
         ...groupInput(packageRoot, evidence, scratch),
         releaseScratch: true,
         requiredEndStates: [],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: launches },
         scenarios: [
           shared || dedicated
             ? {
@@ -3946,10 +4044,17 @@ describe('verify-stendar verification launch groups', () => {
       expect(fs.statSync(linked).ino).toBe(fs.statSync(original).ino);
       expect(result.exitCode).toBe(1);
       expect(existsSync(scratch)).toBe(false);
-      const detail = result.summary.scenarios[0]?.invariants[0]?.detail;
-      expect(detail).toMatch(
-        /could not (write evidence|record the launcher log|confirm daemon startup)/,
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain(
+        file === 'trace.txt' ? 'could not write evidence' : 'could not record the launcher log',
       );
+      if (file === 'owner.daemon.stdout.log') {
+        expect(readEnvironmentLog(launches)).toHaveLength(1);
+        expect(detail).toBe(
+          'Verification daemon launch failed. The verifier could not record the launcher log',
+        );
+      }
+      expectLaunchReports(evidence, 'owner', 'owner', detail, [original, evidence]);
       expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
         result.summary.scenarios[0],
       );
