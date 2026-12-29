@@ -6,8 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { delay } from '../bounded-io.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, fileText, parsedJson, verdict } from '../scenario-support.js';
-import { failureDetail } from '../launch-report.js';
-import { checkInstalledLogs, releaseStamp, resultField } from './release-install.js';
+import { failureDetail } from '../failure-detail.js';
+import { InstalledOutputs, releaseStamp, resultField } from './release-install.js';
 import type { TerminalResult, TerminalStep } from '../terminal-driver.js';
 import type {
   InstalledRelease,
@@ -59,7 +59,7 @@ interface Walk {
   readonly layout: QuickStartHome;
   readonly version: string;
   readonly secrets: Secrets;
-  readonly printed: string[];
+  readonly outputs: InstalledOutputs;
   readonly installation: ReturnType<ScenarioContext['trackInstalledHome']>;
 }
 
@@ -116,9 +116,7 @@ const runCommand = async (
   command: string,
   args: readonly string[],
 ): Promise<CommandOutput> => {
-  const result = await walk.context.runProduct(command, args, userEnvironment(walk));
-  walk.printed.push(result.stdout, result.stderr);
-  return result;
+  return walk.outputs.capture(() => walk.context.runProduct(command, args, userEnvironment(walk)));
 };
 
 const runPrompted = async (
@@ -126,14 +124,14 @@ const runPrompted = async (
   args: readonly string[],
   steps: readonly TerminalStep[],
 ): Promise<TerminalResult> => {
-  const result = await walk.context.runTerminal({
-    command: 'stendar',
-    args,
-    environment: userEnvironment(walk),
-    steps,
-  });
-  walk.printed.push(result.stdout);
-  return result;
+  return walk.outputs.capture(() =>
+    walk.context.runTerminal({
+      command: 'stendar',
+      args,
+      environment: userEnvironment(walk),
+      steps,
+    }),
+  );
 };
 
 const clockUncertainCode = 'CLOCK_UNCERTAIN';
@@ -183,12 +181,13 @@ const installStep: Step = {
     const { context, release, layout, version } = walk;
     const unpacked = join(layout.downloads, `stendar-${version}`);
     cpSync(release.root, unpacked, { recursive: true, verbatimSymlinks: true });
-    const install = await context.runProductWithInput({
-      command: join(unpacked, 'bin', 'stendar'),
-      args: ['install'],
-      environment: { HOME: layout.home, PATH: systemPath },
-    });
-    walk.printed.push(install.stdout, install.stderr);
+    const install = await walk.outputs.capture(() =>
+      context.runProductWithInput({
+        command: join(unpacked, 'bin', 'stendar'),
+        args: ['install'],
+        environment: { HOME: layout.home, PATH: systemPath },
+      }),
+    );
     context.writeEvidence(artifacts.install, JSON.stringify(commandRecord(install)));
     rmSync(unpacked, { recursive: true, force: true });
     return verdict(installStep.id, [
@@ -388,7 +387,7 @@ const walkThrough = async (
       login: `quick start login ${randomBytes(18).toString('base64url')}`,
       unlock: `quick start unlock ${randomBytes(18).toString('base64url')}`,
     },
-    printed: [],
+    outputs: new InstalledOutputs(),
     installation: context.trackInstalledHome(layout.home, 'quick-start-daemon-restart'),
   };
   context.rememberSecret(walk.secrets.login);
@@ -403,14 +402,10 @@ const walkThrough = async (
       if (result.status === 'failed') break;
     }
   } finally {
-    const stopped = await walk.installation.close();
-    if (stopped) walk.printed.push(stopped.stdout, stopped.stderr);
+    walk.outputs.stopped(await walk.installation.close());
   }
   results.push(
-    checkInstalledLogs(secretsUnprinted, layout.state, walk.printed, [
-      walk.secrets.login,
-      walk.secrets.unlock,
-    ]),
+    walk.outputs.inspect(secretsUnprinted, layout.state, [walk.secrets.login, walk.secrets.unlock]),
   );
   return results;
 };

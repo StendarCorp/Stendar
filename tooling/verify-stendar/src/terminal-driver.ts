@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
+import { reportCause } from './failure-detail.js';
 import { holdsSecretFragment, redactText } from './evidence-redaction.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { processStat } from '@stendar/control/resources/process-signal';
@@ -237,8 +238,9 @@ export async function driveTerminal(options: {
   if (signal.aborted) onAbort();
   else stopping = addAbortListener(signal, onAbort);
   armDeadline();
+  let status: number | null | undefined;
   try {
-    const status = await new Promise<number | null>((resolve, reject) => {
+    status = await new Promise<number | null>((resolve, reject) => {
       child.once('error', (error) =>
         reject(
           'code' in error && error.code === 'ENOENT'
@@ -268,6 +270,14 @@ export async function driveTerminal(options: {
       stdout: Buffer.concat(stdout).toString('utf8'),
       transcript: transcript(),
     };
+  } catch (cause) {
+    if (status === undefined || !(cause instanceof Error)) throw cause;
+    const outcome = status === null ? 'ended without an exit code' : 'exited ' + String(status);
+    throw reportCause(
+      cause,
+      'Terminal command ' + outcome + '. The terminal interaction failed',
+      status,
+    );
   } finally {
     if (deadline !== undefined) clearTimeout(deadline);
     if (release !== undefined) clearTimeout(release);

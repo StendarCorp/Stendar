@@ -20,6 +20,8 @@ import {
   writeAllSync,
 } from '@stendar/control/resources/state-file';
 
+import { reportedFailure } from './failure-detail.js';
+
 const denied = 'The verifier could not write evidence';
 
 interface PendingWrite {
@@ -59,12 +61,13 @@ export function recoveryPending(path: string): boolean {
 }
 
 function checkWritable(path: string) {
-  if (interrupted.getStore()?.finished === true || recoveryPending(path)) throw new Error(denied);
+  if (interrupted.getStore()?.finished === true || recoveryPending(path))
+    throw reportedFailure(denied);
 }
 
 function checkFile(file: Stats): Stats {
   if (!file.isFile() || file.nlink !== 1 || (process.geteuid && file.uid !== process.geteuid()))
-    throw new Error(denied);
+    throw reportedFailure(denied);
   return file;
 }
 
@@ -74,7 +77,7 @@ function current(path: string): Stats | undefined {
 }
 
 function checkIdentity(expected: Stats | undefined, file: Stats | undefined): void {
-  if (expected?.dev !== file?.dev || expected?.ino !== file?.ino) throw new Error(denied);
+  if (expected?.dev !== file?.dev || expected?.ino !== file?.ino) throw reportedFailure(denied);
 }
 
 type EvidenceMode = 'replace' | 'append' | 'shared-append';
@@ -109,7 +112,7 @@ export function openEvidenceLog(path: string) {
     checkWritable(path);
     return openOutput(path, current(path), 'shared-append');
   } catch (cause) {
-    throw new Error(denied, { cause });
+    throw reportedFailure(denied, { cause });
   }
 }
 
@@ -216,7 +219,7 @@ export function writeEvidenceFile(
       if (!retained) output[Symbol.dispose]();
     }
   } catch (cause) {
-    throw new Error(denied, { cause });
+    throw reportedFailure(denied, { cause });
   }
 }
 

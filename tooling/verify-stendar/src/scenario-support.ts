@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 
-import { reportedFailure } from './launch-report.js';
+import { reportedFailure } from './failure-detail.js';
 import { inheritedProcessEnvironment } from './process-environment.js';
 import type { runProductCommand } from './product-command.js';
 import { driveTerminal, type TerminalResult } from './terminal-driver.js';

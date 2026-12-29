@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 
-import { failureDetail } from '../launch-report.js';
+import { failureDetail } from '../failure-detail.js';
 import { processCommandLine } from '../process-ownership.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, passed, unparsed, verdict } from '../scenario-support.js';
@@ -152,6 +152,7 @@ const installFailures = async (
   layout: HomeLayout,
   version: string,
   install: ProductCommandResult,
+  outputs: InstalledOutputs,
 ): Promise<string[]> => {
   const target = join(layout.releases, version);
   if (install.status !== 0) return [`stendar install exited ${String(install.status)}`];
@@ -173,11 +174,13 @@ const installFailures = async (
       failures.push(`${name} does not link to the launcher under current`);
     }
   }
-  const printed = await context.runProductWithInput({
-    command: join(layout.bin, 'stendar'),
-    args: ['--version'],
-    environment: { HOME: layout.home, PATH: installPath },
-  });
+  const printed = await outputs.capture(() =>
+    context.runProductWithInput({
+      command: join(layout.bin, 'stendar'),
+      args: ['--version'],
+      environment: { HOME: layout.home, PATH: installPath },
+    }),
+  );
   if (printed.status !== 0) failures.push('stendar --version exited ' + String(printed.status));
   else if (!printed.stdout.startsWith(version + ' (commit '))
     failures.push('stendar --version did not report the expected version');
@@ -186,7 +189,7 @@ const installFailures = async (
 
 const runRecorded = (
   context: ScenarioContext,
-  outputs: ProductCommandResult[],
+  outputs: InstalledOutputs,
   input: {
     readonly command: string;
     readonly args: readonly string[];
@@ -195,23 +198,20 @@ const runRecorded = (
     readonly inputDescriptor?: string;
   },
 ): Promise<ProductCommandResult> =>
-  context
-    .runProductWithInput({
+  outputs.capture(() =>
+    context.runProductWithInput({
       command: input.command,
       args: input.args,
       environment: { HOME: input.home, PATH: installPath },
       ...(input.input === undefined ? {} : { input: input.input }),
       ...(input.inputDescriptor === undefined ? {} : { inputDescriptor: input.inputDescriptor }),
-    })
-    .then((result) => {
-      outputs.push(result);
-      return result;
-    });
+    }),
+  );
 
 const olderVersionRefusal = async (
   context: ScenarioContext,
   release: InstalledRelease,
-  outputs: ProductCommandResult[],
+  outputs: InstalledOutputs,
 ): Promise<InvariantResult> => {
   const id = 'release-install-refuses-older';
   const layout = freshHome(context, 'release-older-home');
@@ -270,30 +270,49 @@ const releaseInstallInvariants = [
 const notReached = (detail: string): InvariantResult[] =>
   releaseInstallInvariants.map((id) => failed(id, detail));
 
-export function checkInstalledLogs(
-  id: string,
-  state: string,
-  printed: readonly string[],
-  secrets: readonly string[],
-): InvariantResult {
-  const exposed = (text: string) => secrets.some((secret) => text.includes(secret));
-  let leaked = printed.some(exposed);
-  let unreadable = false;
-  for (const name of ['daemon-stderr.log', 'runtime.log']) {
-    const path = join(state, name);
+export class InstalledOutputs {
+  private readonly printed: string[] = [];
+  private complete = true;
+
+  async capture<T extends { readonly stdout: string; readonly stderr?: string }>(
+    action: () => Promise<T>,
+  ): Promise<T> {
     try {
-      const file = lstatSync(path, { throwIfNoEntry: false });
-      if (!file) continue;
-      if (!file.isFile()) unreadable = true;
-      else if (exposed(readFileSync(path, 'utf8'))) leaked = true;
-    } catch {
-      unreadable = true;
+      const result = await action();
+      this.printed.push(result.stdout, result.stderr ?? '');
+      return result;
+    } catch (cause) {
+      this.complete = false;
+      throw cause;
     }
   }
-  return verdict(id, [
-    ...(leaked ? ['an output or log carried a passphrase'] : []),
-    ...(unreadable ? ['an installed log could not be inspected'] : []),
-  ]);
+
+  stopped(result: ProductCommandResult | undefined) {
+    if (result) this.printed.push(result.stdout, result.stderr);
+    else this.complete = false;
+  }
+
+  inspect(id: string, state: string, secrets: readonly string[]): InvariantResult {
+    const exposed = (text: string) => secrets.some((secret) => text.includes(secret));
+    let leaked = this.printed.some(exposed);
+    let unreadable = false;
+    for (const name of ['daemon-stderr.log', 'runtime.log']) {
+      const path = join(state, name);
+      try {
+        const file = lstatSync(path, { throwIfNoEntry: false });
+        if (!file) continue;
+        if (!file.isFile()) unreadable = true;
+        else if (exposed(readFileSync(path, 'utf8'))) leaked = true;
+      } catch {
+        unreadable = true;
+      }
+    }
+    return verdict(id, [
+      ...(leaked ? ['an output or log carried a passphrase'] : []),
+      ...(unreadable ? ['an installed log could not be inspected'] : []),
+      ...(this.complete ? [] : ['installed command output was incomplete']),
+    ]);
+  }
 }
 
 const releaseLifecycle = async (
@@ -306,7 +325,7 @@ const releaseLifecycle = async (
   const unlock = `verify unlock ${randomBytes(18).toString('base64url')}`;
   context.rememberSecret(login);
   context.rememberSecret(unlock);
-  const outputs: ProductCommandResult[] = [];
+  const outputs = new InstalledOutputs();
   const source = join(release.root, 'bin', 'stendar');
   const installation = context.trackInstalledHome(
     layout.home,
@@ -323,7 +342,7 @@ const releaseLifecycle = async (
     results.push(
       verdict(
         'release-install-creates-release',
-        await installFailures(context, layout, version, install),
+        await installFailures(context, layout, version, install, outputs),
       ),
     );
     results.push(
@@ -481,17 +500,9 @@ const releaseLifecycle = async (
         results.push(failed(id, reason));
     }
   } finally {
-    const stopped = await installation.close();
-    if (stopped) outputs.push(stopped);
+    outputs.stopped(await installation.close());
   }
-  results.push(
-    checkInstalledLogs(
-      'release-install-secrets-unprinted',
-      layout.state,
-      outputs.flatMap((output) => [output.stdout, output.stderr]),
-      [login, unlock],
-    ),
-  );
+  results.push(outputs.inspect('release-install-secrets-unprinted', layout.state, [login, unlock]));
   return results;
 };
 

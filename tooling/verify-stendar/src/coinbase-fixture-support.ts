@@ -7,7 +7,8 @@ import type {
 
 import { observedStdout } from './financial-support.js';
 import { runCliAtTerminal } from './scenario-support.js';
-import type { ScenarioContext } from './types.js';
+import { reportedFailure } from './failure-detail.js';
+import { scenarioNamePattern, type ScenarioContext } from './types.js';
 
 export const coinbaseFixtureProductId = 'BTC-USD';
 const enableLivePrompt = 'Type enable to continue: ';
@@ -50,8 +51,8 @@ export interface CoinbaseFixtureReader {
 
 export const coinbaseFixtureReader = (scenarioName: string): CoinbaseFixtureReader => {
   const missing = () =>
-    new Error(
-      `${scenarioName} needs the Coinbase fixture: its daemon declares no coinbaseConfiguration`,
+    reportedFailure(
+      `${scenarioNamePattern.test(scenarioName) ? scenarioName : 'scenario'} needs the Coinbase fixture: its daemon declares no coinbaseConfiguration`,
     );
   const record = async (context: ScenarioContext): Promise<CoinbaseFixtureRecord> => {
     if (context.readCoinbaseRecord === undefined) throw missing();

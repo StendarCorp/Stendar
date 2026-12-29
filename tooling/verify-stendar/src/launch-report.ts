@@ -7,17 +7,7 @@ import {
 } from './fake-coinbase/namespace-daemon.js';
 import { commandOutputLimitDetail, runProductCommand } from './product-command.js';
 
-const reasons = new WeakMap<Error, string>();
-
-export function reportedFailure(detail: string, options?: ErrorOptions): Error {
-  const failure = new Error(detail, options);
-  reasons.set(failure, detail);
-  return failure;
-}
-
-export function failureDetail(cause: unknown, fallback = 'scenario failed'): string {
-  return (cause instanceof Error ? reasons.get(cause) : undefined) ?? fallback;
-}
+import { reportedFailure } from './failure-detail.js';
 
 type Launcher =
   | 'namespace'
@@ -166,8 +156,12 @@ export class LaunchReport {
       this.outcome(),
       ...Array.from(this.issues, (issue) => launchIssues[issue]),
     ].join('. ');
-    return reportedFailure(detail, {
-      cause: this.causes.length > 1 ? new AggregateError(this.causes, detail) : this.causes[0],
-    });
+    return reportedFailure(
+      detail,
+      {
+        cause: this.causes.length > 1 ? new AggregateError(this.causes, detail) : this.causes[0],
+      },
+      this.status,
+    );
   }
 }

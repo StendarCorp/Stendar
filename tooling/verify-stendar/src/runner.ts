@@ -66,7 +66,8 @@ import {
   type ProductCommandResult,
   type runProductCommand,
 } from './product-command.js';
-import { LaunchReport, failureDetail, reportedFailure } from './launch-report.js';
+import { LaunchReport } from './launch-report.js';
+import { failedCommandStatus, failureDetail, reportedFailure } from './failure-detail.js';
 import {
   ownershipMatches,
   processCommandLine,
@@ -1396,6 +1397,24 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     }
     return result;
   };
+  const waitForWalkthrough = async (operation: Promise<unknown>) => {
+    const expired = Promise.withResolvers<false>();
+    const deadline = state.deadline.signal;
+    using _stopping = addAbortListener(deadline, () => expired.resolve(false));
+    if (deadline.aborted) expired.resolve(false);
+    const settled = await Promise.race([
+      expired.promise,
+      operation.then(
+        () => true,
+        () => true,
+      ),
+    ]);
+    if (!settled) {
+      state.blockLaunches();
+      const detail = 'The installed walkthrough exceeded its cleanup deadline';
+      failures.set(detail, reportedFailure(detail));
+    }
+  };
   let installedInvariant: string | undefined;
   const trackInstalledHome: ScenarioContext['trackInstalledHome'] = (home, cleanupInvariant) => {
     signal.throwIfAborted();
@@ -1422,7 +1441,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     let active: Promise<void> | undefined;
     let stopped: Promise<ProductCommandResult | undefined> | undefined;
     const stop = async () => {
-      await active;
+      if (active) await waitForWalkthrough(active);
       try {
         return await execute({ installation: basename(home), args: ['daemon', 'stop'] }, home);
       } catch (cause) {
@@ -1467,6 +1486,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           const result = await Promise.resolve()
             .then(action)
             .catch((cause: unknown) => {
+              const status = failedCommandStatus(cause);
+              if (status !== undefined) report.completed(status);
               const detail = failureDetail(cause, '');
               if (detail) failures.set(detail, reportedFailure(detail, { cause }));
               report.note('commandFailure', cause);
@@ -1571,15 +1592,8 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     await Promise.all([...Array.from(children, drainChild), Promise.allSettled(commands)]);
     await pending?.catch(() => undefined);
     if (installedStop) {
-      const settled = await Promise.race([
-        expired.promise,
-        Promise.allSettled([installedStop(), running]).then(() => true),
-      ]);
-      if (!settled) {
-        state.blockLaunches();
-        const detail = 'The installed walkthrough exceeded its cleanup deadline';
-        failures.set(detail, reportedFailure(detail));
-      }
+      await installedStop();
+      if (running) await waitForWalkthrough(running);
     }
     if (current !== undefined) {
       try {
