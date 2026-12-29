@@ -2595,7 +2595,15 @@ describe('verify-stendar verification launch groups', () => {
     },
   );
 
-  it.each(['rename', 'close', 'transient', 'persistent', 'sync'])(
+  it.each([
+    'rename',
+    'close',
+    'transient',
+    'persistent',
+    'sync',
+    'sync during redaction',
+    'sync recovers',
+  ])(
     'removes sensitive content when listing and replacing evidence both fail during %s',
     async (fault) => {
       const evidence = temporaryDirectory();
@@ -2605,16 +2613,19 @@ describe('verify-stendar verification launch groups', () => {
       const paths = names.map((name) => join(evidence, name));
       const rename = fs.renameSync;
       const list = fs.readdirSync;
+      const directoryFault = fault.startsWith('sync');
+      let publishing = false;
       let inspecting = false;
       const refused = new Set<string>();
       const listSpy = vi
         .spyOn(fs, 'readdirSync')
         .mockImplementation((...args: Parameters<typeof list>) => {
-          if (args[0] !== evidence || fault === 'sync') return list(...args);
+          if (args[0] !== evidence || directoryFault) return list(...args);
           inspecting = true;
           throw new Error('private listing failure');
         });
       const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (String(to).endsWith('.result.json')) publishing = true;
         if (inspecting && paths.includes(String(to))) {
           refused.add(String(to));
           throw new Error('private rename failure');
@@ -2650,7 +2661,9 @@ describe('verify-stendar verification launch groups', () => {
       });
       const syncSpy = vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
         if (
-          fault === 'sync' &&
+          directoryFault &&
+          (fault !== 'sync during redaction' || !publishing) &&
+          (fault !== 'sync recovers' || !unsynced) &&
           fs.fstatSync(fd).isDirectory() &&
           fs.realpathSync('/proc/self/fd/' + String(fd)) === evidence
         ) {
@@ -2677,12 +2690,12 @@ describe('verify-stendar verification launch groups', () => {
           ],
         });
         if (fault === 'close') expect(closed).toBe(true);
-        if (fault === 'sync') expect(unsynced).toBe(true);
+        if (directoryFault) expect(unsynced).toBe(true);
         else expect(refused).toEqual(new Set(paths));
         if (fault === 'transient' || fault === 'persistent')
           expect(blocked).toEqual(new Set(paths));
         expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
-          includedInEvidence: null,
+          includedInEvidence: fault === 'sync recovers' ? false : null,
         });
         for (const path of paths) {
           if (fault === 'persistent') {
@@ -2695,9 +2708,22 @@ describe('verify-stendar verification launch groups', () => {
         expect(result.exitCode).toBe(1);
         expect(existsSync(scratch)).toBe(false);
         expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain('generated secret');
-        expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
-          passed('peer'),
-        ]);
+        const peer = readJsonRecord(join(evidence, 'peer.result.json')).invariants;
+        expect(peer).toEqual(result.summary.scenarios[1]?.invariants);
+        if (fault === 'sync') {
+          expect(peer).toEqual([
+            {
+              id: 'peer',
+              status: 'failed',
+              detail:
+                'The verifier could not publish all reports. The verifier could not confirm correction of all reports',
+            },
+          ]);
+          expect(readJsonRecord(join(evidence, 'summary.json'))).toEqual(result.summary);
+          expect(readJsonRecord(join(evidence, 'manifest.json')).detail).toEqual(
+            result.summary.detail,
+          );
+        } else expect(peer).toEqual([passed('peer')]);
         expect(JSON.stringify(result.summary)).not.toContain('private');
       } finally {
         for (const spy of [closeSpy, truncateSpy, syncSpy]) spy.mockRestore();
