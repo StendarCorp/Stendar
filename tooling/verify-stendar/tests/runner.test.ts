@@ -1297,7 +1297,65 @@ function ciOnlyScenario(name: string): ScenarioModule {
   };
 }
 
+const holdMcpPipe = (path: string) =>
+  [
+    "const holder = require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},11000)'],{stdio:['ignore','ignore','inherit']})",
+    "require('node:fs').writeFileSync(" + JSON.stringify(path) + ', String(holder.pid))',
+    'holder.unref()',
+    "process.stderr.write('private-mcp-error');process.exitCode=6",
+  ].join(';');
+
 describe('verify-stendar gate mode', () => {
+  it(
+    'bounds stdio shutdown when an exited launcher leaves an inherited pipe',
+    { timeout: 20000 },
+    async () => {
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const holder = join(scratch, 'holder');
+      const leader = join(scratch, 'leader');
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        requiredEndStates: [],
+        scenarios: [
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+          scenario('source', ['source'], async (context) => {
+            const session = await openMcpStdioSession({
+              command: process.execPath,
+              args: [
+                '-e',
+                "require('node:fs').writeFileSync(" +
+                  JSON.stringify(leader) +
+                  ', String(process.pid));' +
+                  holdMcpPipe(holder),
+              ],
+              cwd: packageRoot,
+              env: {},
+              protocol: '2025-06-18',
+              stderrPath: join(scratch, 'stderr'),
+              signal: context.signal,
+            });
+            await session.close();
+            return [passed('source')];
+          }),
+          verificationScenario('next', ['next'], async () => [passed('next')]),
+        ],
+      });
+      remember(readPid(holder));
+      expect(processRunning(readPid(leader))).toBe(false);
+      expect(processRunning(readPid(holder))).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe('unresolved-launch');
+      expect(result.summary.leftRunning).toEqual([]);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('installation blocked');
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('stendar-mcp-stdio exited 6');
+      expect(detail).toContain('could not confirm MCP stream closure');
+      expectLaunchReports(evidence, 'source', 'source', detail, ['private-mcp-error', scratch]);
+    },
+  );
+
   it('keeps running independent installations after a closed MCP child cannot publish stderr', async () => {
     const scratch = temporaryDirectory();
     const evidence = temporaryDirectory();
@@ -1696,6 +1754,8 @@ describe('verify-stendar installed build', () => {
         'survives',
         'unpublished',
         'lost record',
+        'followup',
+        'followup and stop',
         'failed setup',
         'false stop',
         'slow stop',
@@ -1710,6 +1770,8 @@ describe('verify-stendar installed build', () => {
               'path signal',
               'restart write',
               'restart write and stop',
+              'restart followup',
+              'restart followup and stop',
             ]
           : ['overflow', 'overflow leak', 'older exit', 'older malformed']),
       ].map((mode) => ({ name, mode })),
@@ -1730,6 +1792,10 @@ describe('verify-stendar installed build', () => {
         'setup write and stop',
         'restart write',
         'restart write and stop',
+        'followup',
+        'followup and stop',
+        'restart followup',
+        'restart followup and stop',
         'overflow',
         'overflow leak',
         'clock retry',
@@ -1743,14 +1809,15 @@ describe('verify-stendar installed build', () => {
       const command = join(evidence, 'stop');
       const called = join(evidence, 'called');
       const failedWrite = mode.includes(' write');
-      const restartWrite = mode.startsWith('restart write');
+      const restartCase = mode.startsWith('restart ');
+      const followup = mode.includes('followup');
       if (failedWrite)
         mkdirSync(
           join(
             evidence,
             name === 'release-install'
               ? 'release-install-04-uninstall-refused.json'
-              : restartWrite
+              : restartCase
                 ? 'quick-start-04-daemon.json'
                 : 'quick-start-03-setup.json',
           ),
@@ -1836,7 +1903,7 @@ describe('verify-stendar installed build', () => {
       const setup = async (secret: string) => {
         passphrase = secret;
         launches.push('setup');
-        if (mode.endsWith('and stop') && (!restartWrite || launches.length === 2))
+        if (mode.endsWith('and stop') && (!restartCase || launches.length === 2))
           writeFileSync(join(home, 'stop-failure'), '1');
         child = spawn(
           process.execPath,
@@ -1874,8 +1941,8 @@ describe('verify-stendar installed build', () => {
         };
       };
       const following = () => {
-        if (mode === 'lost record') {
-          rmSync(daemonRunRecordPath(state));
+        if (mode === 'lost record' || (followup && (!restartCase || launches.length === 2))) {
+          if (mode === 'lost record') rmSync(daemonRunRecordPath(state));
           throw new Error('private walkthrough failure ' + home);
         }
         return Promise.resolve({
@@ -1906,7 +1973,7 @@ describe('verify-stendar installed build', () => {
                       return context.runTerminal(input);
                     }
                     if (input.args[0] === 'setup') return setup(input.steps.at(-1)?.input ?? '');
-                    if (mode === 'clock retry' || restartWrite) {
+                    if (mode === 'clock retry' || restartCase) {
                       if (input.args[1] === 'start') {
                         rmSync(command);
                         return setup(input.steps[0]?.input ?? '').then((result) => ({
@@ -2011,28 +2078,38 @@ describe('verify-stendar installed build', () => {
         return;
       }
       if (mode !== 'terminal setup') expect(child?.pid).toBeDefined();
-      if (failedWrite) {
+      if (failedWrite || followup || mode === 'lost record') {
         expect(result.exitCode).toBe(1);
-        expect(processRunning(Number(child?.pid))).toBe(false);
-        expect(launches).toHaveLength(restartWrite ? 2 : 1);
+        expect(processRunning(Number(child?.pid))).toBe(survives);
+        expect(launches).toHaveLength(restartCase ? 2 : 1);
         const id =
           name === 'release-install'
             ? 'release-uninstall-refuses-running-daemon'
-            : restartWrite
+            : restartCase
               ? 'quick-start-daemon-restart'
               : 'quick-start-setup';
         const detail =
           result.summary.scenarios[0]?.invariants.find((row) => row.id === id)?.detail ?? '';
-        expect(detail).toContain('The verifier could not write evidence');
         expect(detail).toContain(
-          restartWrite ? 'Installed restart exited 0' : 'Installed setup exited 0',
+          failedWrite ? 'The verifier could not write evidence' : 'scenario failed',
+        );
+        if (restartCase) expect(detail).not.toContain('Installed setup exited 0');
+        expect(detail).toContain(
+          restartCase ? 'Installed restart exited 0' : 'Installed setup exited 0',
         );
         if (mode.endsWith('and stop')) expect(detail).toContain('Installed home stop exited 4');
-        expect(result.summary.cleanup).toBe(
-          mode.endsWith('and stop') ? 'unresolved-launch' : 'released',
-        );
-        expectLaunchReports(evidence, name, id, detail, [passphrase, scratch, release.root]);
-        return;
+        expectLaunchReports(evidence, name, id, detail, [
+          passphrase,
+          scratch,
+          release.root,
+          'private walkthrough failure',
+        ]);
+        if (!survives) {
+          expect(result.summary.cleanup).toBe(
+            mode.endsWith('and stop') ? 'unresolved-launch' : 'released',
+          );
+          return;
+        }
       }
       if (mode === 'clock retry') {
         expect(readFileSync(attempts, 'utf8')).toBe('login\nlogin\n');
@@ -2324,6 +2401,7 @@ describe('verify-stendar installed build', () => {
     'early exit',
     'write failure',
     'unit failure',
+    'inherited pipe',
     'both failures',
     'replacement',
     'removal',
@@ -2348,6 +2426,9 @@ describe('verify-stendar installed build', () => {
       const blockedPath = mode === 'unit failure' || mode === 'both failures';
       const ownedFile = mode === 'replacement' || mode === 'removal';
       const unitBlocked = blockedPath || ownedFile;
+      const held = mode === 'inherited pipe';
+      const holder = join(scratch, 'holder');
+      const blocked = held || unitBlocked;
       const directory = join(unit, '..');
       const waiting = mode === 'cancellation' || mode === 'timeout';
       if (ownedFile) {
@@ -2377,9 +2458,11 @@ describe('verify-stendar installed build', () => {
             ? "fs.renameSync(file,file+'.old');fs.writeFileSync(file,'replacement')"
             : '',
           mode === 'removal' ? 'fs.chmodSync(' + JSON.stringify(directory) + ',0o500)' : '',
-          waiting
-            ? 'const fallback=setTimeout(()=>{process.exitCode=1},30000)'
-            : "process.stderr.write('private-http-error');process.exitCode=6",
+          held
+            ? holdMcpPipe(holder)
+            : waiting
+              ? 'const fallback=setTimeout(()=>{process.exitCode=1},30000)'
+              : "process.stderr.write('private-http-error');process.exitCode=6",
           "process.on('SIGTERM',()=>setTimeout(()=>clearTimeout(fallback),1200))",
           'fs.writeFileSync(' + JSON.stringify(ready) + ',String(process.pid))',
         ].join('\n'),
@@ -2390,9 +2473,9 @@ describe('verify-stendar installed build', () => {
         build: 'installed',
         installedBin: release.bin,
         scenarios: [
-          ...(unitBlocked ? [scenario('peer', ['peer'], async () => [passed('peer')])] : []),
+          ...(blocked ? [scenario('peer', ['peer'], async () => [passed('peer')])] : []),
           { ...remote, prerequisites: [] },
-          ...(unitBlocked
+          ...(blocked
             ? [
                 {
                   ...scenario('next', ['next'], async () => [passed('next')]),
@@ -2411,9 +2494,14 @@ describe('verify-stendar installed build', () => {
       });
       expect(result.exitCode).toBe(1);
       expect(processRunning(pid)).toBe(false);
+      if (held) {
+        remember(readPid(holder));
+        expect(processRunning(readPid(holder))).toBe(true);
+        expect(result.summary.leftRunning).toEqual([]);
+      }
       if (ownedFile)
         expect(readFileSync(unit, 'utf8')).toBe(mode === 'removal' ? 'original\n' : 'replacement');
-      if (unitBlocked) {
+      if (blocked) {
         expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
         expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain(
           'installation blocked',
@@ -2421,11 +2509,11 @@ describe('verify-stendar installed build', () => {
       }
       for (const file of ['manifest', 'summary']) {
         const report = readJsonRecord(join(evidence, file + '.json'));
-        expect(report.cleanup).toBe(unitBlocked ? 'unresolved-launch' : 'released');
+        expect(report.cleanup).toBe(blocked ? 'unresolved-launch' : 'released');
         if (unitBlocked)
           expect(report.cleanupDetail).toContain('could not remove the MCP service unit');
       }
-      const row = result.summary.scenarios[unitBlocked ? 1 : 0]?.invariants[0];
+      const row = result.summary.scenarios[blocked ? 1 : 0]?.invariants[0];
       const detail = row?.detail ?? '';
       expect(detail).toContain(
         'stendar-mcp-http exited ' + (waiting ? '0' : '6') + ' before it listened',
@@ -2434,6 +2522,7 @@ describe('verify-stendar installed build', () => {
         expect(detail).toContain('startup was interrupted');
         expect(detail).not.toContain('timed out');
       }
+      if (held) expect(detail).toContain('could not confirm MCP stream closure');
       if (mode === 'timeout') expect(detail).toContain('startup timed out');
       if (logBlocked) expect(detail).toContain('could not write evidence');
       if (unitBlocked) expect(detail).toContain('could not remove the MCP service unit');
@@ -3003,7 +3092,7 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it.each(['evidence', 'recovered', 'live'])(
+  it.each(['evidence', 'status', 'recovered', 'live'])(
     'attributes the current nested launch and reconciles the final stop on %s',
     async (mode) => {
       const release = fakeInstalledRelease();
@@ -3034,7 +3123,13 @@ describe('verify-stendar installed build', () => {
               await run(['daemon', 'start', '--locked']);
               pid = await waitForPid(join(state, 'ready'));
               remember(pid);
-              if (mode === 'evidence') {
+              if (mode === 'status') {
+                writeFileSync(
+                  release.program,
+                  `#!/bin/sh\nexec "${process.execPath}" -e "process.exitCode=9;process.stdout.write('x'.repeat(1100000))"\n`,
+                );
+                await run(['daemon', 'status']);
+              } else if (mode === 'evidence') {
                 mkdirSync(join(evidence, 'locked.json'));
                 context.writeEvidence('locked.json', 'private-locked-output');
               } else {
@@ -3061,9 +3156,14 @@ describe('verify-stendar installed build', () => {
       expect(readJsonRecord(join(evidence, 'refused.json'))).toEqual({ status: 2 });
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
       const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
-      if (mode === 'evidence') {
+      if (mode === 'evidence' || mode === 'status') {
+        if (mode === 'status') expect(detail).toContain('Nested installation command exited 9');
         expect(detail).toContain('Nested installation command exited 0');
-        expect(detail).toContain('The verifier could not write evidence');
+        expect(detail).toContain(
+          mode === 'evidence'
+            ? 'The verifier could not write evidence'
+            : 'product command output exceeded the byte limit',
+        );
         expect(result.summary.scenarios[2]?.invariants).toEqual([passed('next')]);
         expect(result.summary.cleanup).toBe('released');
       } else {
@@ -5880,6 +5980,79 @@ describe('verify-stendar verification launch groups', () => {
       for (const { pid } of readEnvironmentLog(log)) remember(pid);
     }
   });
+
+  it.each(['exchange', 'stdout', 'stderr'])(
+    'reports an unavailable private mount %s log before startup',
+    async (mode) => {
+      const scratch = temporaryDirectory();
+      const evidence = temporaryDirectory();
+      const exchange = mode === 'exchange';
+      const path = join(
+        evidence,
+        exchange ? 'first.coinbase.log' : 'first.daemon.' + mode + '.log',
+      );
+      mkdirSync(path);
+      writeFileSync(join(evidence, 'mount'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+      const result = await runVerifier(
+        {
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          scenarios: [
+            {
+              ...scenario('first', ['first'], async () => [passed('first')]),
+              daemon: {
+                kind: 'production-entry-fake-coinbase',
+                coinbaseConfiguration: coinbaseConfiguration(),
+              },
+            },
+          ],
+        },
+        {
+          capability: () => ({ kind: 'available', elevate: [] }),
+          open: async (input) =>
+            exchange
+              ? openFakeCoinbaseWorld({ ...input, port: 0 })
+              : {
+                  port: 443,
+                  loopbackAddress: '127.0.0.1',
+                  loopbackHosts: ['127.0.0.1'],
+                  caCertificatePath: join(input.directory, 'ca'),
+                  hostsFile: join(input.directory, 'hosts'),
+                  stateDirectory: input.directory,
+                  close: async () => {},
+                },
+          launch: ({ planPath }) => ({
+            command: process.execPath,
+            args: [
+              '--input-type=module',
+              '-e',
+              `
+          process.env.PATH=process.argv[2];
+          process.argv.splice(1,0,'launcher');
+          await import('./dist/fake-coinbase/namespace-daemon-program.js');
+        `,
+              planPath,
+              evidence,
+            ],
+          }),
+        },
+      );
+      expect(result.exitCode).toBe(1);
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain(
+        exchange
+          ? 'could not open the exchange log'
+          : 'namespace launcher exited 76: could not open the daemon log',
+      );
+      expectLaunchReports(evidence, 'first', 'first', detail, [
+        scratch,
+        evidence,
+        'EISDIR',
+        'ENOTDIR',
+      ]);
+      expect(result.summary.cleanup).toBe(exchange ? 'not-acquired' : 'unresolved-launch');
+    },
+  );
 
   it.each(['stubborn', 'cooperative', 'unannounced wrapper'])(
     'allows another mount only after a failed opening was cleaned up, %s',
