@@ -2605,6 +2605,7 @@ describe('verify-stendar verification launch groups', () => {
     { listing: true, length: 7, rollback: false, fault: 'persistent' },
     { listing: true, length: 7, rollback: false, fault: 'replaced' },
     { listing: true, length: 7, rollback: true, fault: 'append' },
+    { listing: true, length: 7, rollback: true, fault: 'append shared front' },
     { listing: true, length: 7, rollback: true, fault: 'append restored' },
     { listing: true, length: 7, rollback: true, fault: 'append changed' },
     { listing: true, length: 7, rollback: true, fault: 'append concurrent' },
@@ -2620,6 +2621,7 @@ describe('verify-stendar verification launch groups', () => {
       const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
       dirs.push(scratch);
       const append = fault.startsWith('append');
+      const shared = fault === 'append shared front';
       const concurrent = fault.startsWith('append concurrent');
       const lateAccess = [
         'append changed',
@@ -2632,7 +2634,10 @@ describe('verify-stendar verification launch groups', () => {
       const otherRoot = temporaryDirectory();
       const entered = Promise.withResolvers<() => void>();
       const dispatched = Promise.withResolvers<void>();
-      const target = join(evidence, append ? 'owner.daemon.stdout.log' : 'partial.txt');
+      const target = join(
+        evidence,
+        shared ? 'owner.coinbase.log' : append ? 'owner.daemon.stdout.log' : 'partial.txt',
+      );
       const prior = 'earlier log entry\n';
       if (append) writeFileSync(target, prior);
       const other = join(temporaryDirectory(), 'other');
@@ -2682,7 +2687,9 @@ describe('verify-stendar verification launch groups', () => {
           throw new Error('private replacement refusal');
         rename(from, to);
       });
+      let truncated = false;
       const truncateSpy = vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, size) => {
+        if (interrupted && shared && atTarget(fd)) truncated = true;
         if (interrupted && !rollback && atTarget(fd)) {
           refused = true;
           throw new Error('private rollback failure');
@@ -2726,28 +2733,47 @@ describe('verify-stendar verification launch groups', () => {
         });
       syncBuiltinESMExports();
       try {
-        const origin = runVerifier({
-          ...groupInput(packageRoot, evidence, scratch),
-          releaseScratch: true,
-          requiredEndStates: [],
-          scenarios: [
-            append
-              ? {
-                  ...scenario('owner', ['owner'], async () => [passed('owner')]),
-                  daemon: { kind: 'production-entry-own-installation' },
-                }
-              : verificationScenario('owner', ['owner'], async (context) => {
-                  context.rememberSecret(secret);
-                  const send = () => context.writeEvidence('partial.txt', secret);
-                  if (fault === 'external') {
-                    entered.resolve(send);
-                    await dispatched.promise;
-                  } else send();
-                  return [passed('owner')];
+        const origin = runVerifier(
+          {
+            ...groupInput(packageRoot, evidence, scratch),
+            releaseScratch: true,
+            requiredEndStates: [],
+            scenarios: [
+              append
+                ? {
+                    ...scenario('owner', ['owner'], async () => [passed('owner')]),
+                    daemon: shared
+                      ? {
+                          kind: 'production-entry-fake-coinbase',
+                          coinbaseConfiguration: coinbaseConfiguration(),
+                        }
+                      : { kind: 'production-entry-own-installation' },
+                  }
+                : verificationScenario('owner', ['owner'], async (context) => {
+                    context.rememberSecret(secret);
+                    const send = () => context.writeEvidence('partial.txt', secret);
+                    if (fault === 'external') {
+                      entered.resolve(send);
+                      await dispatched.promise;
+                    } else send();
+                    return [passed('owner')];
+                  }),
+              verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+            ],
+          },
+          shared
+            ? {
+                capability: () => ({
+                  kind: 'available',
+                  elevate: [join(scratch, 'no-such-elevation')],
                 }),
-            verificationScenario('peer', ['peer'], async () => [passed('peer')]),
-          ],
-        });
+                open: openFakeCoinbaseWorld,
+                launch: () => {
+                  throw new Error('unexpected launch');
+                },
+              }
+            : undefined,
+        );
         if (fault === 'external') {
           const send = await entered.promise;
           let failure: unknown = new Error('write unexpectedly succeeded');
@@ -2779,6 +2805,7 @@ describe('verify-stendar verification launch groups', () => {
         expect(written).toBe(length);
         expect(interrupted).toBe(true);
         const uncertain =
+          shared ||
           concurrent ||
           [
             'persistent',
@@ -2792,10 +2819,16 @@ describe('verify-stendar verification launch groups', () => {
         else if (append) {
           if (lateAccess) expect(metadataDenied).toBe(true);
           if (uncertain) {
+            expect(existsSync(target)).toBe(true);
             expect(statSync(target).ino).toBe(originalInode);
             expect(() => fs.fstatSync(pendingFd)).toThrow();
           }
-          if (fault === 'append refused') {
+          if (shared) {
+            expect(truncated).toBe(false);
+            expect(readFileSync(target, 'utf8')).toBe(prior + '{"kind"');
+            expect(result.summary.cleanup).toBe('released');
+            expect(result.refusedSignals).toEqual([]);
+          } else if (fault === 'append refused') {
             expect(refused).toBe(true);
             expect(readFileSync(target, 'utf8')).toBe(prior + 'fake se');
           } else if (fault === 'append tail replaced')
@@ -2815,7 +2848,11 @@ describe('verify-stendar verification launch groups', () => {
         else expect(readFileSync(target, 'utf8')).not.toContain(secret.slice(0, length));
         expect(result.exitCode).toBe(1);
         expect(result.summary.scenarios[0]?.invariants[0]?.detail).toContain(
-          append ? 'could not record the launcher log' : 'could not write evidence',
+          shared
+            ? 'the fake Coinbase exchange could not be started'
+            : append
+              ? 'could not record the launcher log'
+              : 'could not write evidence',
         );
         expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
           result.summary.scenarios[0],
