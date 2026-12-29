@@ -8,6 +8,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import { z } from 'zod';
 
+import { failureDetail, reportedFailure } from '../failure-detail.js';
 import { delay } from '../bounded-io.js';
 import { readComposedLiveness } from '../composed-client.js';
 import {
@@ -214,7 +215,8 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
     outputs.push(result);
     return result;
   };
-  try {
+  let restartOutcome: string | undefined;
+  const exercise = async (): Promise<InvariantResult[]> => {
     const setup = await run([...verifierSetupArguments, '--unlock-secret-fd', '3'], {
       input: `${context.passphrase}\n`,
       inputDescriptor: `${unlockPassphrase}\n`,
@@ -245,7 +247,9 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
     const restarted = await run(['daemon', 'start', '--unlock-secret-fd', '3', '--automation'], {
       inputDescriptor: `${unlockPassphrase}\n`,
     });
+    restartOutcome = `a start with the unlock passphrase exited ${String(restarted.status)}`;
     const again = await run(verifierSetupArguments);
+    restartOutcome += `. The repeated setup exited ${String(again.status)}`;
     context.writeEvidence('08-restart.json', restarted.stdout);
     const logs = ['daemon-stderr.log', 'runtime.log']
       .map((name) => join(installationRoot, 'state', name))
@@ -298,21 +302,26 @@ const custodyEndState = async (context: ScenarioContext): Promise<InvariantResul
       again.status === 0 &&
       resultKind(again.stdout) === 'initialized'
         ? passed('daemon-restart-through-descriptor')
-        : failed(
-            'daemon-restart-through-descriptor',
-            `a start with the unlock passphrase exited ${String(restarted.status)}. The repeated setup exited ${String(again.status)}`,
-          ),
+        : failed('daemon-restart-through-descriptor', restartOutcome),
       printed.some(
         (text) => text.includes(unlockPassphrase) || text.includes(wrongUnlockPassphrase),
       )
         ? failed('daemon-unlock-passphrase-unprinted', 'an output carried the unlock passphrase')
         : passed('daemon-unlock-passphrase-unprinted'),
     ];
-  } finally {
-    await context.runCliInInstallation({
-      installation: custodyInstallation,
-      args: ['daemon', 'stop'],
-    });
+  };
+  try {
+    try {
+      return await exercise();
+    } finally {
+      await context.runCliInInstallation({
+        installation: custodyInstallation,
+        args: ['daemon', 'stop'],
+      });
+    }
+  } catch (cause) {
+    if (restartOutcome === undefined) throw cause;
+    throw reportedFailure(restartOutcome + '. ' + failureDetail(cause), { cause });
   }
 };
 

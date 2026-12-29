@@ -1577,6 +1577,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
             failures.set(error.message, error);
             throw error;
           }
+          pendingLaunch = report;
           return result;
         } finally {
           active = undefined;
