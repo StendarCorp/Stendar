@@ -1240,7 +1240,10 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
   let running: Promise<readonly InvariantResult[]> | undefined;
   const invoke = (action: () => Promise<readonly InvariantResult[]>) => {
     running = phaseChildren.run({ signal: phase.signal, children }, action);
-    return running;
+    return running.catch((cause: unknown) => {
+      if (rejectedSetup) failures.set(rejectedSetup.message, rejectedSetup);
+      throw cause;
+    });
   };
 
   const executeOrdinary: typeof runProductCommand = async (options) => {
@@ -1367,7 +1370,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
           if (missing && report.exitStatus !== undefined) report.note('missingRecord');
           if (unconfirmed) report.note('nestedCleanup');
         }
-        if (args[0] === 'setup') rejectedSetup = result && rejected ? report.failure() : undefined;
+        if (args[0] === 'setup' && result && rejected) rejectedSetup = report.failure();
         if (result && report.failed && (!rejected || missing || unconfirmed)) {
           const failure = report.failure();
           failures.set(failure.message, failure);
@@ -1388,11 +1391,6 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
     }
     recordUnfinishedCommand(state, report);
     const uncertain = stop && incompleteCleanup(state) !== undefined;
-    if (stop) {
-      if (rejectedSetup && (!result || uncertain))
-        failures.set(rejectedSetup.message, rejectedSetup);
-      rejectedSetup = undefined;
-    }
     if (!result || uncertain || (home === undefined && stop && failures.size > 0)) {
       if (uncertain) report.note('nestedCleanup');
       const failure = report.failure();
@@ -1586,7 +1584,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
         expired.promise,
         child.close().catch(() => false as const),
       ]);
-      if (closed) {
+      if (typeof closed === 'object') {
         const failure = closed.evidenceError;
         failures.set(failureDetail(failure), failure);
       }
@@ -1613,6 +1611,7 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       }
     }
     if (failures.size === 0) return undefined;
+    if (rejectedSetup) failures.set(rejectedSetup.message, rejectedSetup);
     const detail = [...failures.keys()].join('. ');
     if (incompleteCleanup(state) !== undefined) state.cleanupDetails.add(detail);
     return detail;
@@ -1718,8 +1717,17 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         start: DaemonStart,
         report: LaunchReport,
       ): Promise<DaemonHandle | undefined> => {
-        using stdout = openEvidenceLog(join(run.evidenceRoot, group.logName + '.stdout.log'));
-        using stderr = openEvidenceLog(join(run.evidenceRoot, group.logName + '.stderr.log'));
+        const log = (stream: 'stdout' | 'stderr') => {
+          try {
+            return openEvidenceLog(join(run.evidenceRoot, group.logName + '.' + stream + '.log'));
+          } catch (cause) {
+            return report.note('logWrite', cause);
+          }
+        };
+        using stdout = log('stdout');
+        if (!stdout) return undefined;
+        using stderr = log('stderr');
+        if (!stderr) return undefined;
         const child = spawn(group.launch.command, [...group.launch.args], {
           cwd: input.root,
           env: {

@@ -202,11 +202,11 @@ export async function runProductCommand(options: {
     options.onClose?.(status, stdoutBytes <= maximumStdoutBytes ? output : undefined);
     if (stop) await Promise.race([failed.promise, stop]);
   } catch (cause) {
-    if (status === undefined && (child.exitCode !== null || child.signalCode !== null))
-      options.onClose?.(child.exitCode, undefined);
+    const exited = status !== undefined || child.exitCode !== null || child.signalCode !== null;
+    if (status === undefined && exited) options.onClose?.(child.exitCode, undefined);
     child.unref();
     for (const stream of child.stdio) stream?.destroy();
-    options.onUnfinished?.(child.pid, overflow);
+    options.onUnfinished?.(exited ? undefined : child.pid, overflow);
     throw new Error('The command cleanup could not be confirmed', { cause });
   } finally {
     stopping?.[Symbol.dispose]();

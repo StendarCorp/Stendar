@@ -4051,7 +4051,7 @@ describe('verify-stendar verification launch groups', () => {
       if (file === 'owner.daemon.stdout.log') {
         expect(readEnvironmentLog(launches)).toHaveLength(1);
         expect(detail).toBe(
-          'Verification daemon launch failed. The verifier could not record the launcher log',
+          'Verification daemon launch failed. The verifier could not record the launcher log. The verifier could not inspect or redact all evidence',
         );
       }
       expectLaunchReports(evidence, 'owner', 'owner', detail, [original, evidence]);
