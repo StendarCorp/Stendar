@@ -2275,6 +2275,52 @@ describe('verify-stendar verification launch groups', () => {
       );
   });
 
+  it.each(['owner.result.json', 'summary.json', 'manifest.json'])(
+    'corrects a visible pass after directory sync failed for %s',
+    async (file) => {
+      const evidence = temporaryDirectory();
+      let failed = false;
+      const sync = fs.fsyncSync;
+      const spy = vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        if (
+          !failed &&
+          fs.fstatSync(fd).isDirectory() &&
+          fs.realpathSync('/proc/self/fd/' + String(fd)) === fs.realpathSync(evidence) &&
+          existsSync(join(evidence, file))
+        ) {
+          failed = true;
+          throw new Error('private directory sync failure');
+        }
+        sync(fd);
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = await runVerifier({
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          scenarios: ['owner', 'peer'].map((name) =>
+            verificationScenario(name, [name], async () => [passed(name)]),
+          ),
+        });
+        expect(failed).toBe(true);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.detail).toContain('could not publish');
+        expect(readJsonRecord(join(evidence, 'summary.json'))).toEqual(result.summary);
+        expect(readJsonRecord(join(evidence, 'manifest.json'))).toMatchObject({
+          result: 'failed',
+          invariants: result.summary.scenarios.flatMap((row) => row.invariants),
+        });
+        for (const row of result.summary.scenarios)
+          expect(readJsonRecord(join(evidence, row.name + '.result.json'))).toEqual(row);
+        expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+        expect(JSON.stringify(result.summary)).not.toContain('private directory sync failure');
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
   it.each(['registered', 'forbidden'])(
     'applies the evidence policy to a %s manifest run id',
     async (kind) => {
