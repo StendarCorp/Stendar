@@ -14,7 +14,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -915,10 +915,17 @@ describe('verify-stendar scenario runner', () => {
     ]);
   });
 
-  it.each(['missing', 'denied'])(
-    'does not spawn a daemon when host process start time is %s',
-    async (fault) => {
+  it.each(
+    ['missing', 'denied'].flatMap((fault) => [false, true].map((stale) => ({ fault, stale }))),
+  )(
+    'does not spawn a daemon when host process start time is $fault and a stale pass exists $stale',
+    async ({ fault, stale }) => {
       const evidence = temporaryDirectory();
+      if (stale)
+        writeFileSync(
+          join(evidence, 'alpha.result.json'),
+          JSON.stringify({ name: 'alpha', invariants: [passed('alpha-ready')] }),
+        );
       const scratch = temporaryDirectory();
       const pidFile = join(evidence, 'daemon.pid');
       const result = await runVerifier({
@@ -932,6 +939,13 @@ describe('verify-stendar scenario runner', () => {
       });
       expect(result.exitCode).not.toBe(0);
       expect(result.summary.detail).toBe('this host cannot prove daemon process start time');
+      expectLaunchReports(
+        evidence,
+        'alpha',
+        'alpha-ready',
+        'this host cannot prove daemon process start time',
+        [scratch, 'private host identity failure'],
+      );
       expect(JSON.stringify(readJsonRecord(join(evidence, 'manifest.json')))).not.toContain(
         scratch,
       );
@@ -1410,6 +1424,134 @@ describe('verify-stendar installed build', () => {
         clearTimeout(timer);
         resume.resolve();
         for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
+  it.each(['throw', 'reject'])(
+    'keeps a replacement preparation failure private on %s',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, scratch),
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_ENV_LOG: launches },
+        scenarios: [
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+          {
+            ...scenario('prepare', ['prepared'], async (context) => {
+              await context.restartDaemon({
+                seedState: ({ stateDirectory }) => {
+                  const failure = new Error('private preparation output ' + stateDirectory);
+                  if (fault === 'throw') throw failure;
+                  return Promise.reject(failure);
+                },
+              });
+              return [passed('prepared')];
+            }),
+            daemon: { kind: 'production-entry-own-installation' },
+          },
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(readEnvironmentLog(launches)).toHaveLength(2);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expectLaunchReports(
+        evidence,
+        'prepare',
+        'prepared',
+        'The verifier could not prepare the replacement daemon',
+        [scratch, 'private preparation output'],
+      );
+    },
+  );
+
+  it.each(['timeout', 'overflow', 'cancel'])(
+    'accounts for an ordinary command that cannot stop after %s',
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const command = join(evidence, 'command');
+      const controller = new AbortController();
+      const entered: string[] = [];
+      const { result, rejected } = await withFailedLivenessRead(
+        () => positivePidIn(command),
+        async () => {
+          const running = runVerifier({
+            ...baseInput(packageRoot, evidence, scratch),
+            installedBin: release.bin,
+            build: 'installed',
+            signal: controller.signal,
+            scenarios: [
+              scenario('peer', ['peer'], async () => [passed('peer')]),
+              scenario('pending', ['pending'], async (context) => {
+                const program =
+                  "require('node:fs').writeFileSync(process.argv[1],String(process.pid));setTimeout(()=>{},12000);";
+                if (mode === 'overflow') {
+                  const original = readFileSync(release.program, 'utf8');
+                  writeFileSync(
+                    release.program,
+                    '#!/bin/sh\nexec ' +
+                      JSON.stringify(process.execPath) +
+                      ' -e ' +
+                      JSON.stringify(program + "process.stderr.write('x'.repeat(1048577))") +
+                      ' ' +
+                      JSON.stringify(command) +
+                      '\n',
+                  );
+                  try {
+                    await context.runCliResult(['status']);
+                  } finally {
+                    writeFileSync(release.program, original);
+                  }
+                } else {
+                  await context.runProduct(
+                    process.execPath,
+                    ['-e', program, command],
+                    {},
+                    mode === 'timeout' ? 1500 : undefined,
+                  );
+                }
+                return [passed('pending')];
+              }),
+              {
+                ...scenario('next', ['next'], async () => {
+                  entered.push('next');
+                  return [passed('next')];
+                }),
+                daemon: { kind: 'production-entry-own-installation' },
+              },
+            ],
+          });
+          await waitForPid(command);
+          if (mode === 'cancel') controller.abort();
+          return running;
+        },
+      );
+      const pid = readPid(command);
+      remember(pid);
+      expect(rejected).toBe(pid);
+      expect(processRunning(pid)).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(entered).toEqual([]);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      const detail = result.summary.scenarios[1]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('command cleanup could not be confirmed');
+      if (mode === 'overflow')
+        expect(detail).toContain('product command output exceeded the byte limit');
+      expectLaunchReports(evidence, 'pending', 'pending', detail, [
+        'cannot observe launched process',
+        'xxxx',
+        release.root,
+        scratch,
+      ]);
+      for (const file of ['summary.json', 'manifest.json']) {
+        const report = readJsonRecord(join(evidence, file));
+        expect(report.cleanup).toBe('unresolved-launch');
+        expect(report.cleanupDetail).toContain('command cleanup could not be confirmed');
+        expect(report.leftRunning).toEqual([pid]);
       }
     },
   );
@@ -6498,37 +6640,19 @@ describe('verify-stendar runner process release', () => {
     }
   });
 
-  it('reports a failed exchange stop without losing completed checks or exposing command output', async () => {
+  it.each(['timeout', 'cancel'])('bounds missing namespace admission on %s', async (mode) => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
-    const front = join(evidence, 'front.mjs');
-    const pidFile = join(evidence, 'front.pid');
-    const elevate = join(evidence, 'elevate.sh');
-    writeFileSync(
-      elevate,
-      'if [ "$1" = kill ]; then echo "private stop command output" >&2; exit 1; fi\nexec "$@"\n',
-    );
-    writeFileSync(
-      front,
-      `
-      import { readFileSync, writeFileSync } from 'node:fs';
-      import { createServer } from 'node:tls';
-      const config = JSON.parse(readFileSync(process.argv.at(-1)));
-      const server = createServer({
-        key: readFileSync(config.privateKeyPath),
-        cert: readFileSync(config.certificatePath),
-      }, socket => socket.end());
-      server.listen(0, config.bindAddress, () => {
-        writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-        console.log(JSON.stringify({ kind: 'listening', port: server.address().port, pid: process.pid }));
-      });
-      setTimeout(() => process.exit(1), 15000);
-    `,
-    );
-    const result = await runVerifier(
+    const controller = new AbortController();
+    const pidFile = join(scratch, 'first', 'coinbase', 'daemon.pid');
+    const socket = join(scratch, 'first', 'coinbase', 'admit.sock');
+    const opens: string[] = [];
+    const running = runVerifier(
       {
         ...groupInput(packageRoot, evidence, scratch),
         requiredEndStates: [],
+        signal: controller.signal,
+        startupTimeoutMs: mode === 'timeout' ? 1500 : 12000,
         scenarios: [
           verificationScenario('peer', ['completed'], async () => [passed('completed')]),
           ...['first', 'second'].map(
@@ -6543,16 +6667,18 @@ describe('verify-stendar runner process release', () => {
         ],
       },
       {
-        capability: () => ({ kind: 'available', elevate: ['/bin/sh', elevate] }),
-        open: async (input) => {
-          const world = await openFakeCoinbaseWorld({
-            ...input,
-            programPath: front,
-            port: 0,
-            stopDeadlineMilliseconds: 200,
-          });
-          remember(readPid(pidFile));
-          return world;
+        capability: () => ({ kind: 'available', elevate: [] }),
+        open: async ({ directory }) => {
+          opens.push(directory);
+          return {
+            port: 443,
+            loopbackAddress: '127.0.0.1',
+            loopbackHosts: ['exchange.invalid'],
+            caCertificatePath: join(directory, 'ca'),
+            hostsFile: join(directory, 'hosts'),
+            stateDirectory: directory,
+            close: async () => {},
+          };
         },
         launch: ({ planPath }) => ({
           command: process.execPath,
@@ -6560,6 +6686,115 @@ describe('verify-stendar runner process release', () => {
             '--input-type=module',
             '-e',
             `
+            import { spawn } from 'node:child_process';
+            import { readFileSync,writeFileSync } from 'node:fs';
+            const plan=JSON.parse(readFileSync(process.argv[1]));
+            const child=spawn(plan.command, plan.args, {env:{...plan.environment,STENDAR_VERIFY_HEALTH_NONCE:'wrong'},detached:true,stdio:'ignore'});
+            child.unref();
+            writeFileSync(plan.pidFile, String(child.pid)+'\\n');
+          `,
+            planPath,
+          ],
+        }),
+      },
+    );
+    const pid = await waitForPid(pidFile);
+    remember(pid);
+    await wait(350);
+    if (mode === 'cancel') controller.abort();
+    const started = performance.now();
+    const fallback = setTimeout(
+      () =>
+        connect(socket)
+          .on('error', () => undefined)
+          .end(),
+      5000,
+    );
+    try {
+      const result = await running;
+      expect(performance.now() - started).toBeLessThan(4200);
+      expect(opens).toHaveLength(1);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.refusedSignals).toEqual([pid]);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('completed')]);
+      expect(existsSync(socket)).toBe(false);
+      expectLaunchReports(
+        evidence,
+        'first',
+        'first',
+        'the fake Coinbase namespace launcher exited 0. The namespace launcher did not deliver the admission connection',
+        [scratch],
+      );
+    } finally {
+      clearTimeout(fallback);
+    }
+  });
+
+  it.each(['failed stop', 'exited wrapper'])(
+    'reports a failed exchange stop without losing completed checks or exposing command output on %s',
+    async (failure) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const front = join(evidence, 'front.mjs');
+      const pidFile = join(evidence, 'front.pid');
+      const elevate = join(evidence, 'elevate.sh');
+      writeFileSync(
+        elevate,
+        'if [ "$1" = kill ]; then echo "private stop command output" >&2; exit 1; fi\n' +
+          (failure === 'exited wrapper' ? '"$@" </dev/null &\nread line\nexit 0\n' : 'exec "$@"\n'),
+      );
+      writeFileSync(
+        front,
+        `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import { createServer } from 'node:tls';
+      const config = JSON.parse(readFileSync(process.argv.at(-1)));
+      const server = createServer({
+        key: readFileSync(config.privateKeyPath),
+        cert: readFileSync(config.certificatePath),
+      }, socket => socket.end());
+      server.listen(0, config.bindAddress, () => {
+        writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+        console.log(JSON.stringify({ kind: 'listening', port: server.address().port, pid: process.pid }));
+      });
+      setTimeout(() => process.exit(1), 15000);
+    `,
+      );
+      const result = await runVerifier(
+        {
+          ...groupInput(packageRoot, evidence, scratch),
+          requiredEndStates: [],
+          scenarios: [
+            verificationScenario('peer', ['completed'], async () => [passed('completed')]),
+            ...['first', 'second'].map(
+              (name): ScenarioModule => ({
+                ...scenario(name, [name], async () => [passed(name)]),
+                daemon: {
+                  kind: 'production-entry-fake-coinbase',
+                  coinbaseConfiguration: coinbaseConfiguration(),
+                },
+              }),
+            ),
+          ],
+        },
+        {
+          capability: () => ({ kind: 'available', elevate: ['/bin/sh', elevate] }),
+          open: async (input) => {
+            const world = await openFakeCoinbaseWorld({
+              ...input,
+              programPath: front,
+              port: 0,
+              stopDeadlineMilliseconds: 200,
+            });
+            remember(readPid(pidFile));
+            return world;
+          },
+          launch: ({ planPath }) => ({
+            command: process.execPath,
+            args: [
+              '--input-type=module',
+              '-e',
+              `
             import { spawn } from 'node:child_process';
             import { readFileSync, writeFileSync } from 'node:fs';
             import { connect } from 'node:net';
@@ -6569,40 +6804,45 @@ describe('verify-stendar runner process release', () => {
             child.unref();
             writeFileSync(plan.pidFile, String(child.pid) + '\\n');
           `,
-            planPath,
-          ],
-        }),
-      },
-    );
-    const pid = readPid(pidFile);
-    expect(result.exitCode).toBe(1);
-    expect(processRunning(pid)).toBe(true);
-    expect(existsSync(join(scratch, 'second'))).toBe(false);
-    const summary = readJsonRecord(join(evidence, 'summary.json'));
-    const manifest = readJsonRecord(join(evidence, 'manifest.json'));
-    expect(manifest.secrets).toEqual({ includedInEvidence: null });
-    for (const report of [summary, manifest]) {
-      expect(report).toMatchObject({
-        result: 'failed',
-        cleanup: 'unresolved-launch',
-        leftRunning: [pid],
-      });
-      expect(report.cleanupDetail).toEqual(
-        matching.stringContaining('stop command failed with exit code 1'),
+              planPath,
+            ],
+          }),
+        },
       );
-      expect(JSON.stringify(report)).not.toContain('private stop command output');
-    }
-    for (const [name, id] of [
-      ['peer', 'completed'],
-      ['first', 'first'],
-    ] as const) {
-      expect(summary.scenarios).toContainEqual({ name, invariants: [passed(id)] });
-      expect(manifest.invariants).toContainEqual(passed(id));
-      expect(readJsonRecord(join(evidence, name + '.result.json')).invariants).toEqual([
-        passed(id),
-      ]);
-    }
-  });
+      const pid = readPid(pidFile);
+      expect(result.exitCode).toBe(1);
+      expect(processRunning(pid)).toBe(true);
+      expect(existsSync(join(scratch, 'second'))).toBe(false);
+      const summary = readJsonRecord(join(evidence, 'summary.json'));
+      const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+      expect(manifest.secrets).toEqual({ includedInEvidence: null });
+      for (const report of [summary, manifest]) {
+        expect(report).toMatchObject({
+          result: 'failed',
+          cleanup: 'unresolved-launch',
+          leftRunning: [pid],
+        });
+        expect(report.cleanupDetail).toEqual(
+          matching.stringContaining(
+            failure === 'exited wrapper'
+              ? 'could not confirm exchange process exit'
+              : 'stop command failed with exit code 1',
+          ),
+        );
+        expect(JSON.stringify(report)).not.toContain('private stop command output');
+      }
+      for (const [name, id] of [
+        ['peer', 'completed'],
+        ['first', 'first'],
+      ] as const) {
+        expect(summary.scenarios).toContainEqual({ name, invariants: [passed(id)] });
+        expect(manifest.invariants).toContainEqual(passed(id));
+        expect(readJsonRecord(join(evidence, name + '.result.json')).invariants).toEqual([
+          passed(id),
+        ]);
+      }
+    },
+  );
 
   it.each([
     {
