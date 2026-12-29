@@ -10,11 +10,7 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import {
-  EmergencyStoredFactError,
-  stopHolding,
-  type NotStopped,
-} from '../authority/emergency/assembly.js';
+import { isUnreadableStop, stopHolding, type NotStopped } from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -103,6 +99,7 @@ export type ProposalDecisionBeginResult =
   | HiddenProposal
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'emergency_stop' }
   | Exclude<ProposalChallengeBeginResult, { readonly kind: 'challenge' }>;
 
 export interface ProposalDecisionInput {
@@ -169,7 +166,7 @@ export type ProposalRoutingRetryResult =
       readonly reason: typeof destinationUnavailable;
     }
   | { readonly kind: 'action_stale'; readonly action: ActionRow }
-  | { readonly kind: 'unknown' }
+  | { readonly kind: 'unknown' | 'emergency_stop' }
   | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
 
 export interface ProposalRoutingRetry {
@@ -414,7 +411,7 @@ export const deviceDecisionPreconditions = (
   try {
     return proposalDecisionPreconditions(context, input);
   } catch (error) {
-    if (error instanceof EmergencyStoredFactError) return { kind: 'stop_unreadable' };
+    if (isUnreadableStop(error)) return { kind: 'stop_unreadable' };
     throw error;
   }
 };
@@ -619,6 +616,10 @@ export const makeProposalDecision = (
               reviewProposal(context, { dependencies, principal, actionId: input.actionId }),
             );
             if (review.kind !== 'awaiting') return review;
+            const hold = yield* attempt(() =>
+              stopHolding(context, { access, actionId: review.action.record.id }),
+            );
+            if (hold.kind === 'held') return { kind: 'emergency_stop' as const };
             const plan = yield* attempt(() =>
               requiredPlan(context, { dependencies, action: review.action }),
             );
@@ -744,6 +745,9 @@ const retryOnContext = (
     action.record.version !== request.expectedActionVersion
   ) {
     return { kind: 'action_stale', action };
+  }
+  if (stopHolding(context, { access, actionId: action.record.id }).kind === 'held') {
+    return { kind: 'emergency_stop' };
   }
   if (proposalAssignmentEverExisted(context, { access, actionId: action.record.id })) {
     return { kind: 'assignment-exists', action };

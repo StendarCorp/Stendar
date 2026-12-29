@@ -166,6 +166,7 @@ export const PAIRED_PHONE_ERROR_CODES = [
   'passkey-already-registered',
   'passkey-missing',
   'not-allowed',
+  'emergency-stop',
   'stale',
   'challenge-rejected',
   'assertion-rejected',

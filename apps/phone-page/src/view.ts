@@ -41,6 +41,7 @@ export type DecisionFailure =
   | PasskeyFailureReason
   | 'passkey-missing'
   | 'not-allowed-here'
+  | 'emergency-stop'
   | 'stale'
   | 'challenge-rejected'
   | 'assertion-rejected'
@@ -86,7 +87,7 @@ export type NotificationsView =
 
 export type OpenedProposal =
   | {
-      readonly kind: 'reading' | 'gone' | 'unanswered' | 'unreadable';
+      readonly kind: 'reading' | 'gone' | 'stopped' | 'unanswered' | 'unreadable';
       readonly actionId: string;
     }
   | {
@@ -513,6 +514,8 @@ const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
   'not-allowed-here':
     'This phone may not decide this proposal. Its decision settings, or the amount, rule it out.',
   stale: 'This proposal moved on. Open it again to see where it stands.',
+  'emergency-stop':
+    'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
   'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
   'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',
   'clock-uncertain': "Stendar's clock is uncertain, so it approves nothing right now.",
@@ -551,7 +554,8 @@ const decisionButtons = (
 ): readonly Node[] => {
   const { actionId, outcomes } = opened;
   const decision = view.decision;
-  if (decision.kind === 'decided' && decision.actionId === actionId) return [];
+  const stopped = decision.kind === 'failed' && decision.reason === 'emergency-stop';
+  if ((decision.kind === 'decided' || stopped) && decision.actionId === actionId) return [];
   if (outcomes.length === 0) {
     return [
       notice(
@@ -669,6 +673,8 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
         return [paragraph('Reading the terms.')];
       case 'gone':
         return [paragraph('This proposal no longer waits for your decision.')];
+      case 'stopped':
+        return [paragraph(decisionFailure['emergency-stop'])];
       case 'unanswered':
         return [paragraph('Stendar did not answer.'), retry()];
       case 'unreadable':

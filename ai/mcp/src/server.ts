@@ -92,7 +92,10 @@ import {
   type CardShown,
   type CardState,
   createCardVerifier,
+  canBeDecided,
+  currentProposal,
   decideCommand,
+  isHeld,
   readCard,
   relayCardAnswer,
   returnedCard,
@@ -1438,7 +1441,7 @@ const proposalNext = (
   proposal: z.infer<typeof actionProposeContract.output>,
   shownInApp = false,
 ): NextStep | null => {
-  if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  if (!canBeDecided(proposal)) return null;
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {
@@ -1771,25 +1774,29 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     state: CardState,
     choice: CardChoice,
     signal: AbortSignal,
-  ): Promise<CardOutcome> => {
-    const relayed = await withRuntime(config, signal, async (client) =>
-      relayCardAnswer({ relay: await cardSession(client), state, choice }),
-    );
-    return 'kind' in relayed ? relayed : { kind: 'not_decided', reason: 'not_sent' };
+    shownInApp = false,
+  ): Promise<{ readonly card: CardOutcome; readonly next: NextStep | null }> => {
+    const relayed = await withRuntime(config, signal, async (client) => {
+      const relay = await cardSession(client);
+      const card = await relayCardAnswer({ relay, state, choice });
+      if (card.kind === 'decided') return { card, next: null };
+      const current = await currentProposal(relay, state.proposal);
+      if (current.kind === 'unreadable') return { card, next: null };
+      const held = card.kind === 'not_decided' && isHeld(current.proposal);
+      return {
+        card: held ? { ...card, reason: 'emergency_stop' as const } : card,
+        next: proposalNext(current.proposal, shownInApp),
+      };
+    });
+    return 'card' in relayed
+      ? relayed
+      : { card: { kind: 'not_decided', reason: 'not_sent' }, next: null };
   };
-  const answeredCard = async (state: CardState, context: ServerContext) => {
-    const card = await relayedCard(
-      state,
-      cardChoice(context.mcpReq.inputResponses),
-      context.mcpReq.signal,
-    );
-    return {
-      outcome: 'succeeded' as const,
-      result: state.proposal,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
-      card,
-    };
-  };
+  const answeredCard = async (state: CardState, context: ServerContext) => ({
+    outcome: 'succeeded' as const,
+    result: state.proposal,
+    ...(await relayedCard(state, cardChoice(context.mcpReq.inputResponses), context.mcpReq.signal)),
+  });
   const answeredAppCard = async (answer: AppCardAnswer, context: ServerContext) => {
     const identity = {
       tool: APP_CARD_ANSWER_TOOL,
@@ -1806,16 +1813,10 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         next: null,
       };
     }
-    const { state } = read;
-    const card = await relayedCard(
-      state,
-      { kind: 'answer', answer: answer.decision },
-      context.mcpReq.signal,
-    );
+    const choice = { kind: 'answer', answer: answer.decision } as const;
     return {
       ...identity,
-      card,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+      ...(await relayedCard(read.state, choice, context.mcpReq.signal, true)),
     };
   };
   const tools: readonly ToolDefinition[] = [
@@ -1938,7 +1939,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
             host: shown.host,
           });
           if (card.kind === 'ask') asked.card = card.card;
-          return proposed;
+          return card.kind === 'no-longer-asking' ? { ...proposed, next: null } : proposed;
         });
         if (asked.card !== null && shown?.surface === 'form') {
           return inputRequired({
