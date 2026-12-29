@@ -169,6 +169,7 @@ async function withFailedLivenessRead<T>(
   target: () => number | undefined,
   run: (denied: Promise<number>) => Promise<T>,
   failure: 'denied' | 'missing' | 'malformed' = 'denied',
+  entry: 'stat' | 'cmdline' = 'stat',
 ) {
   const read = fs.readFileSync;
   let rejected: number | undefined;
@@ -177,9 +178,14 @@ async function withFailedLivenessRead<T>(
     .spyOn(fs, 'readFileSync')
     .mockImplementation((...args: Parameters<typeof read>) => {
       const path = args[0];
-      if (rejected === undefined && typeof path === 'string' && /^\/proc\/\d+\/stat$/u.test(path)) {
+      if (
+        rejected === undefined &&
+        typeof path === 'string' &&
+        path.startsWith('/proc/') &&
+        path.endsWith('/' + entry)
+      ) {
         const pid = target();
-        if (pid !== undefined && path === `/proc/${pid}/stat`) {
+        if (pid !== undefined && path === `/proc/${pid}/${entry}`) {
           rejected = pid;
           denied.resolve(pid);
           if (failure === 'malformed') return Buffer.from('invalid process statistics');
@@ -1193,6 +1199,25 @@ function readJsonRecord(path: string): Readonly<Record<string, unknown>> {
   );
 }
 
+function expectLaunchReports(
+  evidence: string,
+  name: string,
+  id: string,
+  detail: string,
+  hidden: string[],
+) {
+  const summary = readJsonRecord(join(evidence, 'summary.json'));
+  const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+  const scenario = readJsonRecord(join(evidence, name + '.result.json'));
+  const failed = { id, status: 'failed', detail };
+  expect(scenario.invariants).toContainEqual(failed);
+  expect(summary.scenarios).toContainEqual({ name, invariants: scenario.invariants });
+  expect(manifest.invariants).toContainEqual(failed);
+  for (const report of [summary, manifest, scenario]) {
+    for (const text of hidden) expect(JSON.stringify(report)).not.toContain(text);
+  }
+}
+
 function ciOnlyScenario(name: string): ScenarioModule {
   return {
     ...scenario(name, [`${name}-ready`], async () => [passed(`${name}-ready`)]),
@@ -1326,6 +1351,25 @@ function groupInput(root: string, evidence: string, scratch: string) {
 }
 
 describe('verify-stendar installed build', () => {
+  it('keeps a rejected CLI command and its path private when no status was returned', async () => {
+    const release = fakeInstalledRelease();
+    chmodSync(release.program, 0o600);
+    const evidence = temporaryDirectory();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, temporaryDirectory()),
+      build: 'installed',
+      installedBin: release.bin,
+      scenarios: [scenario('setup', ['started'], async () => [passed('started')])],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('unresolved-launch');
+    expectLaunchReports(evidence, 'setup', 'started', 'stendar setup could not run', [
+      release.bin,
+      release.root,
+      'EACCES',
+    ]);
+  });
+
   it('runs an any-build scenario against the stendar and stendar-mcp-stdio launchers that the installed bin directory links to', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
@@ -2292,6 +2336,19 @@ describe('verify-stendar verification launch groups', () => {
         log: 'blocked',
       })),
       { observation: 'absent', status: 0, reason: 'no daemon pid' },
+      ...[0, 71].flatMap((status) =>
+        ['writable', 'blocked'].map((log) => ({
+          observation: 'truncated',
+          status,
+          reason: status === 0 ? 'invalid daemon pid' : 'hosts file mount failed',
+          log,
+        })),
+      ),
+      ...['padded', 'decimal', 'leading zero', 'extra newline'].map((observation) => ({
+        observation,
+        status: 0,
+        reason: 'invalid daemon pid',
+      })),
       { observation: 'invalid', status: 0, reason: 'invalid daemon pid' },
       { observation: 'directory', status: 0, reason: 'could not read the daemon pid' },
       { observation: 'absent', status: 0, reason: 'no daemon pid', log: 'blocked' },
@@ -2368,7 +2425,15 @@ describe('verify-stendar verification launch groups', () => {
           const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
           child.unref();
           writeFileSync(process.argv[2] + '-' + process.pid, String(child.pid));
-          if (process.argv[3] === 'true') writeFileSync(plan.pidFile, String(child.pid));
+          if (process.argv[3] === 'true') writeFileSync(plan.pidFile, String(child.pid) + '\\n');
+          const incomplete = {
+            truncated: String(process.pid),
+            padded: ' ' + process.pid + '\\n',
+            decimal: process.pid + '.0\\n',
+            'leading zero': '0' + process.pid + '\\n',
+            'extra newline': process.pid + '\\n\\n',
+          }[process.argv[6]];
+          if (incomplete !== undefined) writeFileSync(plan.pidFile, incomplete);
           if (process.argv[6] === 'invalid') writeFileSync(plan.pidFile, 'private bad pid');
           if (process.argv[6] === 'directory') mkdirSync(plan.pidFile);
           if (process.argv[6] === 'blocked socket cleanup') {
@@ -2437,6 +2502,7 @@ describe('verify-stendar verification launch groups', () => {
       const failed = result.summary.scenarios[1]?.invariants[0];
       expect(failed).toMatchObject({ id: 'first', status: 'failed' });
       expect(failed?.detail).toContain(reason);
+      if (observation === 'truncated') expect(failed?.detail).toContain('invalid daemon pid');
       if (failure.log === 'blocked')
         expect(failed?.detail).toContain('could not record the launcher log');
       else expect(failed?.detail).not.toContain('could not record the launcher log');
@@ -2822,6 +2888,78 @@ describe('verify-stendar verification launch groups', () => {
             'incomplete daemon cleanup',
           );
       } finally {
+        for (const row of readEnvironmentLog(launches)) remember(row.pid);
+      }
+    },
+  );
+
+  it.each([
+    { fault: 'denied', reason: 'The verifier could not read the daemon start time' },
+    { fault: 'missing', reason: 'Daemon start time was not proved' },
+    { fault: 'mismatch', reason: 'The daemon start time did not match its record' },
+    { fault: 'denied entry', reason: 'The verifier could not read the daemon command line' },
+    { fault: 'wrong entry', reason: 'The daemon does not run the expected entry' },
+  ])(
+    'keeps CLI setup exit zero and refuses the PID on $fault identity',
+    async ({ fault, reason }) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const launches = join(evidence, 'launches');
+      const signals = join(evidence, 'signals');
+      const other = join(evidence, 'other.mjs');
+      writeFileSync(other, `await import(${JSON.stringify(fakeDaemon)});`);
+      let observed: number | undefined;
+      try {
+        const verify = () =>
+          runVerifier({
+            ...groupInput(packageRoot, evidence, scratch),
+            requiredEndStates: [],
+            daemonEnvironment: {
+              STENDAR_VERIFY_DAEMON_ENV_LOG: launches,
+              STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signals,
+              STENDAR_VERIFY_FAKE_DAEMON_ENTRY: fault === 'wrong entry' ? other : fakeDaemon,
+            },
+            readProcessStartTime: (pid) => {
+              if (pid === process.pid) return recordProcess(pid)?.startTime;
+              observed = pid;
+              if (fault === 'denied') throw new Error('private identity lookup ' + scratch);
+              if (fault === 'missing') return undefined;
+              if (fault === 'mismatch') return 'other start';
+              return recordProcess(pid)?.startTime;
+            },
+            scenarios: [
+              scenario('setup', ['started'], async () => [passed('started')]),
+              verificationScenario('queued', ['next'], async () => [passed('next')]),
+            ],
+          });
+        const result =
+          fault === 'denied entry'
+            ? (await withFailedLivenessRead(() => observed, verify, 'denied', 'cmdline')).result
+            : await verify();
+        expect(observed).toBeDefined();
+        await expect
+          .poll(() => readEnvironmentLog(launches).map(({ pid }) => pid))
+          .toEqual([observed]);
+        expect(processRunning(Number(observed))).toBe(true);
+        expect(existsSync(signals)).toBe(false);
+        expect(result.exitCode).toBe(1);
+        expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+          'incomplete daemon cleanup',
+        );
+        expectLaunchReports(evidence, 'setup', 'started', 'stendar setup exited 0. ' + reason, [
+          'private identity lookup',
+          'cannot observe launched process',
+          scratch,
+          other,
+        ]);
+        for (const file of ['summary.json', 'manifest.json']) {
+          expect(readJsonRecord(join(evidence, file))).toMatchObject({
+            cleanup: 'refused-signal',
+            refusedSignals: [observed],
+          });
+        }
+      } finally {
+        remember(observed);
         for (const row of readEnvironmentLog(launches)) remember(row.pid);
       }
     },
@@ -3480,12 +3618,17 @@ describe('verify-stendar afterStop phase', () => {
         expect(afterStop).toBe(false);
         expect(result.exitCode).toBe(1);
         expect(result.refusedSignals).toEqual([replacement]);
-        expect(readJsonRecord(join(evidence, 'owned.result.json'))).toMatchObject({
-          invariants: [
-            passed('before'),
-            { id: 'stopped', status: 'failed', detail: 'replacement identity unavailable' },
-          ],
-        });
+        const detail =
+          kind === 'production'
+            ? 'stendar daemon start exited 0. The verifier could not read the daemon start time'
+            : 'Verification daemon launch failed. The verifier could not read the daemon start time';
+        expectLaunchReports(evidence, 'owned', 'stopped', detail, [
+          'replacement identity unavailable',
+        ]);
+        expect(readJsonRecord(join(evidence, 'owned.result.json')).invariants).toEqual([
+          passed('before'),
+          { id: 'stopped', status: 'failed', detail },
+        ]);
       } finally {
         remember(replacement);
         for (const row of readEnvironmentLog(launches)) remember(row.pid);
@@ -3902,7 +4045,7 @@ describe('verify-stendar runner process release', () => {
             if (plan.admission) connect(plan.admission.socketPath).end();
             const child = spawn(plan.command, plan.args, { env: plan.environment, detached: true, stdio: 'ignore' });
             child.unref();
-            writeFileSync(plan.pidFile, String(child.pid));
+            writeFileSync(plan.pidFile, String(child.pid) + '\\n');
           `,
             planPath,
           ],
