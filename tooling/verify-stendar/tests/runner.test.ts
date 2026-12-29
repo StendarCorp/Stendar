@@ -1904,6 +1904,7 @@ describe('verify-stendar installed build', () => {
               'terminal setup',
               'terminal restart',
               'clock retry',
+              'prompt echo',
               'path exit',
               'path signal',
               'restart write',
@@ -1937,6 +1938,7 @@ describe('verify-stendar installed build', () => {
         'overflow',
         'overflow leak',
         'clock retry',
+        'prompt echo',
       ].includes(mode);
       const start = performance.now();
       const launches: string[] = [];
@@ -1946,6 +1948,8 @@ describe('verify-stendar installed build', () => {
       const scratch = temporaryDirectory();
       const command = join(evidence, 'stop');
       const called = join(evidence, 'called');
+      const echo = mode === 'prompt echo';
+      let login = '';
       const failedWrite = mode.includes(' write');
       const restartCase = mode.startsWith('restart ');
       const followup = mode.includes('followup');
@@ -2009,12 +2013,13 @@ describe('verify-stendar installed build', () => {
           '    if [ ! -e "$HOME/retry" ]; then touch "$HOME/retry"; echo ' +
             JSON.stringify('{"result":{"kind":"command-failed","code":"CLOCK_UNCERTAIN"}}') +
             '; exit 2; fi',
-          '    printf "Login passphrase: " >&2; read -r login || exit 3',
+          '    stty -echo || exit 3; printf "Login passphrase: " >&2; read -r login || exit 3',
+          echo ? '    printf "%s" "$login" >&2' : '',
           '    credentials="$HOME/.config/stendar/agent-credentials"; mkdir -p "$credentials"',
           '    touch "$credentials/claude-code.credential"; chmod 600 "$credentials/claude-code.credential"',
           '    claude mcp add --scope user stendar -- "$HOME/.local/bin/stendar-mcp-stdio" --credential claude-code',
           `    printf '{"kind":"mcp-client-set-up","clientConfig":{"kind":"written","change":"added","via":{"kind":"client-command","program":"%s"}}}\\n' "$(command -v claude)"; exit 0 ;;`,
-          '  doctor) printf "Login passphrase: " >&2; read -r login || exit 3',
+          '  doctor) stty -echo || exit 3; printf "Login passphrase: " >&2; read -r login || exit 3',
           `    echo '{"parts":[{"cause":"running"},{"cause":"enrolled"},{"cause":"clock_trusted"}]}'; exit 0 ;;`,
           '  setup) if [ "$0" = "$HOME/.local/bin/stendar" ]; then echo private-terminal >&2; exit 7; fi ;;',
           '  daemon) if [ "$2" = start ]; then echo private-terminal >&2; exit 8; fi',
@@ -2111,7 +2116,8 @@ describe('verify-stendar installed build', () => {
                       return context.runTerminal(input);
                     }
                     if (input.args[0] === 'setup') return setup(input.steps.at(-1)?.input ?? '');
-                    if (mode === 'clock retry' || restartCase) {
+                    if (mode === 'clock retry' || echo || restartCase) {
+                      if (input.args[0] === 'mcp') login = input.steps[0]?.input ?? '';
                       if (input.args[1] === 'start') {
                         rmSync(command);
                         return setup(input.steps[0]?.input ?? '').then((result) => ({
@@ -2249,6 +2255,24 @@ describe('verify-stendar installed build', () => {
           return;
         }
       }
+      if (echo) {
+        const key = 'quick-start-secrets-unprinted';
+        const rows = result.summary.scenarios[0]?.invariants ?? [];
+        expect(login.length).toBeGreaterThan(16);
+        expect(rows.filter((row) => row.id !== key)).toEqual(
+          scenarioModule.invariantIds.filter((id) => id !== key).map(passed),
+        );
+        expect(result.summary.cleanup).toBe('released');
+        expect(processRunning(Number(child?.pid))).toBe(false);
+        expect(evidenceText(evidence)).not.toContain(login);
+        expect(result.exitCode).toBe(1);
+        expectLaunchReports(evidence, name, key, 'an output or log carried a passphrase', [
+          passphrase,
+          login,
+          home,
+        ]);
+        return;
+      }
       if (mode === 'clock retry') {
         expect(readFileSync(attempts, 'utf8')).toBe('login\nlogin\n');
         expect(result.summary.scenarios[0]?.invariants).toEqual(
@@ -2319,6 +2343,16 @@ describe('verify-stendar installed build', () => {
         expect(result.summary.cleanupDetail).toContain('no new readable record');
         expect(readJsonRecord(join(evidence, 'manifest.json')).cleanup).toBe('unresolved-launch');
         return;
+      }
+      if (mode === 'false stop' || mode === 'failed setup') {
+        const key = name + '-secrets-unprinted';
+        const detail =
+          result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
+        expect(detail).toContain('installed daemon shutdown was not confirmed');
+        expect(detail).toContain(
+          'Installed home stop exited ' + (mode === 'false stop' ? '0' : '4'),
+        );
+        expectLaunchReports(evidence, name, key, detail, [passphrase, home, scratch]);
       }
       if (mode === 'failed setup') {
         expect(passphrase.length).toBeGreaterThan(16);
