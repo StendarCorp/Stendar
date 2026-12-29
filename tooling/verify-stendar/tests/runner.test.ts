@@ -2503,6 +2503,7 @@ describe('verify-stendar verification launch groups', () => {
         log: 'blocked',
       },
       { observation: 'absent', status: 72, reason: 'host resolution failed' },
+      { observation: 'numeric diagnostic', status: 75, reason: 'daemon pid publication failed' },
       ...['not-replaced', 'replaced-unsynced'].map((observation) => ({
         observation,
         status: 75,
@@ -2521,14 +2522,15 @@ describe('verify-stendar verification launch groups', () => {
     'blocks a second mount after partial namespace launch with PID record $observation, status $status and $log log',
     async (failure) => {
       const { observation, status, reason } = failure;
+      const publication = observation === 'not-replaced' || observation === 'replaced-unsynced';
       const recorded =
-        status === 75 || ['present', 'unreadable', 'missing stat'].includes(observation);
+        publication || ['present', 'unreadable', 'missing stat'].includes(observation);
       const evidence = temporaryDirectory();
       if (failure.log === 'blocked') mkdirSync(join(evidence, 'first.daemon.launcher.log'));
       const scratch = temporaryDirectory();
       const opened: string[] = [];
       const launched = join(evidence, 'launched');
-      if (status === 75)
+      if (publication)
         writeFileSync(join(evidence, 'mount'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
       const verify = () =>
         runVerifier(
@@ -2563,7 +2565,7 @@ describe('verify-stendar verification launch groups', () => {
               };
             },
             launch: ({ planPath }) =>
-              status === 75
+              publication
                 ? {
                     command: process.execPath,
                     args: [
@@ -2623,6 +2625,7 @@ describe('verify-stendar verification launch groups', () => {
           if (incomplete !== undefined) writeFileSync(plan.pidFile, incomplete);
           if (process.argv[6] === 'invalid') writeFileSync(plan.pidFile, 'private bad pid');
           if (process.argv[6] === 'directory') mkdirSync(plan.pidFile);
+          if (process.argv[6] === 'numeric diagnostic') process.stdout.write(String(child.pid)+'\\n');
           if (process.argv[6] === 'blocked socket cleanup') {
             unlinkSync(plan.admission.socketPath);
             mkdirSync(plan.admission.socketPath);
@@ -2649,7 +2652,7 @@ describe('verify-stendar verification launch groups', () => {
               observation === 'missing stat' ? 'missing' : 'denied',
             )
           : { result: await verify(), rejected: undefined };
-      if (status === 75) {
+      if (publication) {
         const child = await waitForPid(launched + '-child');
         remember(child);
         const record = join(scratch, 'first', 'coinbase', 'daemon.pid');
@@ -2668,7 +2671,7 @@ describe('verify-stendar verification launch groups', () => {
         expect(rejected).toBe(pid);
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('completed')]);
       expect(result.summary.cleanup).toBe(
-        status === 75 || observation === 'present' || observation === 'missing stat'
+        publication || observation === 'present' || observation === 'missing stat'
           ? 'refused-signal'
           : 'unresolved-launch',
       );
