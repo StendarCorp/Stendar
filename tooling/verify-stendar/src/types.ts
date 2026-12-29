@@ -89,6 +89,12 @@ interface StoppedInstallation {
 interface DaemonRestartOptions {
   readonly seedState?: (installation: StoppedInstallation) => void | Promise<void>;
 }
+
+export interface InstalledStop {
+  readonly result: ProductCommandResult | undefined;
+  readonly confirmed: boolean;
+}
+
 export interface ScenarioContext {
   readonly root: string;
   readonly scratchRoot: string;
@@ -122,7 +128,7 @@ export interface ScenarioContext {
       operation: 'setup' | 'restart' | 'stop',
       action: () => Promise<T>,
     ): Promise<T>;
-    close(): Promise<ProductCommandResult | undefined>;
+    close(): Promise<InstalledStop>;
   };
   runCliInInstallation(input: {
     readonly installation: string;

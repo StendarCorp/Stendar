@@ -1500,18 +1500,22 @@ function phaseCommands(run: GroupRun, group: LaunchGroup) {
       return record;
     };
     let active: Promise<void> | undefined;
-    let stopped: Promise<ProductCommandResult | undefined> | undefined;
     const stop = async () => {
       if (active) await waitForWalkthrough(active);
       try {
-        return await execute({ installation: basename(home), args: ['daemon', 'stop'] }, home);
+        const result = await execute(
+          { installation: basename(home), args: ['daemon', 'stop'] },
+          home,
+        );
+        return { result, confirmed: result.status === 0 && incompleteCleanup(state) === undefined };
       } catch (cause) {
         state.blockLaunches();
         const detail = failureDetail(cause, 'Installed home stop could not run');
         if (!failures.size) failures.set(detail, reportedFailure(detail, { cause }));
-        return undefined;
+        return { result: undefined, confirmed: false };
       }
     };
+    let stopped: ReturnType<typeof stop> | undefined;
     installedStop = () => (stopped ??= stop());
     return {
       close: installedStop,

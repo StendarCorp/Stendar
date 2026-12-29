@@ -135,6 +135,8 @@ const runPrompted = async (
         args,
         environment: userEnvironment(walk),
         steps,
+        onOutput: (terminal) =>
+          walk.outputs.observeTerminal(terminal, [walk.secrets.login, walk.secrets.unlock]),
       });
     } catch (cause) {
       const refusal = terminalExitBeforePrompt(cause);

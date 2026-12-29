@@ -20,6 +20,7 @@ import type { ProductCommandResult } from '../product-command.js';
 import { failed, passed, unparsed, verdict } from '../scenario-support.js';
 import type {
   InstalledRelease,
+  InstalledStop,
   InvariantResult,
   ScenarioContext,
   ScenarioModule,
@@ -288,6 +289,12 @@ const notReached = (detail: string): InvariantResult[] =>
 export class InstalledOutputs {
   private readonly printed: string[] = [];
   private complete = true;
+  private confirmed = false;
+  private echoed = false;
+
+  observeTerminal(text: string, secrets: readonly string[]) {
+    this.echoed ||= secrets.some((secret) => text.includes(secret));
+  }
 
   async capture<
     T extends { readonly stdout: string; readonly stderr?: string; readonly transcript?: string },
@@ -302,7 +309,8 @@ export class InstalledOutputs {
     }
   }
 
-  stopped(result: ProductCommandResult | undefined) {
+  stopped({ result, confirmed }: InstalledStop) {
+    this.confirmed = confirmed;
     if (result) this.printed.push(result.stdout, result.stderr);
     else this.complete = false;
   }
@@ -314,7 +322,7 @@ export class InstalledOutputs {
     setupConfirmed: boolean,
   ): InvariantResult {
     const exposed = (text: string) => secrets.some((secret) => text.includes(secret));
-    let leaked = this.printed.some(exposed);
+    let leaked = this.echoed || this.printed.some(exposed);
     let unreadable = false;
     for (const name of ['daemon-stderr.log', 'runtime.log']) {
       const path = join(state, name);
@@ -332,6 +340,7 @@ export class InstalledOutputs {
       ...(unreadable ? ['an installed log could not be inspected'] : []),
       ...(this.complete ? [] : ['installed command output was incomplete']),
       ...(setupConfirmed ? [] : ['installed setup was not confirmed']),
+      ...(this.confirmed ? [] : ['installed daemon shutdown was not confirmed']),
     ]);
   }
 }
