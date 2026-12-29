@@ -1,6 +1,10 @@
 import { appendFileSync } from 'node:fs';
 
-import { namespaceExitDetail } from './fake-coinbase/namespace-daemon.js';
+import {
+  namespaceExitDetail,
+  namespaceFailure,
+  parseNamespacePidReceipt,
+} from './fake-coinbase/namespace-daemon.js';
 import { commandOutputLimitDetail, runProductCommand } from './product-command.js';
 
 type Launcher =
@@ -27,6 +31,7 @@ const launchIssues = {
   startup: 'The verifier could not confirm daemon startup',
   admissionCleanup: 'The verifier could not remove the admission socket',
   daemonCleanup: 'The verifier could not confirm daemon cleanup',
+  nestedCleanup: 'Nested installation cleanup could not be confirmed',
   missingRecord: 'The launcher provided no new readable record of a started daemon',
   restartTimeout: 'Stendar daemon start timed out',
 } as const;
@@ -38,6 +43,11 @@ export class LaunchReport {
   private readonly issues = new Set<LaunchIssue>();
   private readonly causes: unknown[] = [];
   private status: number | null | undefined;
+  private receipt: number | undefined;
+
+  get namespacePid() {
+    return this.receipt;
+  }
 
   constructor(launcher: Launcher) {
     this.launcher = launcher;
@@ -56,8 +66,14 @@ export class LaunchReport {
     try {
       return await runProductCommand({
         ...command,
-        onClose: (status) => {
+        onClose: (status, stdout) => {
           this.status = status;
+          if (
+            this.launcher === 'namespace' &&
+            status === namespaceFailure.pid.status &&
+            stdout !== undefined
+          )
+            this.receipt = parseNamespacePidReceipt(stdout);
         },
       });
     } catch (cause) {
@@ -65,13 +81,13 @@ export class LaunchReport {
         this.note('commandOverflow', cause);
       else if (this.status !== undefined) this.note('commandFailure', cause);
       else this.causes.push(cause);
-      return undefined;
+      return { kind: 'failed' as const };
     }
   }
 
   async run(command: Parameters<typeof runProductCommand>[0], logPrefix: string) {
     const result = await this.command(command);
-    if (!result) return undefined;
+    if ('kind' in result) return undefined;
     const append = (suffix: string, text: string) => {
       try {
         appendFileSync(`${logPrefix}.${suffix}.log`, text, { mode: 0o600 });

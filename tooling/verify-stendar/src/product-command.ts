@@ -1,4 +1,4 @@
-import { addAbortListener } from 'node:events';
+import { addAbortListener, once } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 
@@ -77,7 +77,7 @@ export async function runProductCommand(options: {
   readonly input?: string | undefined;
   readonly descriptor?: ProductCommandDescriptor;
   readonly onStdout?: (text: string) => void;
-  readonly onClose?: (status: number | null) => void;
+  readonly onClose?: (status: number | null, stdout: string | undefined) => void;
   readonly signal: AbortSignal;
   readonly timeoutMs?: number | undefined;
 }): Promise<ProductCommandResult> {
@@ -87,6 +87,7 @@ export async function runProductCommand(options: {
     stdio: ['pipe', 'pipe', 'pipe', options.descriptor === undefined ? 'ignore' : 'pipe'],
     detached: true,
   });
+  await once(child, 'spawn');
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   const descriptor: Buffer[] = [];
@@ -168,12 +169,14 @@ export async function runProductCommand(options: {
   if (options.input !== undefined) child.stdin!.end(options.input);
   else child.stdin!.end();
   let status: number | null;
+  let output: string;
   try {
     status = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject);
       child.once('close', (code) => resolve(code));
     });
-    options.onClose?.(status);
+    output = Buffer.concat(stdout).toString('utf8');
+    options.onClose?.(status, stdoutBytes <= maximumStdoutBytes ? output : undefined);
   } finally {
     stopping?.[Symbol.dispose]();
     if (timeout !== undefined) clearTimeout(timeout);
@@ -191,7 +194,7 @@ export async function runProductCommand(options: {
   }
   return {
     status,
-    stdout: Buffer.concat(stdout).toString('utf8'),
+    stdout: output,
     stderr: Buffer.concat(stderr).toString('utf8'),
     descriptor: Buffer.concat(descriptor).toString('utf8'),
   };

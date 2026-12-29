@@ -73,12 +73,7 @@ import {
 } from './fake-coinbase/privilege.js';
 import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
 import { exchangeReport } from './fake-coinbase/helper.js';
-import {
-  namespaceDaemonLaunch,
-  namespaceFailure,
-  parseNamespacePid,
-  parseNamespacePidReceipt,
-} from './fake-coinbase/namespace-daemon.js';
+import { namespaceDaemonLaunch, parseNamespacePid } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
 import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
@@ -98,9 +93,9 @@ import {
   verifierUnlockPassphrase,
 } from './scenario-support.js';
 import {
-  leakedEvidenceFiles,
+  forbiddenEvidenceMaterial,
   fileContainsSecret,
-  redactEvidenceTree,
+  inspectAndRedactEvidence,
   redactText,
   rememberExactSecrets,
 } from './evidence-redaction.js';
@@ -545,26 +540,35 @@ async function releaseDaemon(
   shutdownTimeoutMs: number,
   signal: AbortSignal,
   readStartTime: (pid: number) => string | undefined,
+  restart = false,
 ): Promise<void> {
   if (state.releaseAttempts.has(daemon)) return;
   state.releaseAttempts.add(daemon);
   try {
-    if (!processMayRun(daemon.pid)) return;
-    const deadline = Date.now() + 1_000;
-    const probe = AbortSignal.any([signal, state.deadline.signal]);
-    let liveness = await readOwnedLiveness(daemon, probe);
-    while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !probe.aborted) {
-      await delay(20, probe);
-      liveness = await readOwnedLiveness(daemon, probe);
+    if (processMayRun(daemon.pid)) {
+      const deadline = Date.now() + 1_000;
+      const probe = AbortSignal.any([signal, state.deadline.signal]);
+      let liveness = await readOwnedLiveness(daemon, probe);
+      while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !probe.aborted) {
+        await delay(20, probe);
+        liveness = await readOwnedLiveness(daemon, probe);
+      }
+      const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
+      if (!proved) {
+        state.record('refusedSignals', daemon.pid);
+        return;
+      }
+      if (!state.deadline.signal.aborted && signalProcess(daemon, 'SIGTERM') === 'sent')
+        await waitForProcessGone(daemon, shutdownTimeoutMs, state.deadline.signal);
+      if (processMayRun(daemon.pid)) state.record('leftRunning', daemon.pid);
     }
-    const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
-    if (!proved) {
-      state.record('refusedSignals', daemon.pid);
-      return;
-    }
-    if (!state.deadline.signal.aborted && signalProcess(daemon, 'SIGTERM') === 'sent')
-      await waitForProcessGone(daemon, shutdownTimeoutMs, state.deadline.signal);
-    if (processMayRun(daemon.pid)) state.record('leftRunning', daemon.pid);
+    if (
+      restart &&
+      incompleteCleanup(state) === undefined &&
+      (processMayRun(daemon.pid) ||
+        !(await waitForProcessGone(daemon, releasedDaemonReapMs, state.deadline.signal)))
+    )
+      state.record('leftRunning', daemon.pid);
   } catch (cause) {
     state.record('leftRunning', daemon.pid);
     throw new Error('The verifier could not confirm daemon release', { cause });
@@ -589,10 +593,20 @@ function blankSummary(
   };
 }
 
-function evidenceJson(value: unknown, secrets: readonly string[]): string {
+function evidenceJson(
+  value: unknown,
+  secrets: readonly string[],
+  onForbidden?: () => void,
+): string {
   return JSON.stringify(
     value,
-    (_key, item: unknown) => (typeof item === 'string' ? redactText(item, secrets) : item),
+    (_key, item: unknown) => {
+      if (typeof item !== 'string') return item;
+      const safe = redactText(item, secrets);
+      if (forbiddenEvidenceMaterial(safe) === undefined) return safe;
+      onForbidden?.();
+      return '[redacted]';
+    },
     2,
   );
 }
@@ -601,6 +615,7 @@ function writeSummaryFiles(
   evidenceRoot: string,
   summary: VerifierSummary,
   secrets: readonly string[],
+  inspected: boolean,
 ): VerifierSummary {
   const redacted = summarySchema.parse(JSON.parse(evidenceJson(summary, secrets)));
   writeFileSync(join(evidenceRoot, 'summary.json'), `${JSON.stringify(redacted, null, 2)}\n`, {
@@ -627,7 +642,7 @@ function writeSummaryFiles(
         leftRunning: redacted.leftRunning,
         coveredFeatures: redacted.scenarios.map((scenario) => scenario.name),
         invariants: redacted.scenarios.flatMap((scenario) => scenario.invariants),
-        secrets: { includedInEvidence: false },
+        secrets: { includedInEvidence: inspected ? false : null },
       },
       null,
       2,
@@ -646,22 +661,32 @@ function finishSummary(
   scenarioResults: ReadonlyMap<string, readonly InvariantResult[]>,
   secrets: readonly string[],
 ): VerifierSummary {
-  const save = (current: VerifierSummary) => {
-    const finalized = new Map(current.scenarios.map((row) => [row.name, row.invariants]));
-    for (const [name, recorded] of scenarioResults) {
-      const invariants = finalized.get(name) ?? recorded;
-      const sanitized = evidenceJson({ name, invariants }, secrets);
-      writeFileSync(join(evidenceRoot, name + '.result.json'), sanitized + '\n', { mode: 0o600 });
-    }
-    return writeSummaryFiles(evidenceRoot, current, secrets);
+  const leak = 'generated secret remained in evidence';
+  const unreadable = 'The verifier could not inspect or redact all evidence';
+  const failures = new Map<string | undefined, Set<string>>();
+  const record = (owner: string | undefined, reason: string) => {
+    const issues = failures.get(owner) ?? new Set<string>();
+    issues.add(reason);
+    failures.set(owner, issues);
   };
-  let next = save(summary);
+  const rows = new Map(summary.scenarios.map((row) => [row.name, row]));
+  evidenceJson(summary, secrets, () => record(undefined, leak));
+  for (const [name, recorded] of scenarioResults) {
+    const invariants = rows.get(name)?.invariants ?? recorded;
+    evidenceJson({ name, invariants }, secrets, () => record(name, leak));
+  }
   const production = scenarios.filter((scenario) => scenario.daemon.kind === 'production-entry');
   const shared = production.length === 1 ? production[0]?.name : undefined;
-  const leaks = new Set<string | undefined>();
   const checkLog = (root: string, owner: string | undefined) => {
     const log = join(root, 'state', 'runtime.log');
-    if (existsSync(log) && fileContainsSecret(log, secrets)) leaks.add(owner);
+    try {
+      const file = lstatSync(log, { throwIfNoEntry: false });
+      if (!file) return;
+      if (!file.isFile()) record(owner, unreadable);
+      else if (fileContainsSecret(log, secrets)) record(owner, leak);
+    } catch {
+      record(owner, unreadable);
+    }
   };
   checkLog(scratchRoot, shared);
   for (const { name, daemon, artifacts } of scenarios) {
@@ -678,32 +703,43 @@ function finishSummary(
         owners.set(name + '.coinbase.log', name);
     }
   }
-  for (const path of leakedEvidenceFiles(evidenceRoot, secrets))
-    leaks.add(owners.get(basename(path)));
-  if (leaks.size) {
-    const detail = 'generated secret remained in evidence';
-    const rows = new Map(next.scenarios.map((row) => [row.name, row]));
+  inspectAndRedactEvidence(
+    evidenceRoot,
+    secrets,
+    (name) => record(owners.get(name), leak),
+    (name) => record(name === undefined ? undefined : owners.get(name), unreadable),
+  );
+  let next = summary;
+  const reasons = new Set([...failures.values()].flatMap((issues) => [...issues]));
+  if (reasons.size) {
     for (const scenario of scenarios) {
       const recorded = scenarioResults.get(scenario.name);
-      if (!leaks.has(scenario.name) || !recorded) continue;
+      const issues = failures.get(scenario.name);
+      if (!issues || !recorded) continue;
       const invariants =
         rows.get(scenario.name)?.invariants ?? completeInvariants(scenario, recorded);
       rows.set(scenario.name, {
         name: scenario.name,
-        invariants: invariants.map((row) =>
-          row.status === 'failed' ? row : { ...row, status: 'failed', detail },
-        ),
+        invariants: invariants.map((row) => ({
+          ...row,
+          status: 'failed',
+          detail: [row.detail, ...issues].filter(present).join('. '),
+        })),
       });
     }
-    next = save({
-      ...next,
+    next = {
+      ...summary,
       result: 'failed',
-      detail: present(next.detail) ? next.detail + '. ' + detail : detail,
+      detail: [summary.detail, ...reasons].filter(present).join('. '),
       scenarios: scenarios.flatMap(({ name }) => rows.get(name) ?? []),
-    });
+    };
   }
-  redactEvidenceTree(evidenceRoot, secrets);
-  return next;
+  for (const [name, recorded] of scenarioResults) {
+    const invariants = rows.get(name)?.invariants ?? recorded;
+    const sanitized = evidenceJson({ name, invariants }, secrets);
+    writeFileSync(join(evidenceRoot, name + '.result.json'), sanitized + '\n', { mode: 0o600 });
+  }
+  return writeSummaryFiles(evidenceRoot, next, secrets, !reasons.has(unreadable));
 }
 
 export async function runVerifier(
@@ -888,16 +924,19 @@ export async function runVerifier(
           : 'refused-signal',
     };
   }
-  summary = finishSummary(
-    evidenceRoot,
-    scratchRoot,
-    executionScenarios(selection.selected, selection.registry),
-    evidenceOwners,
-    summary,
-    scenarioResults,
-    rememberExactSecrets(secretValues),
-  );
-  if (releaseScratch) removeOwnedScratch(scratchRoot);
+  try {
+    summary = finishSummary(
+      evidenceRoot,
+      scratchRoot,
+      executionScenarios(selection.selected, selection.registry),
+      evidenceOwners,
+      summary,
+      scenarioResults,
+      rememberExactSecrets(secretValues),
+    );
+  } finally {
+    if (releaseScratch) removeOwnedScratch(scratchRoot);
+  }
   if (input.suppressMarker !== true && process.env.STENDAR_VERIFY_SUPPRESS_MARKER !== '1') {
     process.stdout.write(`VERIFY_STENDAR_EVIDENCE=${evidenceRoot}\n`);
   }
@@ -1044,6 +1083,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
   let pending: Promise<ProductCommandResult> | undefined;
   let closing = false;
   const pids = new Set<number>();
+  let primary: Error | undefined;
 
   const execute = async ({
     installation,
@@ -1053,17 +1093,17 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
   }: Parameters<ScenarioContext['runCliInInstallation']>[0]) => {
     const scratchRoot = join(group.scratchRoot, installation);
     const directory = join(scratchRoot, 'state');
-    for (const name of ['config', 'state', 'cli-state'])
-      mkdirSync(join(scratchRoot, name), { recursive: true, mode: 0o700 });
     const stop = args[0] === 'daemon' && args[1] === 'stop';
     const launch =
       args[0] === 'setup' || (args[0] === 'daemon' && ['start', 'unlock'].includes(args[1] ?? ''));
     const previous = readCliRecord(directory);
     if (previous.kind === 'present' && 'pid' in previous.record) pids.add(previous.record.pid);
+    const report = new LaunchReport('Nested installation command');
     let result: ProductCommandResult | undefined;
     try {
-      const report = new LaunchReport('Nested installation command');
-      result = await report.command({
+      for (const name of ['config', 'state', 'cli-state'])
+        mkdirSync(join(scratchRoot, name), { recursive: true, mode: 0o700 });
+      const outcome = await report.command({
         command: run.entrypoints.cli.command,
         args: [...run.entrypoints.cli.args, ...args],
         cwd: run.input.root,
@@ -1083,7 +1123,9 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
             ])
           : signal,
       });
-      if (!result) throw report.failure();
+      if (!('kind' in outcome)) result = outcome;
+    } catch (cause) {
+      report.note('startup', cause);
     } finally {
       const after = readCliRecord(directory);
       if (after.kind === 'present' && 'pid' in after.record) pids.add(after.record.pid);
@@ -1115,8 +1157,17 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
           state.blockLaunches();
       }
     }
-    if (stop && incompleteCleanup(state) !== undefined)
-      throw new Error('nested installation cleanup could not be confirmed');
+    const uncertain = stop && incompleteCleanup(state) !== undefined;
+    if (!result || uncertain) {
+      if (uncertain) report.note('nestedCleanup');
+      const failure = report.failure();
+      if (!stop) primary = failure;
+      else if (primary !== undefined)
+        throw new AggregateError([primary, failure], primary.message + '. ' + failure.message, {
+          cause: primary,
+        });
+      throw failure;
+    }
     return result;
   };
   const command: ScenarioContext['runCliInInstallation'] = async (input) => {
@@ -1135,6 +1186,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
     try {
       return await pending;
     } finally {
+      if (stop) primary = undefined;
       pending = undefined;
     }
   };
@@ -1366,19 +1418,17 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             join(run.evidenceRoot, group.logName),
           );
           const record = readNamespacePid(pidFile);
-          if (result?.status === namespaceFailure.pid.status) {
-            const receipt = parseNamespacePidReceipt(result.stdout);
-            if (receipt !== undefined) {
-              if (record.kind === 'recorded' && record.pid !== receipt) {
-                state.record('refusedSignals', record.pid);
-                state.record('refusedSignals', receipt);
-                return report.note('invalidPid');
-              }
-              pendingPid = receipt;
-              if (record.kind === 'invalid') report.note('invalidPid');
-              if (record.kind === 'unreadable') report.note('unreadablePid', record.cause);
-              return undefined;
+          const receipt = report.namespacePid;
+          if (receipt !== undefined) {
+            if (record.kind === 'recorded' && record.pid !== receipt) {
+              state.record('refusedSignals', record.pid);
+              state.record('refusedSignals', receipt);
+              return report.note('invalidPid');
             }
+            pendingPid = receipt;
+            if (record.kind === 'invalid') report.note('invalidPid');
+            if (record.kind === 'unreadable') report.note('unreadablePid', record.cause);
+            return undefined;
           }
           switch (record.kind) {
             case 'recorded':
@@ -1652,20 +1702,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
               AbortSignal.timeout(2_000),
               readStartTime,
+              true,
             );
             if (incompleteCleanup(state) !== undefined)
               throw new Error('owned daemon did not release for restart');
-            if (
-              processMayRun(daemon.current.pid) ||
-              !(await waitForProcessGone(
-                daemon.current,
-                releasedDaemonReapMs,
-                state.deadline.signal,
-              ))
-            ) {
-              state.record('leftRunning', daemon.current.pid);
-              throw new Error('the released daemon was not reaped before restart');
-            }
             signal.throwIfAborted();
             await options?.seedState?.({ stateDirectory: join(group.scratchRoot, 'state') });
             signal.throwIfAborted();

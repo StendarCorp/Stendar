@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SECRET_FORMS } from '@stendar/core/secret-forms';
 
@@ -45,29 +45,38 @@ export function redactText(text: string, secrets: readonly string[]): string {
   return next;
 }
 
-function evidenceFiles(evidenceRoot: string): string[] {
-  return readdirSync(evidenceRoot).flatMap((name) => {
-    const path = join(evidenceRoot, name);
-    return statSync(path).isFile() ? [path] : [];
-  });
-}
-
-export function redactEvidenceTree(evidenceRoot: string, secrets: readonly string[]): boolean {
-  let changed = false;
-  for (const path of evidenceFiles(evidenceRoot)) {
-    const original = readFileSync(path);
-    const text = original.toString('utf8');
-    const redacted = redactText(text, secrets);
-    if (redacted !== text) {
+export function inspectAndRedactEvidence(
+  evidenceRoot: string,
+  secrets: readonly string[],
+  onLeak: (name: string) => void,
+  onFailure: (name?: string) => void,
+): void {
+  let names: string[];
+  try {
+    names = readdirSync(evidenceRoot);
+  } catch {
+    onFailure();
+    return;
+  }
+  for (const name of names) {
+    try {
+      const path = join(evidenceRoot, name);
+      const file = lstatSync(path);
+      if (file.isDirectory()) continue;
+      if (!file.isFile()) {
+        onFailure(name);
+        continue;
+      }
+      const text = readFileSync(path, 'utf8');
+      const sanitized = redactText(text, secrets);
+      const redacted = forbiddenEvidenceMaterial(sanitized) === undefined ? sanitized : replacement;
+      if (redacted === text) continue;
+      onLeak(name);
       writeFileSync(path, redacted, { mode: 0o600 });
-      changed = true;
+    } catch {
+      onFailure(name);
     }
   }
-  return changed;
-}
-
-export function leakedEvidenceFiles(evidenceRoot: string, secrets: readonly string[]): string[] {
-  return evidenceFiles(evidenceRoot).filter((path) => fileContainsSecret(path, secrets));
 }
 
 export function fileContainsSecret(path: string, secrets: readonly string[]): boolean {
