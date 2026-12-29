@@ -21,7 +21,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { generateKeyPairSync } from 'node:crypto';
 
-import { readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import { daemonRunRecordPath, readDaemonRunRecord } from '@stendar/client-protocol/installation';
+import * as processes from '@stendar/control/resources/process-signal';
 import { openVenueStore } from '@stendar/verification-venue';
 import {
   openCoinbaseFixture,
@@ -1531,6 +1532,78 @@ describe('verify-stendar installed build', () => {
       'fake setup started',
     ]);
   });
+
+  it.each(['live', 'unreadable', 'exited', 'absent'])(
+    'checks nested rejection before another start when the record is %s',
+    async (record) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const state = join(scratch, 'custody-installation', 'state');
+      const commands = join(evidence, 'commands');
+      const unsafe = record === 'live' || record === 'unreadable';
+      let pid: number | undefined;
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        installedBin: release.bin,
+        build: 'installed',
+        scenarios: [
+          scenario('outer', ['nested'], async (context) => {
+            const run = (args: string[]) =>
+              context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+                inputDescriptor: 'unlock\n',
+              });
+            const command =
+              record === 'absent'
+                ? ''
+                : record === 'unreadable'
+                  ? 'mkdir ' + JSON.stringify(daemonRunRecordPath(state))
+                  : 'STENDAR_VERIFY_FAKE_RESTART_FAILURE="' +
+                    (record === 'live' ? 'failed but live' : 'failed and exited') +
+                    '" ' +
+                    JSON.stringify(process.execPath) +
+                    ' ' +
+                    JSON.stringify(fakeCli) +
+                    ' "$@"';
+            writeFileSync(release.program, '#!/bin/sh\n' + command + '\nexit 2\n');
+            try {
+              const refused = await run(['daemon', 'start']);
+              if (refused.status !== 2) throw new Error('unexpected rejection');
+              if (record === 'live') {
+                pid = await waitForPid(join(state, 'ready'));
+                remember(pid);
+              }
+              writeFileSync(
+                release.program,
+                '#!/bin/sh\necho "$2" >> ' +
+                  JSON.stringify(commands) +
+                  '\nif [ "$2" = start ]; then exit 2; fi\n',
+              );
+              await run(['daemon', 'start']);
+              return [passed('nested')];
+            } finally {
+              await run(['daemon', 'stop']);
+            }
+          }),
+        ],
+      });
+      expect(readFileSync(commands, 'utf8').trim().split('\n')).toEqual(
+        unsafe ? ['stop'] : ['start', 'stop'],
+      );
+      expect(result.exitCode).toBe(unsafe ? 1 : 0);
+      if (!unsafe) {
+        expect(result.summary.cleanup).toBe('released');
+        return;
+      }
+      if (record === 'live') expect(result.summary.leftRunning).toContain(pid);
+      const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
+      expect(detail).toContain('Nested installation command exited 2');
+      expect(detail).toContain('cleanup could not be confirmed');
+      expectLaunchReports(evidence, 'outer', 'nested', detail, [scratch, 'fake daemon']);
+    },
+  );
 
   it('keeps a rejected nested setup private and blocks later installations', async () => {
     const release = fakeInstalledRelease();
@@ -3308,6 +3381,136 @@ describe('verify-stendar verification launch groups', () => {
     }
   });
 
+  it('blocks the next mount when the final afterStop observation is denied', async () => {
+    const evidence = temporaryDirectory();
+    let pid: number | undefined;
+    let gone = false;
+    let denied = false;
+    let checked = false;
+    let opened = false;
+    const observe = processes.processMayRun;
+    const probe = vi.spyOn(processes, 'processMayRun').mockImplementation((target) => {
+      if (target === pid && gone) {
+        denied = true;
+        throw new Error('private final observation');
+      }
+      const live = observe(target);
+      if (target === pid && !live) gone = true;
+      return live;
+    });
+    try {
+      const result = await runVerifier(
+        {
+          ...groupInput(packageRoot, evidence, temporaryDirectory()),
+          requiredEndStates: [],
+          scenarios: [
+            verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+            {
+              ...verificationScenario('owner', ['custody'], async () => []),
+              phases: {
+                mutation: async (context) => {
+                  pid = context.daemonPid;
+                  remember(pid);
+                  return [];
+                },
+                afterStop: async () => {
+                  checked = true;
+                  return [passed('custody')];
+                },
+              },
+            },
+            {
+              ...scenario('mount', ['next'], async () => [passed('next')]),
+              daemon: {
+                kind: 'production-entry-fake-coinbase',
+                coinbaseConfiguration: coinbaseConfiguration(),
+              },
+            },
+          ],
+        },
+        {
+          capability: () => ({ kind: 'available', elevate: [] }),
+          open: async () => {
+            opened = true;
+            throw new Error('unexpected open');
+          },
+          launch: () => {
+            throw new Error('unexpected launch');
+          },
+        },
+      );
+      expect(denied).toBe(true);
+      expect(checked).toBe(false);
+      expect(opened).toBe(false);
+      expect(result.summary.leftRunning).toEqual([pid]);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('private mount blocked');
+      expectLaunchReports(
+        evidence,
+        'owner',
+        'custody',
+        'The verifier could not confirm daemon release',
+        ['private final observation'],
+      );
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it.each(['setup', 'restart', 'phase'])(
+    'preserves the launcher after a denied %s process observation',
+    async (stage) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      let initial: number | undefined;
+      let target: number | undefined;
+      const { result, rejected } = await withFailedLivenessRead(
+        () => target,
+        () =>
+          runVerifier({
+            ...baseInput(packageRoot, evidence, scratch),
+            readProcessStartTime: (pid) => {
+              const start = recordProcess(pid)?.startTime;
+              if (pid !== process.pid) {
+                initial ??= pid;
+                if (stage === 'setup' || (stage === 'restart' && pid !== initial)) target = pid;
+              }
+              return start;
+            },
+            scenarios: [
+              {
+                ...scenario('owner', ['ready'], async () => []),
+                phases: {
+                  beforeMutation: async (context) => {
+                    if (stage === 'phase') target = context.daemonPid;
+                    return [];
+                  },
+                  mutation: async (context) => {
+                    if (stage === 'restart') await context.restartDaemon();
+                    return [passed('ready')];
+                  },
+                },
+              },
+            ],
+          }),
+      );
+      for (const pid of result.refusedSignals) remember(pid);
+      expect(rejected).toBeDefined();
+      expect(rejected).toBe(target);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.cleanup).toBe('released');
+      expect(processRunning(Number(target))).toBe(false);
+      const launcher = stage === 'restart' ? 'stendar daemon start' : 'stendar setup';
+      expectLaunchReports(
+        evidence,
+        'owner',
+        'ready',
+        launcher + ' exited 0. The verifier could not observe the daemon process',
+        [scratch, 'cannot observe launched process', '/proc/'],
+      );
+    },
+  );
+
   it('blocks launches on a failed final reap observation after successful release', async () => {
     const evidence = temporaryDirectory();
     const log = join(evidence, 'launches');
@@ -3358,6 +3561,123 @@ describe('verify-stendar verification launch groups', () => {
     expect(result.summary.scenarios[2]?.invariants[0]?.detail).toContain('installation blocked');
     expect(launched).toHaveLength(2);
     expect(launched.filter(({ pid }) => processRunning(pid))).toEqual([]);
+  });
+
+  it('isolates a failed venue configuration after shared production and before dedicated launches', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+    dirs.push(scratch);
+    const order: string[] = [];
+    const config = join(scratch, 'broken', 'venue.json');
+    mkdirSync(config, { recursive: true });
+    const result = await runVerifier({
+      ...groupInput(packageRoot, evidence, scratch),
+      requiredEndStates: [],
+      releaseScratch: true,
+      scenarios: [
+        scenario('shared', ['shared'], async () => {
+          order.push(existsSync(join(scratch, 'healthy', 'venue.json')) ? 'early' : 'shared');
+          return [passed('shared')];
+        }),
+        verificationScenario('broken', ['broken'], async () => [passed('broken')]),
+        verificationScenario('healthy', ['healthy'], async () => {
+          order.push('healthy');
+          return [passed('healthy')];
+        }),
+        {
+          ...scenario('own', ['own'], async () => {
+            order.push('own');
+            return [passed('own')];
+          }),
+          daemon: { kind: 'production-entry-own-installation' },
+        },
+      ],
+    });
+    expect(order).toEqual(['shared', 'healthy', 'own']);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('released');
+    expectLaunchReports(
+      evidence,
+      'broken',
+      'broken',
+      'The verifier could not prepare the installation',
+      [scratch, 'EISDIR'],
+    );
+    for (const name of order)
+      expect(readJsonRecord(join(evidence, name + '.result.json')).invariants).toEqual([
+        passed(name),
+      ]);
+    expect(existsSync(scratch)).toBe(false);
+  });
+
+  it.each([
+    'declared.txt',
+    'runtime.txt',
+    'summary.json',
+    'manifest.json',
+    'owner.result.json',
+    'other.daemon.stdout.log',
+  ])('refuses an overlapping evidence claim on %s before writing', async (name) => {
+    const evidence = temporaryDirectory();
+    const written = Promise.withResolvers<void>();
+    const attempted = Promise.withResolvers<void>();
+    const timeout = setTimeout(() => {
+      written.resolve();
+      attempted.resolve();
+    }, 5000);
+    let seen: string | undefined;
+    try {
+      const result = await runVerifier({
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        requiredEndStates: [],
+        scenarios: [
+          {
+            ...verificationScenario('owner', ['owner'], async (context) => {
+              context.writeEvidence('runtime.txt', 'initial');
+              context.writeEvidence('runtime.txt', 'original');
+              written.resolve();
+              await attempted.promise;
+              const path = join(evidence, name);
+              seen = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+              context.writeEvidence('declared.txt', 'owner');
+              return [passed('owner')];
+            }),
+            artifacts: ['declared.txt'],
+          },
+          verificationScenario('other', ['other'], async (context) => {
+            await written.promise;
+            try {
+              context.writeEvidence(name, 'conflicting');
+              return [passed('other')];
+            } finally {
+              attempted.resolve();
+            }
+          }),
+        ],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(seen).toBe(
+        name === 'runtime.txt' ? 'original\n' : name.endsWith('.log') ? '' : undefined,
+      );
+      expect(readFileSync(join(evidence, 'declared.txt'), 'utf8')).toBe('owner\n');
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('owner')]);
+      expectLaunchReports(
+        evidence,
+        'other',
+        'other',
+        'The evidence destination is already reserved',
+        [evidence, 'conflicting'],
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
+  it('rejects a declared artifact reserved for a runner report before launch', () => {
+    const owner = scenario('owner', ['owner'], async () => [passed('owner')]);
+    expect(scenarioDeclarationFailures([{ ...owner, artifacts: ['owner.result.json'] }])).toEqual([
+      'reserved evidence artifact: owner.result.json',
+    ]);
   });
 
   it('drains a live peer when a verification entry fails to spawn', () => {
