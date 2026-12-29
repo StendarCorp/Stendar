@@ -2539,6 +2539,7 @@ describe('verify-stendar installed build', () => {
     'early exit',
     'write failure',
     'unit failure',
+    'refused signals',
     'inherited pipe',
     'both failures',
     'replacement',
@@ -2566,9 +2567,10 @@ describe('verify-stendar installed build', () => {
       const unitBlocked = blockedPath || ownedFile;
       const held = mode === 'inherited pipe';
       const holder = join(scratch, 'holder');
-      const blocked = held || unitBlocked;
+      const refused = mode === 'refused signals';
+      const blocked = held || unitBlocked || refused;
       const directory = join(unit, '..');
-      const waiting = mode === 'cancellation' || mode === 'timeout';
+      const waiting = mode === 'cancellation' || mode === 'timeout' || refused;
       if (ownedFile) {
         mkdirSync(directory, { recursive: true });
         writeFileSync(
@@ -2626,12 +2628,21 @@ describe('verify-stendar installed build', () => {
       });
       const pid = await waitForPid(ready);
       remember(pid);
+      const original = ChildProcess.prototype.kill;
+      const kill = refused
+        ? vi
+            .spyOn(ChildProcess.prototype, 'kill')
+            .mockImplementation(function (this: ChildProcess, signal) {
+              return this.pid === pid ? false : original.call(this, signal);
+            })
+        : undefined;
       if (mode === 'cancellation') controller.abort();
       const result = await pending.finally(() => {
+        kill?.mockRestore();
         if (mode === 'removal') chmodSync(directory, 0o700);
       });
       expect(result.exitCode).toBe(1);
-      expect(processRunning(pid)).toBe(false);
+      expect(processRunning(pid)).toBe(refused);
       if (held) {
         remember(readPid(holder));
         expect(processRunning(readPid(holder))).toBe(true);
@@ -2648,14 +2659,20 @@ describe('verify-stendar installed build', () => {
       for (const file of ['manifest', 'summary']) {
         const report = readJsonRecord(join(evidence, file + '.json'));
         expect(report.cleanup).toBe(blocked ? 'unresolved-launch' : 'released');
+        if (refused) expect(report.leftRunning).toEqual([pid]);
         if (unitBlocked)
           expect(report.cleanupDetail).toContain('could not remove the MCP service unit');
       }
       const row = result.summary.scenarios[blocked ? 1 : 0]?.invariants[0];
       const detail = row?.detail ?? '';
-      expect(detail).toContain(
-        'stendar-mcp-http exited ' + (waiting ? '0' : '6') + ' before it listened',
-      );
+      if (refused) {
+        expect(detail).toContain('startup timed out');
+        expect(detail).toContain('could not confirm process exit');
+        expect(detail).not.toContain('ended without an exit code');
+      } else
+        expect(detail).toContain(
+          'stendar-mcp-http exited ' + (waiting ? '0' : '6') + ' before it listened',
+        );
       if (mode === 'cancellation') {
         expect(detail).toContain('startup was interrupted');
         expect(detail).not.toContain('timed out');
@@ -2818,6 +2835,13 @@ describe('verify-stendar installed build', () => {
     'normal',
     'unexpected status',
     'documented status',
+    'final overflow',
+    'final live',
+    'final output',
+    'final log',
+    'unset wrong code',
+    'unset missing hint',
+    'unset valid',
     'error envelope',
     'write',
     'stop',
@@ -2838,6 +2862,10 @@ describe('verify-stendar installed build', () => {
       if (mode.includes('write')) mkdirSync(join(evidence, '08-restart.json'));
       let pid: number | undefined;
       let attempts = 0;
+      const secrets: string[] = [];
+      const unset = mode.startsWith('unset ');
+      const incomplete = mode === 'final overflow' || mode === 'final live';
+      const blocked = mode.includes('stop') || incomplete || unset;
       try {
         const result = await runVerifier({
           ...baseInput(packageRoot, evidence, scratch),
@@ -2853,6 +2881,28 @@ describe('verify-stendar installed build', () => {
                     ...context,
                     runCliInInstallation: async (input) => {
                       const [command, action] = input.args;
+                      if (input.inputDescriptor) secrets.push(input.inputDescriptor.trim());
+                      if (unset && input.installation === 'unset-installation') {
+                        const code = mode === 'unset wrong code' ? 'other' : 'not_set_up';
+                        const hint =
+                          mode === 'unset missing hint' ? 'private-no-hint' : '`stendar setup`';
+                        const script =
+                          action === 'start'
+                            ? "echo '" +
+                              JSON.stringify({ result: { code } }) +
+                              "'; echo '" +
+                              hint +
+                              "' >&2; exit 2"
+                            : action === 'status'
+                              ? 'echo \'{"runState":"never_started"}\''
+                              : 'exit 4';
+                        writeFileSync(release.program, '#!/bin/sh\n' + script + '\n');
+                        try {
+                          return await context.runCliInInstallation(input);
+                        } finally {
+                          writeFileSync(release.program, original);
+                        }
+                      }
                       const start = action === 'start' && input.args.includes('--unlock-secret-fd');
                       if (
                         input.installation !== 'custody-installation' ||
@@ -2891,9 +2941,27 @@ describe('verify-stendar installed build', () => {
                           release.program,
                           original.replace('"$@" ;;', '"$@" ; exit 4 ;;').replace('exec ', ''),
                         );
+                      if (action === 'stop' && mode === 'final live')
+                        writeFileSync(join(state, 'false-success'), '1');
+                      if (action === 'stop' && mode === 'final overflow')
+                        writeFileSync(
+                          release.program,
+                          original
+                            .replace('exec ', '')
+                            .replace(
+                              '"$@" ;;',
+                              '"$@" ; exec ' +
+                                JSON.stringify(process.execPath) +
+                                ' -e "process.stdout.write(Buffer.alloc(1100000,120))" ;;',
+                            ),
+                        );
                       try {
                         const answer = await context.runCliInInstallation(input);
                         calls.push(answer.status);
+                        if (action === 'stop' && mode === 'final output')
+                          return { ...answer, stdout: secrets[0] ?? '' };
+                        if (action === 'stop' && mode === 'final log')
+                          writeFileSync(join(state, 'daemon-stderr.log'), secrets[1] ?? '');
                         if (start) {
                           pid = await waitForPid(join(state, 'ready'));
                           remember(pid);
@@ -2908,14 +2976,59 @@ describe('verify-stendar installed build', () => {
                 },
               },
             },
+            ...(blocked
+              ? [
+                  {
+                    ...scenario('next', ['next'], async () => [passed('next')]),
+                    daemon: { kind: 'production-entry-own-installation' as const },
+                  },
+                ]
+              : []),
           ],
         });
-        expect(calls).toEqual(mode.includes('stop') ? [0, 2] : [0, 2, 0]);
+        expect(calls).toEqual(incomplete || mode.includes('stop') ? [0, 2] : [0, 2, 0]);
         expect(pid).toBeDefined();
-        expect(processRunning(Number(pid))).toBe(false);
-        expect(result.summary.cleanup).toBe(
-          mode.includes('stop') ? 'unresolved-launch' : 'released',
-        );
+        expect(processRunning(Number(pid))).toBe(mode === 'final live');
+        const cleanup =
+          mode === 'final live' ? 'left-running' : blocked ? 'unresolved-launch' : 'released';
+        expect(result.summary.cleanup).toBe(cleanup);
+        for (const file of ['summary.json', 'manifest.json']) {
+          const report = readJsonRecord(join(evidence, file));
+          expect(report.cleanup).toBe(cleanup);
+          if (mode === 'final live') expect(report.leftRunning).toEqual([pid]);
+        }
+        if (blocked)
+          expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain(
+            'installation blocked',
+          );
+        if (unset) {
+          const key = 'daemon-start-before-setup-refused';
+          const message =
+            result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
+          expect(message).toContain('Nested installation stop exited 4');
+          if (mode === 'unset wrong code') expect(message).toContain('did not report not_set_up');
+          if (mode === 'unset missing hint')
+            expect(message).toContain('did not name stendar setup');
+          expectLaunchReports(evidence, module.name, key, message, [
+            ...secrets,
+            scratch,
+            'private-no-hint',
+          ]);
+        }
+        if (mode.startsWith('final ') || mode === 'stop') {
+          const key = 'daemon-unlock-passphrase-unprinted';
+          const message =
+            result.summary.scenarios[0]?.invariants.find((row) => row.id === key)?.detail ?? '';
+          expect(secrets.length).toBeGreaterThanOrEqual(2);
+          expect(message).toContain(
+            blocked
+              ? 'could not inspect all custody output'
+              : 'an output carried the unlock passphrase',
+          );
+          if (mode === 'final overflow')
+            expect(message).toContain('output exceeded the byte limit');
+          expectLaunchReports(evidence, module.name, key, message, [...secrets, scratch]);
+        }
         if (mode.includes('write')) {
           const id = 'daemon-restart-requires-unlock';
           const detail =
