@@ -915,21 +915,31 @@ describe('verify-stendar scenario runner', () => {
     ]);
   });
 
-  it('does not spawn a daemon when this host cannot prove process start time', async () => {
-    const evidence = temporaryDirectory();
-    const scratch = temporaryDirectory();
-    const pidFile = join(evidence, 'daemon.pid');
-    const result = await runVerifier({
-      ...baseInput(packageRoot, evidence, scratch),
-      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
-      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
-      readProcessStartTime: () => undefined,
-    });
-    expect(result.exitCode).not.toBe(0);
-    expect(result.summary.cleanup).toBe('not-acquired');
-    expect(result.summary.runtime.daemonPid).toBeNull();
-    expect(existsSync(pidFile)).toBe(false);
-  });
+  it.each(['missing', 'denied'])(
+    'does not spawn a daemon when host process start time is %s',
+    async (fault) => {
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const pidFile = join(evidence, 'daemon.pid');
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+        daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+        readProcessStartTime: () => {
+          if (fault === 'denied') throw new Error('private host identity failure ' + scratch);
+          return undefined;
+        },
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.summary.detail).toBe('this host cannot prove daemon process start time');
+      expect(JSON.stringify(readJsonRecord(join(evidence, 'manifest.json')))).not.toContain(
+        scratch,
+      );
+      expect(result.summary.cleanup).toBe('not-acquired');
+      expect(result.summary.runtime.daemonPid).toBeNull();
+      expect(existsSync(pidFile)).toBe(false);
+    },
+  );
 
   it('records a refused signal when the captured daemon start time cannot be proved', async () => {
     const evidence = temporaryDirectory();
@@ -2196,7 +2206,7 @@ describe('verify-stendar verification launch groups', () => {
     expect(readJsonRecord(join(evidence, 'manifest.json')).verificationRuntimes).toEqual(expected);
   });
 
-  it('fails a nested spawn at the descriptor limit without abandoning the active daemon', () => {
+  it('refuses a nested launch at the descriptor limit without abandoning the active daemon', () => {
     const evidence = temporaryDirectory();
     const log = join(evidence, 'launches');
     const input = {
@@ -2245,10 +2255,13 @@ describe('verify-stendar verification launch groups', () => {
     expect(child.stderr).not.toContain('Unhandled');
     expect(child.status).toBe(0);
     expect(child.stdout).toBe('controlled exit 1');
-    expectLaunchReports(evidence, 'outer', 'nested', 'Nested installation command could not run', [
-      'EMFILE',
-      packageRoot,
-    ]);
+    expectLaunchReports(
+      evidence,
+      'outer',
+      'nested',
+      'Nested installation command could not run. The previous daemon record is unreadable',
+      ['EMFILE', packageRoot],
+    );
     expect(readJsonRecord(join(evidence, 'manifest.json')).cleanup).toBe('unresolved-launch');
     expect(readJsonRecord(join(evidence, 'next.result.json')).invariants).toEqual([
       {

@@ -30,6 +30,7 @@ const launchIssues = {
   previousRecord: 'The previous daemon record is unreadable',
   startup: 'The verifier could not confirm daemon startup',
   admissionCleanup: 'The verifier could not remove the admission socket',
+  observation: 'The verifier could not observe the daemon process',
   daemonCleanup: 'The verifier could not confirm daemon cleanup',
   nestedCleanup: 'Nested installation cleanup could not be confirmed',
   missingRecord: 'The launcher provided no new readable record of a started daemon',

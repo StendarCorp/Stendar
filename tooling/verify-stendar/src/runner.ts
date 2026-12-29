@@ -320,6 +320,16 @@ function newCliProcess(
 
 interface DaemonSlot {
   current: DaemonHandle;
+  report: LaunchReport;
+}
+
+function observeDaemon(slot: DaemonSlot) {
+  try {
+    return processRunning(slot.current.pid);
+  } catch (cause) {
+    slot.report.note('observation', cause);
+    throw slot.report.failure();
+  }
 }
 
 function ordered(
@@ -373,10 +383,43 @@ function reservePort(): Promise<number> {
   });
 }
 
+function planEvidence(scenarios: readonly ScenarioModule[]) {
+  const production = scenarios.filter((scenario) => scenario.daemon.kind === 'production-entry');
+  const shared = production.length === 1 ? production[0]?.name : undefined;
+  const runner = new Map<string, string | undefined>([
+    ['summary.json', undefined],
+    ['manifest.json', undefined],
+  ]);
+  const artifacts = new Map<string, string>();
+  for (const { name, daemon, artifacts: files } of scenarios) {
+    for (const file of files) artifacts.set(file, name);
+    runner.set(name + '.result.json', name);
+    const productionEntry = daemon.kind === 'production-entry';
+    const prefix = productionEntry ? 'daemon' : name + '.daemon';
+    const owner = productionEntry ? shared : name;
+    const logNames = ['stdout', 'stderr', 'cleanup', 'launcher'].map(
+      (suffix) => prefix + '.' + suffix + '.log',
+    );
+    if (daemon.kind === 'production-entry-fake-coinbase') logNames.push(name + '.coinbase.log');
+    for (const log of logNames) runner.set(log, owner);
+  }
+  const declared = new Set(artifacts.keys());
+  const claim = (name: string, owner: string) => {
+    const previous = artifacts.get(name);
+    if (runner.has(name) || (previous !== undefined && previous !== owner))
+      throw new Error('The evidence destination is already reserved');
+    artifacts.set(name, owner);
+  };
+  return { runner, artifacts, declared, shared, claim };
+}
+
+type EvidenceOwners = ReturnType<typeof planEvidence>;
+
 export function scenarioDeclarationFailures(registry: readonly ScenarioModule[]): string[] {
   const kinds = new Map(registry.map((scenario) => [scenario.name, scenario.daemon.kind]));
   const names = new Set<string>();
   const artifacts = new Set<string>();
+  const { runner } = planEvidence(registry);
   const claim = (used: Set<string>, value: string, kind: string) => {
     if (used.has(value)) return [`duplicate ${kind}: ${value}`];
     used.add(value);
@@ -384,7 +427,11 @@ export function scenarioDeclarationFailures(registry: readonly ScenarioModule[])
   };
   return registry.flatMap((scenario) => [
     ...claim(names, scenario.name, 'scenario'),
-    ...scenario.artifacts.flatMap((file) => claim(artifacts, file, 'evidence artifact')),
+    ...scenario.artifacts.flatMap((file) =>
+      runner.has(file)
+        ? ['reserved evidence artifact: ' + file]
+        : claim(artifacts, file, 'evidence artifact'),
+    ),
     ...(scenario.daemon.kind === 'verification-entry' && scenario.prerequisites.length > 0
       ? [`${scenario.name} launches the verification entry and must declare no prerequisites`]
       : []),
@@ -646,7 +693,7 @@ function finishSummary(
   evidenceRoot: string,
   scratchRoot: string,
   scenarios: readonly ScenarioModule[],
-  owners: Map<string, string>,
+  owners: EvidenceOwners,
   summary: VerifierSummary,
   scenarioResults: ReadonlyMap<string, readonly InvariantResult[]>,
   secrets: readonly string[],
@@ -683,11 +730,10 @@ function finishSummary(
     const invariants = rows.get(name)?.invariants ?? recorded;
     evidenceJson({ name, invariants }, secrets, () => record(name, leak));
   }
-  const declared = new Set(scenarios.flatMap((scenario) => scenario.artifacts));
-  const required = new Set([...owners.keys(), ...declared]);
-  const known = new Set([...required, 'summary.json', 'manifest.json']);
-  const production = scenarios.filter((scenario) => scenario.daemon.kind === 'production-entry');
-  const shared = production.length === 1 ? production[0]?.name : undefined;
+  const { runner, artifacts, declared, shared } = owners;
+  const required = new Set(artifacts.keys());
+  const known = new Set([...required, ...runner.keys()]);
+  const ownerOf = (name: string) => artifacts.get(name) ?? runner.get(name);
   const checkLog = (root: string, owner: string | undefined) => {
     const log = join(root, 'state', 'runtime.log');
     try {
@@ -700,32 +746,19 @@ function finishSummary(
     }
   };
   checkLog(scratchRoot, shared);
-  for (const { name, daemon, artifacts } of scenarios) {
-    owners.set(name + '.result.json', name);
-    known.add(name + '.result.json');
-    for (const artifact of artifacts) if (!owners.has(artifact)) owners.set(artifact, name);
-    const productionEntry = daemon.kind === 'production-entry';
-    if (!productionEntry && scenarioNamePattern.test(name)) checkLog(join(scratchRoot, name), name);
-    const prefix = productionEntry ? 'daemon' : name + '.daemon';
-    const owner = productionEntry ? shared : name;
-    const logNames = ['stdout', 'stderr', 'cleanup', 'launcher'].map(
-      (suffix) => prefix + '.' + suffix + '.log',
-    );
-    if (daemon.kind === 'production-entry-fake-coinbase') logNames.push(name + '.coinbase.log');
-    for (const log of logNames) {
-      known.add(log);
-      if (owner !== undefined) owners.set(log, owner);
-    }
+  for (const { name, daemon } of scenarios) {
+    if (daemon.kind !== 'production-entry' && scenarioNamePattern.test(name))
+      checkLog(join(scratchRoot, name), name);
   }
   inspectAndRedactEvidence(
     evidenceRoot,
     secrets,
     required,
     known,
-    (name) => record(owners.get(name), leak),
+    (name) => record(ownerOf(name), leak),
     (name, missing) =>
       record(
-        name === undefined ? undefined : owners.get(name),
+        name === undefined ? undefined : ownerOf(name),
         unreadable,
         missing === true && name !== undefined && declared.has(name)
           ? 'missing evidence artifact ' + name
@@ -810,7 +843,7 @@ async function verify(
   else if (input.signal !== undefined)
     stopping = addAbortListener(input.signal, AsyncLocalStorage.bind(abort));
   const scenarioResults = new Map<string, InvariantResult[]>();
-  const evidenceOwners = new Map<string, string>();
+  const evidenceOwners = planEvidence(executionScenarios(selection.selected, selection.registry));
   const runtimes = new Map<LaunchGroup, DaemonHandle>();
   const collected = (failed: boolean, detail?: string): VerifierSummary => {
     const selected = new Set(selection.selected.map(({ name }) => name));
@@ -1076,17 +1109,73 @@ interface GroupRun {
   readonly signal: AbortSignal;
   readonly workspaceGate: boolean;
   readonly scenarioResults: Map<string, InvariantResult[]>;
-  readonly evidenceOwners: Map<string, string>;
+  readonly evidenceOwners: EvidenceOwners;
   readonly runtimes: Map<LaunchGroup, DaemonHandle>;
   readonly selectedNames: ReadonlySet<string>;
   readonly readStartTime: (pid: number) => string | undefined;
 }
 
-function runGroup(run: GroupRun, group: LaunchGroup) {
+const preparationFailure = 'The verifier could not prepare the installation';
+
+function prepareGroup(group: LaunchGroup): LaunchGroup {
+  if (group.namespace) return group;
+  const scenarioScratch = group.scratchRoot;
+  mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
+  prepareScratchLayout(scenarioScratch);
+  const scenario = group.scenarios[0];
+  if (scenario.daemon.kind !== 'verification-entry') return group;
+  const configurationPath = join(scenarioScratch, 'venue.json');
+  writeFileSync(configurationPath, JSON.stringify(scenario.daemon.venueConfiguration), {
+    mode: 0o600,
+  });
+  const stateDirectory = join(scenarioScratch, 'state');
+  const telegram = scenarioTelegram({
+    scenarioScratch,
+    stateDirectory,
+    configuration: scenario.daemon.telegramConfiguration,
+  });
+  const coinbaseConfigurationPath =
+    scenario.daemon.coinbaseConfiguration === undefined
+      ? undefined
+      : join(scenarioScratch, 'coinbase.json');
+  if (coinbaseConfigurationPath !== undefined) {
+    writeFileSync(
+      coinbaseConfigurationPath,
+      JSON.stringify(scenario.daemon.coinbaseConfiguration),
+      { mode: 0o600 },
+    );
+  }
+  return {
+    ...group,
+    environment: {
+      STENDAR_VERIFICATION_VENUE_CONFIG: configurationPath,
+      ...(telegram === undefined
+        ? {}
+        : { [TELEGRAM_FIXTURE_CONFIGURATION_VARIABLE]: telegram.configurationPath }),
+      ...(coinbaseConfigurationPath === undefined
+        ? {}
+        : { [COINBASE_FIXTURE_CONFIGURATION_VARIABLE]: coinbaseConfigurationPath }),
+    },
+    readVenueRecord: () => Effect.runPromise(readVenueExternalRecord({ stateDirectory })),
+    ...(coinbaseConfigurationPath === undefined
+      ? {}
+      : {
+          readCoinbaseRecord: () => Effect.runPromise(readCoinbaseFixtureRecord(stateDirectory)),
+          readCoinbaseOrders: () => Effect.runPromise(readCoinbaseFixtureOrders(stateDirectory)),
+        }),
+    ...(telegram === undefined ? {} : { telegram: telegram.context }),
+  };
+}
+
+function runGroup(run: GroupRun, planned: LaunchGroup) {
   return Effect.gen(function* () {
     const blocked = incompleteCleanup(run.state);
     if (blocked !== undefined)
       return yield* Effect.fail(new Error('installation blocked by ' + blocked));
+    const group = yield* Effect.try({
+      try: () => prepareGroup(planned),
+      catch: (cause) => new Error(preparationFailure, { cause }),
+    });
     const state = new ReleaseState(run.state);
     const outcome = yield* runGroupDaemon({ ...run, state }, group);
     const { context } = outcome;
@@ -1131,6 +1220,13 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
     const previous = readCliRecord(directory);
     if (previous.kind === 'present' && 'pid' in previous.record) pids.add(previous.record.pid);
     const report = new LaunchReport('Nested installation command');
+    if (launch && previous.kind === 'unreadable') {
+      state.blockLaunches();
+      report.note('previousRecord');
+      const failure = report.failure();
+      failures.set(failure.message, failure);
+      throw failure;
+    }
     let result: ProductCommandResult | undefined;
     try {
       for (const name of ['config', 'state', 'cli-state'])
@@ -1161,25 +1257,30 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
     } finally {
       const after = readCliRecord(directory);
       if (after.kind === 'present' && 'pid' in after.record) pids.add(after.record.pid);
-      if (
-        launch &&
-        !newCliProcess(previous, after) &&
-        result?.status !== 2 &&
-        !(
+      if (launch) {
+        const fresh = newCliProcess(previous, after);
+        const repeatedSetup =
           args[0] === 'setup' &&
           result?.status === 0 &&
           previous.kind === 'present' &&
           'pid' in previous.record &&
           after.kind === 'present' &&
-          'pid' in after.record
-        )
-      ) {
-        state.blockLaunches();
-        if (result) report.note('missingRecord');
-      }
-      if (launch && result && result.status !== 2 && report.failed) {
-        const failure = report.failure();
-        failures.set(failure.message, failure);
+          'pid' in after.record;
+        const rejected = result?.status === 2;
+        const missing = after.kind === 'unreadable' || (!fresh && !rejected && !repeatedSetup);
+        const unconfirmed =
+          fresh !== undefined &&
+          (result?.status !== 0 || fresh.end.kind !== 'started') &&
+          !confirmedExit(fresh.pid);
+        if (missing || unconfirmed) {
+          state.blockLaunches();
+          if (missing && result) report.note('missingRecord');
+          if (unconfirmed) report.note('nestedCleanup');
+        }
+        if (result && report.failed && (!rejected || missing || unconfirmed)) {
+          const failure = report.failure();
+          failures.set(failure.message, failure);
+        }
       }
       if (stop) {
         current = undefined;
@@ -1610,6 +1711,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             signal: acquisition,
           });
           slot.current = daemon;
+          slot.report = report;
           run.runtimes.set(group, daemon);
           if (acquisition.aborted) {
             report.note('restartTimeout');
@@ -1626,12 +1728,12 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       const daemon = yield* Effect.acquireRelease(
         Effect.tryPromise({
           try: async () => {
-            const { daemon: current } = await launchDaemon(group.startupNonce, {
+            const { daemon: current, report } = await launchDaemon(group.startupNonce, {
               kind: 'create',
               signal,
             });
             run.runtimes.set(group, current);
-            return { current };
+            return { current, report };
           },
           catch: (cause) => cause,
         }),
@@ -1672,8 +1774,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           ),
       );
       const ready = yield* Effect.tryPromise({
-        try: () =>
-          waitForReady(daemon.current, startupTimeoutMs, input.startupIntervalMs ?? 250, signal),
+        try: () => waitForReady(daemon, startupTimeoutMs, input.startupIntervalMs ?? 250, signal),
         catch: (cause) => cause,
       });
       if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
@@ -1741,7 +1842,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             const launchedAt = performance.now();
             await launchReplacement(daemon);
             const replacementReady = await waitForReady(
-              daemon.current,
+              daemon,
               startupTimeoutMs,
               input.startupIntervalMs ?? 250,
               signal,
@@ -1784,17 +1885,19 @@ function runProgram(
   state: ReleaseState,
   signal: AbortSignal,
   scenarioResults: Map<string, InvariantResult[]>,
-  evidenceOwners: Map<string, string>,
+  evidenceOwners: EvidenceOwners,
   runtimes: GroupRun['runtimes'],
   mount: typeof privateMount,
 ) {
   return Effect.gen(function* () {
-    prepareScratchLayout(scratchRoot);
     const readStartTime =
       input.readProcessStartTime ?? ((pid: number) => recordProcess(pid)?.startTime);
-    if (!present(readStartTime(process.pid))) {
-      throw new Error('this host cannot prove daemon process start time');
-    }
+    const noStartTime = 'this host cannot prove daemon process start time';
+    const hostStart = yield* Effect.try({
+      try: () => readStartTime(process.pid),
+      catch: (cause) => new Error(noStartTime, { cause }),
+    });
+    if (!present(hostStart)) throw new Error(noStartTime);
     for (const scenario of selection.selected) scenarioResults.set(scenario.name, []);
     for (const scenario of selection.selected) {
       if (selection.missingPseudoTerminal.has(scenario.name)) {
@@ -1849,29 +1952,6 @@ function runProgram(
     for (const scenario of runnable) {
       if (scenario.daemon.kind !== 'verification-entry') continue;
       const scenarioScratch = join(scratchRoot, scenario.name);
-      mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
-      prepareScratchLayout(scenarioScratch);
-      const configurationPath = join(scenarioScratch, 'venue.json');
-      writeFileSync(configurationPath, JSON.stringify(scenario.daemon.venueConfiguration), {
-        mode: 0o600,
-      });
-      const stateDirectory = join(scenarioScratch, 'state');
-      const telegram = scenarioTelegram({
-        scenarioScratch,
-        stateDirectory,
-        configuration: scenario.daemon.telegramConfiguration,
-      });
-      const coinbaseConfigurationPath =
-        scenario.daemon.coinbaseConfiguration === undefined
-          ? undefined
-          : join(scenarioScratch, 'coinbase.json');
-      if (coinbaseConfigurationPath !== undefined) {
-        writeFileSync(
-          coinbaseConfigurationPath,
-          JSON.stringify(scenario.daemon.coinbaseConfiguration),
-          { mode: 0o600 },
-        );
-      }
       groups.push({
         kind: 'verification-entry',
         scenarios: [scenario],
@@ -1880,32 +1960,12 @@ function runProgram(
         protocol: input.verificationDaemonEntry === undefined ? 'composed-ipc' : 'test-http',
         logName: `${scenario.name}.daemon`,
         startupNonce: randomUUID(),
-        environment: {
-          STENDAR_VERIFICATION_VENUE_CONFIG: configurationPath,
-          ...(telegram === undefined
-            ? {}
-            : { [TELEGRAM_FIXTURE_CONFIGURATION_VARIABLE]: telegram.configurationPath }),
-          ...(coinbaseConfigurationPath === undefined
-            ? {}
-            : { [COINBASE_FIXTURE_CONFIGURATION_VARIABLE]: coinbaseConfigurationPath }),
-        },
-        readVenueRecord: () => Effect.runPromise(readVenueExternalRecord({ stateDirectory })),
-        ...(coinbaseConfigurationPath === undefined
-          ? {}
-          : {
-              readCoinbaseRecord: () =>
-                Effect.runPromise(readCoinbaseFixtureRecord(stateDirectory)),
-              readCoinbaseOrders: () =>
-                Effect.runPromise(readCoinbaseFixtureOrders(stateDirectory)),
-            }),
-        ...(telegram === undefined ? {} : { telegram: telegram.context }),
+        environment: {},
       });
     }
     for (const scenario of runnable) {
       if (scenario.daemon.kind !== 'production-entry-own-installation') continue;
       const scenarioScratch = join(scratchRoot, scenario.name);
-      mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
-      prepareScratchLayout(scenarioScratch);
       groups.push({
         kind: 'production-entry-own-installation',
         scenarios: [scenario],
@@ -1974,10 +2034,16 @@ function runProgram(
       }
       const elevate = selection.hostRedirect.elevate;
       const scenarioScratch = join(scratchRoot, scenario.name);
-      mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
-      prepareScratchLayout(scenarioScratch);
       const worldDirectory = join(scenarioScratch, 'coinbase');
-      mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
+      try {
+        mkdirSync(scenarioScratch, { recursive: true, mode: 0o700 });
+        prepareScratchLayout(scenarioScratch);
+        mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
+      } catch {
+        failScenario(scenario, preparationFailure, scenarioResults, true);
+        groupFailed = true;
+        continue;
+      }
       const unresolvedFront = (report: ReturnType<typeof exchangeReport>) => {
         state.unresolved = true;
         state.cleanupDetails.add(
@@ -2067,16 +2133,21 @@ async function waitForStartTime(
 }
 
 async function waitForReady(
-  daemon: DaemonHandle,
+  slot: DaemonSlot,
   timeoutMs: number,
   intervalMs: number,
   signal: AbortSignal,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (signal.aborted || !processRunning(daemon.pid)) return false;
-    const liveness = await readOwnedLiveness(daemon, signal);
-    if (liveness?.startupNonce === daemon.startupNonce) return true;
+    if (signal.aborted || !observeDaemon(slot)) return false;
+    try {
+      const liveness = await readOwnedLiveness(slot.current, signal);
+      if (liveness?.startupNonce === slot.current.startupNonce) return true;
+    } catch (cause) {
+      slot.report.note('observation', cause);
+      throw slot.report.failure();
+    }
     await delay(intervalMs, signal);
   }
   return false;
@@ -2094,12 +2165,12 @@ async function readOwnedLiveness(
 function scenarioTools(
   context: ScenarioContext,
   owner: string,
-  owners: Map<string, string>,
+  owners: EvidenceOwners,
 ): ScenarioContext {
   return {
     ...context,
     writeEvidence: createEvidenceWriter(context.evidenceRoot, (name) => {
-      owners.set(name, owner);
+      owners.claim(name, owner);
     }),
   };
 }
@@ -2110,7 +2181,7 @@ async function runPhases(
   context: ReturnType<typeof createScenarioTools>,
   daemon: DaemonSlot,
   scenarioResults: Map<string, InvariantResult[]>,
-  evidenceOwners: Map<string, string>,
+  evidenceOwners: EvidenceOwners,
 ): Promise<void> {
   const phases = ['beforeMutation', 'mutation', 'afterMutation'] as const;
   for (const phase of phases) {
@@ -2128,7 +2199,7 @@ async function runPhases(
         failScenario(scenario, 'prerequisite failed', scenarioResults, record);
         continue;
       }
-      if (!processRunning(daemon.current.pid)) {
+      if (!observeDaemon(daemon)) {
         failScenario(scenario, 'daemon exited before the scenario finished', scenarioResults, true);
         if (!record) {
           failDependents(
@@ -2173,16 +2244,26 @@ async function runAfterStop(
   daemonPid: number,
   state: ReleaseState,
   scenarioResults: Map<string, InvariantResult[]>,
-  evidenceOwners: Map<string, string>,
+  evidenceOwners: EvidenceOwners,
 ): Promise<void> {
-  const blocked = incompleteCleanup(state);
   for (const scenario of scenarios) {
     const run = scenario.phases.afterStop;
     if (!run || !selectedNames.has(scenario.name)) continue;
-    if (blocked !== undefined || processMayRun(daemonPid)) {
+    const blocked = incompleteCleanup(state);
+    if (blocked === undefined && !confirmedExit(daemonPid)) {
+      state.record('leftRunning', daemonPid);
       failScenario(
         scenario,
-        blocked !== undefined && !state.leftRunning.includes(daemonPid)
+        'The verifier could not confirm daemon release',
+        scenarioResults,
+        true,
+      );
+      continue;
+    }
+    if (blocked !== undefined) {
+      failScenario(
+        scenario,
+        !state.leftRunning.includes(daemonPid)
           ? 'afterStop blocked by ' + blocked
           : 'the scenario daemon was still running when afterStop was due',
         scenarioResults,
