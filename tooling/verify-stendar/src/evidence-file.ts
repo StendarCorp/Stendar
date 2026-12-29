@@ -48,6 +48,7 @@ function openOutput(path: string, expected: Stats | undefined, append: boolean) 
     checkIdentity(file, current(path));
     return {
       fd,
+      file,
       [Symbol.dispose]() {
         closeSync(fd);
       },
@@ -75,7 +76,20 @@ export function writeEvidenceFile(
     const file = current(path);
     using output = openOutput(path, file, mode === 'append');
     if (file && mode === 'replace') ftruncateSync(output.fd, 0);
-    writeAllSync(output.fd, contents);
+    try {
+      writeAllSync(output.fd, contents);
+    } catch (cause) {
+      const length = mode === 'append' ? output.file.size : 0;
+      try {
+        checkIdentity(output.file, checkFile(fstatSync(output.fd)));
+        checkIdentity(output.file, current(path));
+        ftruncateSync(output.fd, length);
+        fsyncSync(output.fd);
+      } catch {
+        redactEvidenceFile(path, output.file, '[redacted]', true);
+      }
+      throw cause;
+    }
   } catch (cause) {
     throw new Error(denied, { cause });
   }
@@ -91,6 +105,14 @@ function overwrite(path: string, file: Stats, contents: string): 'confirmed' | '
     return readFileSync(path, 'utf8') === contents ? 'confirmed' : 'unconfirmed';
   } catch {
     return 'unconfirmed';
+  }
+}
+
+function compareContents(path: string, contents: string): 'matching' | 'different' | 'unreadable' {
+  try {
+    return readFileSync(path, 'utf8') === contents ? 'matching' : 'different';
+  } catch {
+    return 'unreadable';
   }
 }
 
@@ -153,7 +175,7 @@ function destination(path: string, original?: Stats) {
     try {
       if (owned && expected) {
         checkIdentity(expected, current(path));
-        if (readFileSync(path, 'utf8') === contents) return 'unconfirmed';
+        if (compareContents(path, contents) === 'matching') return 'unconfirmed';
         checkIdentity(expected, current(path));
         unlinkSync(path);
         expected = undefined;
