@@ -75,7 +75,7 @@ import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
 import {
   openFakeCoinbaseWorld,
-  unreleasedFrontPids,
+  exchangeReport,
   type FakeCoinbaseWorld,
 } from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
@@ -234,6 +234,7 @@ function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
 
 class ReleaseState {
   unresolved = false;
+  cleanupDetail: string | undefined;
   readonly refusedSignals: number[] = [];
   readonly leftRunning: number[] = [];
   readonly parent: ReleaseState | undefined;
@@ -606,6 +607,7 @@ function writeSummaryFiles(
         },
         verificationRuntimes: redacted.verificationRuntimes,
         cleanup: redacted.cleanup,
+        cleanupDetail: redacted.cleanupDetail,
         refusedSignals: redacted.refusedSignals,
         leftRunning: redacted.leftRunning,
         coveredFeatures: redacted.scenarios.map((scenario) => scenario.name),
@@ -834,6 +836,7 @@ export async function runVerifier(
       result: 'failed',
       refusedSignals: state.refusedSignals,
       leftRunning: state.leftRunning,
+      cleanupDetail: state.cleanupDetail,
       cleanup: state.unresolved
         ? 'unresolved-launch'
         : state.leftRunning.length > 0
@@ -1802,9 +1805,10 @@ function runProgram(
       prepareScratchLayout(scenarioScratch);
       const worldDirectory = join(scenarioScratch, 'coinbase');
       mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
-      const unresolvedFront = (pids: readonly number[]) => {
+      const unresolvedFront = (report: ReturnType<typeof exchangeReport>) => {
         state.unresolved = true;
-        for (const pid of pids) state.record('leftRunning', pid);
+        state.cleanupDetail = report?.detail ?? 'the fake Coinbase exchange could not be stopped';
+        for (const pid of report?.pids ?? []) state.record('leftRunning', pid);
       };
       yield* Effect.acquireUseRelease(
         defectOnRejection(async () => {
@@ -1821,11 +1825,11 @@ function runProgram(
               cleanupSignal: state.deadline.signal,
             });
           } catch (cause) {
-            const pids = unreleasedFrontPids(cause);
-            if (pids) unresolvedFront(pids);
+            const report = exchangeReport(cause);
+            if (report?.pids) unresolvedFront(report);
             failScenario(
               scenario,
-              'the fake Coinbase exchange did not open: ' + causeMessage(cause),
+              report?.detail ?? 'the fake Coinbase exchange did not open: ' + causeMessage(cause),
               scenarioResults,
               true,
             );
@@ -1862,7 +1866,7 @@ function runProgram(
             try {
               await world?.close();
             } catch (cause) {
-              unresolvedFront(unreleasedFrontPids(cause) ?? []);
+              unresolvedFront(exchangeReport(cause));
               throw cause;
             }
           }),

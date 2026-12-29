@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { connect } from 'node:tls';
 
 import { FakeCoinbaseFrontConfigurationSchema } from './configuration.js';
-import { runExchangeHelper, unreleasedPids, withUnreleasedPids } from './helper.js';
+import { exchangeReport, reportExchangeFailure, runExchangeHelper } from './helper.js';
 import {
   coinbaseLoopbackHosts,
   fakeCoinbaseLiveHosts,
@@ -26,6 +26,9 @@ const systemHostsPath = '/etc/hosts';
 const listeningTimeoutMilliseconds = 20_000;
 const probeTimeoutMilliseconds = 10_000;
 const stopTimeoutMilliseconds = 10_000;
+
+const frontError = (detail: string, cause?: unknown) =>
+  reportExchangeFailure(new Error(detail, { cause }));
 
 export interface FakeCoinbaseWorld {
   readonly port: number;
@@ -70,19 +73,21 @@ const waitForListening = (front: ChildProcess, signal: AbortSignal): Promise<Lis
     };
     const onExit = (code: number | null) => {
       settle(() =>
-        reject(new Error(`the fake Coinbase exchange exited ${String(code)} before it listened`)),
+        reject(frontError(`the fake Coinbase exchange exited ${String(code)} before it listened`)),
       );
     };
     const onError = (cause: Error) => {
-      settle(() => reject(new Error('the fake Coinbase exchange could not be started', { cause })));
+      settle(() => reject(frontError('the fake Coinbase exchange could not be started', cause)));
     };
     const deadline = setTimeout(() => {
       settle(() =>
-        reject(new Error('the fake Coinbase exchange did not announce a listening port')),
+        reject(frontError('the fake Coinbase exchange did not announce a listening port')),
       );
     }, listeningTimeoutMilliseconds);
     const onAbort = () => {
-      settle(() => reject(new Error('the run stopped before the fake Coinbase exchange listened')));
+      settle(() =>
+        reject(frontError('the run stopped before the fake Coinbase exchange listened')),
+      );
     };
     const settle = (finish: () => void) => {
       clearTimeout(deadline);
@@ -125,7 +130,7 @@ export const stopFront = async (input: {
   if (input.pid === undefined) {
     input.front.kill('SIGTERM');
     if (await frontExited()) return;
-    throw new Error(
+    throw frontError(
       `the fake Coinbase exchange announced no process id, and process ${String(launcherPid)}, which this run started it through, did not end after a termination signal. Find the process that holds the HTTPS port and end it.`,
     );
   }
@@ -137,16 +142,17 @@ export const stopFront = async (input: {
   const timeout = AbortSignal.timeout(input.deadlineMilliseconds);
   const signal = input.cleanupSignal ? AbortSignal.any([input.cleanupSignal, timeout]) : timeout;
   try {
-    await runExchangeHelper(kill.command, kill.args, signal);
+    await runExchangeHelper('stop command', kill.command, kill.args, signal);
   } catch (cause) {
-    if (unreleasedPids(cause) !== undefined) throw cause;
-    throw new Error(
-      `the fake Coinbase exchange still runs as process ${String(input.pid)}, and ${kill.command} could not end it. End that process to free the HTTPS port.`,
-      { cause },
+    const report = exchangeReport(cause);
+    if (report?.pids) throw cause;
+    throw frontError(
+      `the fake Coinbase exchange ${report?.detail ?? 'stop command failed'} for process ${String(input.pid)}. End that process to free the HTTPS port.`,
+      cause,
     );
   }
   if (!(await frontExited())) {
-    throw new Error(
+    throw frontError(
       `the fake Coinbase exchange did not end after a kill of process ${String(input.pid)}. End that process to free the HTTPS port.`,
     );
   }
@@ -173,35 +179,46 @@ const probeTls = async (input: {
   } catch (cause) {
     input.signal.throwIfAborted();
     if (timeout.aborted)
-      throw new Error(`the fake Coinbase exchange did not finish a handshake for ${input.host}`, {
+      throw frontError(
+        `the fake Coinbase exchange did not finish a handshake for ${input.host}`,
         cause,
-      });
-    throw new Error(`the fake Coinbase exchange refused a handshake for ${input.host}`, { cause });
+      );
+    throw frontError(`the fake Coinbase exchange refused a handshake for ${input.host}`, cause);
   } finally {
     socket.destroy();
   }
 };
 
-export { unreleasedPids as unreleasedFrontPids };
+export { exchangeReport };
 
 function unreleasedFront(
   front: ChildProcess,
   announced: ListeningFront | undefined,
-  errors: readonly unknown[],
+  errors: readonly [unknown] | readonly [unknown, unknown],
 ) {
-  const failure = new AggregateError(
-    errors,
-    errors.length > 1
-      ? 'the fake Coinbase exchange did not open, and this run could not end it'
-      : 'this run could not end the fake Coinbase exchange',
-    { cause: errors[0] },
-  );
+  const stop = errors.at(-1);
+  const cleanup =
+    exchangeReport(stop)?.detail ??
+    (stop instanceof Error && stop.name === 'AbortError'
+      ? 'the fake Coinbase exchange cleanup deadline expired'
+      : 'the fake Coinbase exchange could not be stopped');
+  let detail = cleanup;
+  if (errors.length === 2) {
+    const [cause] = errors;
+    const opening =
+      exchangeReport(cause)?.detail ??
+      (cause instanceof Error && cause.name === 'AbortError'
+        ? 'the run stopped during the fake Coinbase exchange handshake'
+        : 'the fake Coinbase exchange could not open');
+    detail = `${opening}. Cleanup failed because ${cleanup}`;
+  }
+  const failure = new AggregateError(errors, detail, { cause: errors[0] });
   const pids = [
     front.pid,
     announced?.pid,
-    ...errors.flatMap((error) => unreleasedPids(error) ?? []),
+    ...errors.flatMap((error) => exchangeReport(error)?.pids ?? []),
   ];
-  return withUnreleasedPids(failure, [...new Set(pids.filter((pid) => pid !== undefined))]);
+  return reportExchangeFailure(failure, [...new Set(pids.filter((pid) => pid !== undefined))]);
 }
 
 export const openFakeCoinbaseWorld = async (input: {

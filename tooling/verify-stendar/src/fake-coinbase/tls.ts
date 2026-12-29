@@ -21,7 +21,13 @@ export const mintFakeCoinbaseTls = async (input: {
   readonly cleanupSignal?: AbortSignal | undefined;
 }): Promise<FakeCoinbaseTls> => {
   const openssl = (args: readonly string[]) =>
-    runExchangeHelper(opensslCommand, args, input.signal, input.cleanupSignal);
+    runExchangeHelper(
+      'certificate preparation',
+      opensslCommand,
+      args,
+      input.signal,
+      input.cleanupSignal,
+    );
   const inDirectory = (name: string): string => join(input.directory, name);
   const extensionsPath = inDirectory('server.ext');
   const caCertificatePath = inDirectory('ca.crt');

@@ -179,6 +179,8 @@ const invariantResultSchema = z.object({
   detail: z.string().optional(),
 });
 
+export const cleanupDetailLimit = 512;
+
 export const summarySchema = z.object({
   schemaVersion: z.literal(1),
   result: z.enum(['passed', 'failed']),
@@ -196,6 +198,7 @@ export const summarySchema = z.object({
   ),
   refusedSignals: z.array(z.number().int().nonnegative()),
   leftRunning: z.array(z.number().int().positive()).optional(),
+  cleanupDetail: z.string().max(cleanupDetailLimit).optional(),
   cleanup: z.enum([
     'released',
     'refused-signal',
