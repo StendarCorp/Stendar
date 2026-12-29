@@ -12,7 +12,8 @@ type Launcher =
   | 'stendar setup'
   | 'stendar daemon start'
   | 'verification'
-  | 'Nested installation command';
+  | 'Nested installation command'
+  | 'Nested installation stop';
 
 const launchIssues = {
   logWrite: 'The verifier could not record the launcher log',
@@ -35,6 +36,11 @@ const launchIssues = {
   nestedCleanup: 'Nested installation cleanup could not be confirmed',
   missingRecord: 'The launcher provided no new readable record of a started daemon',
   restartTimeout: 'Stendar daemon start timed out',
+  startupNonce: 'startup nonce did not match the captured daemon',
+  installationReadiness: 'the daemon in its own installation did not reach nonce-bound liveness',
+  namespaceReadiness:
+    'the daemon in the fake Coinbase namespace did not reach nonce-bound liveness',
+  replacementReadiness: 'replacement daemon did not reach nonce-bound liveness',
 } as const;
 
 type LaunchIssue = keyof typeof launchIssues;

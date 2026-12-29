@@ -1407,8 +1407,7 @@ describe('verify-stendar installed build', () => {
       expect(detail).toContain(
         'Nested installation command exited 7. product command output exceeded the byte limit',
       );
-      if (stop === 'rejected')
-        expect(detail).toContain('Nested installation command could not run');
+      if (stop === 'rejected') expect(detail).toContain('Nested installation stop could not run');
       expectLaunchReports(evidence, 'outer', 'nested', detail, [
         release.root,
         release.bin,
@@ -1478,8 +1477,8 @@ describe('verify-stendar installed build', () => {
         expect(detail).toContain('Nested installation command exited 7');
         expect(detail).toContain('no new readable record');
       }
-      if (first === 4) expect(detail).toContain('Nested installation command exited 4');
-      expect(detail).toContain('Nested installation command exited 0');
+      if (first === 4) expect(detail).toContain('Nested installation stop exited 4');
+      expect(detail).toContain('Nested installation stop exited 0');
       expect(detail).toContain('cleanup could not be confirmed');
       expectLaunchReports(evidence, 'outer', 'nested', detail, [
         release.root,
@@ -1535,7 +1534,7 @@ describe('verify-stendar installed build', () => {
     expect(result.summary.leftRunning).toEqual([]);
     const detail = result.summary.scenarios[0]?.invariants[0]?.detail ?? '';
     expect(detail).toContain('Nested installation command exited 7');
-    expect(detail).toContain('Nested installation command exited 4');
+    expect(detail).toContain('Nested installation stop exited 4');
     expectLaunchReports(evidence, 'outer', 'nested', detail, [
       release.root,
       'private-stop-output',
@@ -1615,60 +1614,63 @@ describe('verify-stendar installed build', () => {
     },
   );
 
-  it('rejects a nested zero exit with a fresh failed process and permits work after release', async () => {
-    const release = fakeInstalledRelease();
-    const evidence = temporaryDirectory();
-    const scratch = temporaryDirectory();
-    const directory = join(scratch, 'custody-installation', 'state');
-    const result = await runVerifier({
-      ...baseInput(packageRoot, evidence, scratch),
-      installedBin: release.bin,
-      build: 'installed',
-      scenarios: [
-        scenario('outer', ['nested'], async (context) => {
-          const run = (args: string[]) =>
-            context.runCliInInstallation({
-              installation: 'custody-installation',
-              args,
-              inputDescriptor: 'unlock\n',
-            });
-          const script = readFileSync(release.program, 'utf8');
-          writeFileSync(
-            release.program,
-            '#!/bin/sh\nSTENDAR_VERIFY_FAKE_RESTART_FAILURE="failed and exited" ' +
-              JSON.stringify(process.execPath) +
-              ' ' +
-              JSON.stringify(fakeCli) +
-              ' "$@"\nexit 0\n',
-          );
-          try {
-            await run(['daemon', 'start']);
-            return [passed('nested')];
-          } finally {
-            writeFileSync(release.program, script);
-            await run(['daemon', 'stop']);
-          }
-        }),
-        scenario('peer', ['peer'], async () => [passed('peer')]),
-      ],
-    });
-    const record = readDaemonRunRecord(directory);
-    if (record.kind !== 'present' || !('pid' in record.record))
-      throw new Error('no nested process');
-    remember(record.record.pid);
-    expect(record.record.end.kind).toBe('failed_to_start');
-    expect(processRunning(record.record.pid)).toBe(false);
-    expect(result.summary.cleanup).toBe('released');
-    expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
-    expect(result.exitCode).toBe(1);
-    expectLaunchReports(
-      evidence,
-      'outer',
-      'nested',
-      'Nested installation command exited 0. The launcher provided no new readable record of a started daemon. Nested installation command exited 0',
-      [release.root, scratch],
-    );
-  });
+  it.each(['automatic', 'explicit'])(
+    'rejects a nested zero exit with a fresh failed process and permits work after %s release',
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const directory = join(scratch, 'custody-installation', 'state');
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        installedBin: release.bin,
+        build: 'installed',
+        scenarios: [
+          scenario('outer', ['nested'], async (context) => {
+            const run = (args: string[]) =>
+              context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+                inputDescriptor: 'unlock\n',
+              });
+            const script = readFileSync(release.program, 'utf8');
+            writeFileSync(
+              release.program,
+              '#!/bin/sh\nSTENDAR_VERIFY_FAKE_RESTART_FAILURE="failed and exited" ' +
+                JSON.stringify(process.execPath) +
+                ' ' +
+                JSON.stringify(fakeCli) +
+                ' "$@"\nexit 0\n',
+            );
+            try {
+              await run(['daemon', 'start']);
+              return [passed('nested')];
+            } finally {
+              writeFileSync(release.program, script);
+              if (mode === 'explicit') await run(['daemon', 'stop']);
+            }
+          }),
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+        ],
+      });
+      const record = readDaemonRunRecord(directory);
+      if (record.kind !== 'present' || !('pid' in record.record))
+        throw new Error('no nested process');
+      remember(record.record.pid);
+      expect(record.record.end.kind).toBe('failed_to_start');
+      expect(processRunning(record.record.pid)).toBe(false);
+      expect(result.summary.cleanup).toBe('released');
+      expect(result.summary.scenarios[1]?.invariants).toEqual([passed('peer')]);
+      expect(result.exitCode).toBe(1);
+      expectLaunchReports(
+        evidence,
+        'outer',
+        'nested',
+        'Nested installation command exited 0. The launcher provided no new readable record of a started daemon. Nested installation stop exited 0',
+        [release.root, scratch],
+      );
+    },
+  );
 
   it.each(['explicit', 'automatic', 'cancelled', 'throwing'])(
     'blocks further shared production work after an uncertain %s nested stop',
@@ -1731,7 +1733,7 @@ describe('verify-stendar installed build', () => {
       expect(result.summary.leftRunning).toEqual([nested]);
       expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
       const expected =
-        'Nested installation command exited ' +
+        'Nested installation stop exited ' +
         (mode === 'explicit' ? '0' : '4') +
         '. Nested installation cleanup could not be confirmed';
       if (mode !== 'explicit') {
@@ -1779,11 +1781,13 @@ describe('verify-stendar installed build', () => {
     expect(result.exitCode).toBe(1);
     expect(result.summary.cleanup).toBe('unresolved-launch');
     expect(result.summary.scenarios[1]?.invariants[0]?.detail).toContain('installation blocked');
-    expectLaunchReports(evidence, 'outer', 'nested', 'Nested installation command could not run', [
-      release.bin,
-      release.root,
-      'EACCES',
-    ]);
+    expectLaunchReports(
+      evidence,
+      'outer',
+      'nested',
+      'Nested installation command could not run. Nested installation stop could not run. Nested installation cleanup could not be confirmed',
+      [release.bin, release.root, 'EACCES'],
+    );
   });
 
   it('keeps a rejected CLI command and its path private when no status was returned', async () => {
@@ -2398,7 +2402,7 @@ describe('verify-stendar verification launch groups', () => {
       evidence,
       'outer',
       'nested',
-      'Nested installation command could not run. The previous daemon record is unreadable',
+      'Nested installation command could not run. The previous daemon record is unreadable. Nested installation stop exited 0. Nested installation cleanup could not be confirmed',
       ['EMFILE', packageRoot],
     );
     expect(readJsonRecord(join(evidence, 'manifest.json')).cleanup).toBe('unresolved-launch');

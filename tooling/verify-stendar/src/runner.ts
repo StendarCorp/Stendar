@@ -318,7 +318,10 @@ function newCliProcess(
   return current.record;
 }
 
+const unavailableAfterRestart = 'the daemon is unavailable after a failed restart';
+
 interface DaemonSlot {
+  ready: boolean;
   current: DaemonHandle;
   report: LaunchReport;
 }
@@ -1178,22 +1181,20 @@ function runGroup(run: GroupRun, planned: LaunchGroup) {
     });
     const state = new ReleaseState(run.state);
     const outcome = yield* runGroupDaemon({ ...run, state }, group);
-    const { context } = outcome;
-    if (context !== undefined) {
-      yield* Effect.tryPromise({
-        try: () =>
-          runAfterStop(
-            group.scenarios,
-            run.selectedNames,
-            context,
-            outcome.daemon.pid,
-            state,
-            run.scenarioResults,
-            run.evidenceOwners,
-          ),
-        catch: (cause) => cause,
-      });
-    }
+    yield* Effect.tryPromise({
+      try: () =>
+        runAfterStop(
+          group.scenarios,
+          run.selectedNames,
+          outcome.context,
+          outcome.daemon.pid,
+          state,
+          run.scenarioResults,
+          run.evidenceOwners,
+        ),
+      catch: (cause) => cause,
+    });
+
     return outcome;
   });
 }
@@ -1221,7 +1222,9 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       args[0] === 'setup' || (args[0] === 'daemon' && ['start', 'unlock'].includes(args[1] ?? ''));
     const previous = readCliRecord(directory);
     if (previous.kind === 'present' && 'pid' in previous.record) pids.add(previous.record.pid);
-    const report = new LaunchReport('Nested installation command');
+    const report = new LaunchReport(
+      stop ? 'Nested installation stop' : 'Nested installation command',
+    );
     if (launch && previous.kind === 'unreadable') {
       state.blockLaunches();
       report.note('previousRecord');
@@ -1274,6 +1277,8 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
           fresh !== undefined &&
           (result?.status !== 0 || fresh.end.kind !== 'started') &&
           !confirmedExit(fresh.pid);
+        if (result?.status === 0 && fresh && fresh.end.kind !== 'started')
+          report.note('missingRecord');
         if (missing || unconfirmed) {
           state.blockLaunches();
           if (missing && result) report.note('missingRecord');
@@ -1319,7 +1324,6 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       signal.throwIfAborted();
       if (incompleteCleanup(state) !== undefined)
         throw new Error('nested installation blocked by incomplete cleanup');
-      if (current === undefined) failures.clear();
     }
     current = input.installation;
     pending = execute(input);
@@ -1340,7 +1344,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
       try {
         await execute({ installation: current, args: ['daemon', 'stop'] });
       } catch {
-        if (incompleteCleanup(state) === undefined) state.blockLaunches();
+        if (current !== undefined) state.blockLaunches();
       }
     }
     if (failures.size === 0) return undefined;
@@ -1750,7 +1754,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               signal,
             });
             run.runtimes.set(group, current);
-            return { current, report };
+            return { current, report, ready: false };
           },
           catch: (cause) => cause,
         }),
@@ -1790,11 +1794,23 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             ),
           ),
       );
-      const ready = yield* Effect.tryPromise({
+      daemon.ready = yield* Effect.tryPromise({
         try: () => waitForReady(daemon, startupTimeoutMs, input.startupIntervalMs ?? 250, signal),
         catch: (cause) => cause,
       });
-      if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
+      if (!daemon.ready) {
+        if (group.kind === 'verification-entry')
+          return yield* Effect.fail(
+            new Error('verification daemon did not reach nonce-bound liveness'),
+          );
+        const readiness = {
+          'production-entry': 'startupNonce',
+          'production-entry-own-installation': 'installationReadiness',
+          'production-entry-fake-coinbase': 'namespaceReadiness',
+        } as const;
+        daemon.report.note(readiness[group.kind]);
+        return yield* Effect.fail(daemon.report.failure());
+      }
       const createdAdmission = admission;
       const context = createScenarioTools({
         root: input.root,
@@ -1840,6 +1856,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           }
           signal.throwIfAborted();
           if (closing || restarting) throw new Error('the daemon is already stopping');
+          if (!daemon.ready) throw new Error(unavailableAfterRestart);
+          daemon.ready = false;
           const complete = Promise.withResolvers<void>();
           restarting = complete.promise;
           try {
@@ -1858,14 +1876,15 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             signal.throwIfAborted();
             const launchedAt = performance.now();
             await launchReplacement(daemon);
-            const replacementReady = await waitForReady(
+            daemon.ready = await waitForReady(
               daemon,
               startupTimeoutMs,
               input.startupIntervalMs ?? 250,
               signal,
             );
-            if (!replacementReady) {
-              throw new Error('replacement daemon did not reach nonce-bound liveness');
+            if (!daemon.ready) {
+              daemon.report.note('replacementReadiness');
+              throw daemon.report.failure();
             }
             return { launchToReadyMilliseconds: performance.now() - launchedAt };
           } finally {
@@ -1878,7 +1897,8 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         try: () => runPhases(group.scenarios, context, daemon, run, nested),
         catch: (cause) => cause,
       });
-      return { ready, daemon: daemon.current, baseUrl, context };
+      if (!daemon.ready) return yield* Effect.fail(new Error(unavailableAfterRestart));
+      return { daemon: daemon.current, context };
     }),
   );
 }
@@ -1991,29 +2011,11 @@ function runProgram(
       group: LaunchGroup,
       result: Exit.Exit<Effect.Success<ReturnType<typeof runGroup>>, unknown>,
     ) => {
-      const fail = (detail: string) => {
+      if (Exit.isFailure(result)) {
         groupFailed = true;
+        const detail = causeMessage(Cause.squash(result.cause));
         for (const scenario of group.scenarios)
           failScenario(scenario, detail, scenarioResults, true);
-      };
-      if (Exit.isFailure(result)) {
-        fail(causeMessage(Cause.squash(result.cause)));
-        return;
-      }
-      if (result.value.ready) return;
-      switch (group.kind) {
-        case 'production-entry':
-          fail('startup nonce did not match the captured daemon');
-          break;
-        case 'verification-entry':
-          fail('verification daemon did not reach nonce-bound liveness');
-          break;
-        case 'production-entry-own-installation':
-          fail('the daemon in its own installation did not reach nonce-bound liveness');
-          break;
-        case 'production-entry-fake-coinbase':
-          fail('the daemon in the fake Coinbase namespace did not reach nonce-bound liveness');
-          break;
       }
     };
     const execute = (group: LaunchGroup) =>
@@ -2214,6 +2216,10 @@ async function runPhases(
         failScenario(scenario, 'prerequisite failed', scenarioResults, record);
         continue;
       }
+      if (!daemon.ready) {
+        failScenario(scenario, unavailableAfterRestart, scenarioResults, true);
+        continue;
+      }
       if (!observeDaemon(daemon)) {
         failScenario(scenario, 'daemon exited before the scenario finished', scenarioResults, true);
         if (!record) {
@@ -2245,12 +2251,18 @@ async function runPhases(
           );
         }
       } catch (error) {
-        const detail = error instanceof Error ? error.message : 'scenario failed';
+        const reason = error instanceof Error ? error.message : 'scenario failed';
+        const cleanup = await nested.finish();
+        const detail =
+          cleanup === undefined
+            ? reason
+            : cleanup === reason || cleanup.startsWith(reason + '. ')
+              ? cleanup
+              : reason + '. ' + cleanup;
         failScenario(scenario, detail, scenarioResults, true);
         if (!record) {
           failDependents(scenario.name, executing, selectedNames, scenarioResults, detail);
         }
-        await nested.finish();
       }
     }
   }

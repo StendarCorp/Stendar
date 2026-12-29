@@ -95,8 +95,18 @@ const published = replaceStateFileSync({
   mode: 0o600,
 });
 if (published.kind !== 'replaced') {
-  writeSync(1, namespacePidReceipt(child.pid));
-  refuse(namespaceFailure.pid);
+  const receipt = namespacePidReceipt(child.pid);
+  let written: number;
+  try {
+    written = writeSync(1, receipt);
+  } catch {
+    written = 0;
+  }
+  const failure = namespaceFailure.pid;
+  refuse(
+    failure,
+    written === receipt.length ? failure.detail : failure.detail + ' without a complete receipt',
+  );
 }
 admission?.destroy();
 closeSync(unlock);
