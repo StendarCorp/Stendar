@@ -3727,15 +3727,131 @@ describe('verify-stendar detached product processes', () => {
 });
 
 describe('verify-stendar runner process release', () => {
+  it('reports a failed exchange stop without losing completed checks or exposing command output', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const front = join(evidence, 'front.mjs');
+    const pidFile = join(evidence, 'front.pid');
+    writeFileSync(
+      front,
+      `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import { createServer } from 'node:tls';
+      if (process.argv[2] === 'kill') {
+        process.stderr.write('private stop command output');
+        process.exit(1);
+      }
+      const config = JSON.parse(readFileSync(process.argv.at(-1)));
+      const server = createServer({
+        key: readFileSync(config.privateKeyPath),
+        cert: readFileSync(config.certificatePath),
+      }, socket => socket.end());
+      server.listen(0, config.bindAddress, () => {
+        writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+        console.log(JSON.stringify({ kind: 'listening', port: server.address().port, pid: process.pid }));
+      });
+      setTimeout(() => process.exit(1), 15000);
+    `,
+    );
+    const result = await runVerifier(
+      {
+        ...groupInput(packageRoot, evidence, scratch),
+        requiredEndStates: [],
+        scenarios: [
+          verificationScenario('peer', ['completed'], async () => [passed('completed')]),
+          ...['first', 'second'].map(
+            (name): ScenarioModule => ({
+              ...scenario(name, [name], async () => [passed(name)]),
+              daemon: {
+                kind: 'production-entry-fake-coinbase',
+                coinbaseConfiguration: coinbaseConfiguration(),
+              },
+            }),
+          ),
+        ],
+      },
+      {
+        capability: () => ({ kind: 'available', elevate: [process.execPath, front] }),
+        open: async (input) => {
+          const world = await openFakeCoinbaseWorld({
+            ...input,
+            port: 0,
+            stopDeadlineMilliseconds: 200,
+          });
+          remember(readPid(pidFile));
+          return world;
+        },
+        launch: ({ planPath }) => ({
+          command: process.execPath,
+          args: [
+            '--input-type=module',
+            '-e',
+            `
+            import { spawn } from 'node:child_process';
+            import { readFileSync, writeFileSync } from 'node:fs';
+            import { connect } from 'node:net';
+            const plan = JSON.parse(readFileSync(process.argv[1]));
+            if (plan.admission) connect(plan.admission.socketPath).end();
+            const child = spawn(plan.command, plan.args, { env: plan.environment, detached: true, stdio: 'ignore' });
+            child.unref();
+            writeFileSync(plan.pidFile, String(child.pid));
+          `,
+            planPath,
+          ],
+        }),
+      },
+    );
+    const pid = readPid(pidFile);
+    expect(result.exitCode).toBe(1);
+    expect(processRunning(pid)).toBe(true);
+    expect(existsSync(join(scratch, 'second'))).toBe(false);
+    const summary = readJsonRecord(join(evidence, 'summary.json'));
+    const manifest = readJsonRecord(join(evidence, 'manifest.json'));
+    for (const report of [summary, manifest]) {
+      expect(report).toMatchObject({
+        result: 'failed',
+        cleanup: 'unresolved-launch',
+        leftRunning: [pid],
+      });
+      expect(report.cleanupDetail).toEqual(matching.stringContaining('stop command failed'));
+      expect(JSON.stringify(report)).not.toContain('private stop command output');
+    }
+    for (const [name, id] of [
+      ['peer', 'completed'],
+      ['first', 'first'],
+    ] as const) {
+      expect(summary.scenarios).toContainEqual({ name, invariants: [passed(id)] });
+      expect(manifest.invariants).toContainEqual(passed(id));
+      expect(readJsonRecord(join(evidence, name + '.result.json')).invariants).toEqual([
+        passed(id),
+      ]);
+    }
+  });
+
   it.each([
-    { phase: 'stalled mount opening', helper: undefined, exits: false },
-    { phase: 'stalled certificate helper', helper: 'openssl', exits: false },
-    { phase: 'exiting certificate helper', helper: 'openssl', exits: true },
-    { phase: 'stalled stop helper', helper: 'kill', exits: false },
+    {
+      phase: 'stalled mount opening',
+      helper: undefined,
+      exits: false,
+      reason: 'the run stopped before the fake Coinbase exchange listened',
+    },
+    {
+      phase: 'stalled certificate helper',
+      helper: 'openssl',
+      exits: false,
+      reason: 'certificate preparation was cancelled',
+    },
+    {
+      phase: 'exiting certificate helper',
+      helper: 'openssl',
+      exits: true,
+      reason: 'certificate preparation was cancelled',
+    },
+    { phase: 'stalled stop helper', helper: 'kill', exits: false, reason: 'refused a handshake' },
   ])(
     'records $phase and completed peer before termination',
     { timeout: 35_000 },
-    async ({ helper, exits }) => {
+    async ({ helper, exits, reason }) => {
       const evidence = temporaryDirectory();
       const scratch = temporaryDirectory();
       const ready = join(evidence, 'ready.pid');
@@ -3797,12 +3913,28 @@ describe('verify-stendar runner process release', () => {
         expect(report.result).toBe('failed');
         if (exits) {
           expect(report.cleanup).toBe('released');
+          expect(report.cleanupDetail).toBeUndefined();
           expect(report.leftRunning).toBeUndefined();
         } else {
           expect(report.leftRunning).toEqual([...fronts, pid]);
           expect(report.cleanup).toBe('unresolved-launch');
+          expect(report.cleanupDetail).toEqual(matching.stringContaining(reason));
+          if (helper === 'kill') expect(report.cleanupDetail).toContain('stop command');
+          if (helper === undefined) expect(report.cleanupDetail).toContain('cleanup deadline');
+          else
+            expect(report.cleanupDetail).toContain(
+              `could not confirm exit of fake Coinbase helper process ${String(pid)}`,
+            );
         }
       }
+      const diagnostic = matching.objectContaining({
+        status: 'failed',
+        detail: matching.stringContaining(reason),
+      });
+      expect(manifest.invariants).toContainEqual(diagnostic);
+      expect(summary.scenarios).toContainEqual(
+        matching.objectContaining({ invariants: matching.arrayContaining([diagnostic]) }),
+      );
       expect(summary.scenarios).toContainEqual({ name: 'hold', invariants: [peer] });
       expect(manifest.invariants).toContainEqual(peer);
       expect(readJsonRecord(join(evidence, 'hold.result.json')).invariants).toEqual([peer]);
