@@ -21,23 +21,44 @@ import {
 
 const denied = 'The verifier could not write evidence';
 
-const interrupted = new AsyncLocalStorage<Map<string, () => boolean>>();
+interface PendingWrite {
+  readonly recover: () => 'confirmed' | 'unconfirmed';
+  readonly release: () => boolean;
+}
 
-export function withEvidenceRecovery<T>(run: () => T): T {
-  return interrupted.run(new Map(), run);
+const interrupted = new AsyncLocalStorage<{
+  pending: Map<string, PendingWrite>;
+  finished: boolean;
+}>();
+
+export async function withEvidenceRecovery<T>(run: () => Promise<T>): Promise<T> {
+  const scope = { pending: new Map<string, PendingWrite>(), finished: false };
+  try {
+    return await interrupted.run(scope, run);
+  } finally {
+    scope.finished = true;
+    for (const write of scope.pending.values()) write.release();
+    scope.pending.clear();
+  }
 }
 
 export function recoverInterruptedEvidence(onFailure: (name: string) => void): void {
-  const writes = interrupted.getStore();
-  if (!writes) return;
-  for (const [path, recover] of writes) {
-    if (recover()) writes.delete(path);
-    else onFailure(basename(path));
+  const scope = interrupted.getStore();
+  if (!scope) return;
+  scope.finished = true;
+  for (const [path, write] of scope.pending) {
+    const recovered = write.recover() === 'confirmed';
+    if (recovered) scope.pending.delete(path);
+    if (!write.release() || !recovered) onFailure(basename(path));
   }
 }
 
 export function recoveryPending(path: string): boolean {
-  return interrupted.getStore()?.has(path) === true;
+  return interrupted.getStore()?.pending.has(path) === true;
+}
+
+function checkWritable(path: string) {
+  if (interrupted.getStore()?.finished === true || recoveryPending(path)) throw new Error(denied);
 }
 
 function checkFile(file: Stats): Stats {
@@ -81,10 +102,59 @@ function openOutput(path: string, expected: Stats | undefined, append: boolean) 
 
 export function openEvidenceLog(path: string) {
   try {
-    if (recoveryPending(path)) throw new Error(denied);
+    checkWritable(path);
     return openOutput(path, current(path), true);
   } catch (cause) {
     throw new Error(denied, { cause });
+  }
+}
+
+function pendingWrite(
+  path: string,
+  output: ReturnType<typeof openOutput>,
+  length: number,
+): PendingWrite {
+  const { fd, file } = output;
+  let released = false;
+  const release = (): boolean => {
+    if (released) return false;
+    released = true;
+    try {
+      output[Symbol.dispose]();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const snapshot = fstatSync(fd, { bigint: true });
+    const recover = (): 'confirmed' | 'unconfirmed' => {
+      try {
+        const now = fstatSync(fd, { bigint: true });
+        if (
+          snapshot.size !== now.size ||
+          snapshot.ctimeNs !== now.ctimeNs ||
+          snapshot.mtimeNs !== now.mtimeNs ||
+          now.size < BigInt(length)
+        )
+          return 'unconfirmed';
+        checkIdentity(file, checkFile(fstatSync(fd)));
+        checkIdentity(file, current(path));
+        try {
+          ftruncateSync(fd, length);
+        } catch {
+          const safe = length === 0 ? '[redacted]' : readFileSync(path).subarray(0, length);
+          return redactEvidenceFile(path, file, safe, true) ? 'confirmed' : 'unconfirmed';
+        }
+        fsyncSync(fd);
+        return 'confirmed';
+      } catch {
+        return 'unconfirmed';
+      }
+    };
+    return { release, recover };
+  } catch {
+    return { release, recover: () => 'unconfirmed' };
   }
 }
 
@@ -94,48 +164,63 @@ export function writeEvidenceFile(
   mode: 'append' | 'replace' = 'replace',
 ): void {
   try {
-    if (recoveryPending(path)) throw new Error(denied);
+    checkWritable(path);
     const file = current(path);
-    using output = openOutput(path, file, mode === 'append');
-    if (file && mode === 'replace') ftruncateSync(output.fd, 0);
+    const output = openOutput(path, file, mode === 'append');
+    let retained = false;
     try {
-      writeAllSync(output.fd, contents);
-    } catch (cause) {
-      const length = mode === 'append' ? output.file.size : 0;
+      if (file && mode === 'replace') ftruncateSync(output.fd, 0);
       try {
-        checkIdentity(output.file, checkFile(fstatSync(output.fd)));
-        checkIdentity(output.file, current(path));
-        ftruncateSync(output.fd, length);
-        fsyncSync(output.fd);
-      } catch {
-        const saved = destination(path, output.file);
-        const recover = () =>
-          saved.replace('[redacted]') || saved.correct('[redacted]') === 'confirmed';
-        if (!recover()) interrupted.getStore()?.set(path, recover);
+        writeAllSync(output.fd, contents);
+      } catch (cause) {
+        const length = mode === 'append' ? output.file.size : 0;
+        try {
+          checkIdentity(output.file, checkFile(fstatSync(output.fd)));
+          checkIdentity(output.file, current(path));
+          ftruncateSync(output.fd, length);
+          fsyncSync(output.fd);
+        } catch {
+          const pending = pendingWrite(path, output, length);
+          const scope = interrupted.getStore();
+          if (scope) {
+            scope.pending.set(path, pending);
+            retained = true;
+          } else pending.recover();
+        }
+        throw cause;
       }
-      throw cause;
+    } finally {
+      if (!retained) output[Symbol.dispose]();
     }
   } catch (cause) {
     throw new Error(denied, { cause });
   }
 }
 
-function overwrite(path: string, file: Stats, contents: string): 'confirmed' | 'unconfirmed' {
+function overwrite(
+  path: string,
+  file: Stats,
+  contents: string | Uint8Array,
+): 'confirmed' | 'unconfirmed' {
   try {
     using output = openOutput(path, file, false);
     ftruncateSync(output.fd, 0);
     writeAllSync(output.fd, contents);
     fsyncSync(output.fd);
     checkIdentity(file, current(path));
-    return readFileSync(path, 'utf8') === contents ? 'confirmed' : 'unconfirmed';
+    return compareContents(path, contents) === 'matching' ? 'confirmed' : 'unconfirmed';
   } catch {
     return 'unconfirmed';
   }
 }
 
-function compareContents(path: string, contents: string): 'matching' | 'different' | 'unreadable' {
+function compareContents(
+  path: string,
+  contents: string | Uint8Array,
+): 'matching' | 'different' | 'unreadable' {
   try {
-    return readFileSync(path, 'utf8') === contents ? 'matching' : 'different';
+    const expected = typeof contents === 'string' ? Buffer.from(contents) : contents;
+    return readFileSync(path).equals(expected) ? 'matching' : 'different';
   } catch {
     return 'unreadable';
   }
@@ -145,7 +230,7 @@ function destination(path: string, original?: Stats) {
   let expected = original;
   let inspected = original !== undefined;
   let directoryPending = false;
-  const replace = (contents: string): boolean => {
+  const replace = (contents: string | Uint8Array): boolean => {
     try {
       if (!inspected) {
         expected = current(path);
@@ -178,7 +263,7 @@ function destination(path: string, original?: Stats) {
     }
   };
 
-  const rewrite = (contents: string): boolean => {
+  const rewrite = (contents: string | Uint8Array): boolean => {
     if (!expected || overwrite(path, expected, contents) !== 'confirmed') return false;
     if (!directoryPending) return true;
     try {
@@ -195,7 +280,7 @@ function destination(path: string, original?: Stats) {
     }
   };
 
-  const correct = (contents: string, owned = true): 'confirmed' | 'unconfirmed' => {
+  const correct = (contents: string | Uint8Array, owned = true): 'confirmed' | 'unconfirmed' => {
     if (rewrite(contents) || replace(contents) || rewrite(contents)) return 'confirmed';
     try {
       if (owned && expected) {
@@ -216,7 +301,7 @@ function destination(path: string, original?: Stats) {
 export function redactEvidenceFile(
   path: string,
   file: Stats,
-  contents: string,
+  contents: string | Uint8Array,
   owned: boolean,
 ): boolean {
   const saved = destination(path, checkFile(file));

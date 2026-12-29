@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener } from 'node:events';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { writeEvidenceFile } from './evidence-file.js';
@@ -277,10 +278,11 @@ async function connectedClient(
   let stopping: Disposable | undefined;
   if (input.signal.aborted) onAbort();
   else stopping = addAbortListener(input.signal, onAbort);
+  const writeStderr = AsyncLocalStorage.bind(writeEvidenceFile);
   const close = async () => {
     stopping?.[Symbol.dispose]();
     try {
-      writeEvidenceFile(input.stderrPath, Buffer.concat(stderrChunks));
+      writeStderr(input.stderrPath, Buffer.concat(stderrChunks));
     } finally {
       await client.close();
     }

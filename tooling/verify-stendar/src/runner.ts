@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { addAbortListener, once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -794,7 +795,8 @@ async function verify(
   };
   let stopping: Disposable | undefined;
   if (input.signal?.aborted === true) abort();
-  else if (input.signal !== undefined) stopping = addAbortListener(input.signal, abort);
+  else if (input.signal !== undefined)
+    stopping = addAbortListener(input.signal, AsyncLocalStorage.bind(abort));
   const scenarioResults = new Map<string, InvariantResult[]>();
   const evidenceOwners = new Map<string, string>();
   const runtimes = new Map<LaunchGroup, DaemonHandle>();
@@ -1243,6 +1245,7 @@ function nestedInstallation(run: GroupRun, group: LaunchGroup) {
 
 function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
   const { input, state, signal, readStartTime } = run;
+  const writeCleanup = AsyncLocalStorage.bind(writeEvidenceFile);
   return Effect.scoped(
     Effect.gen(function* () {
       const testHttp = group.protocol === 'test-http';
@@ -1659,7 +1662,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
               Effect.sync(() => {
                 state.record('leftRunning', slot.current.pid);
                 try {
-                  writeEvidenceFile(
+                  writeCleanup(
                     join(run.evidenceRoot, group.logName + '.cleanup.log'),
                     `daemon ${slot.current.pid} may still run: its release failed\n`,
                     'append',

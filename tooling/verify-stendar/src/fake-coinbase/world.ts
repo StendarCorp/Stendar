@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { addAbortListener, once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -300,9 +301,10 @@ export const openFakeCoinbaseWorld = async (input: {
     throw cause;
   }
   let announced: ListeningFront | undefined;
+  const writeLog = AsyncLocalStorage.bind(writeEvidenceFile);
   front.on('error', () => {
     try {
-      writeEvidenceFile(input.logPath, '{"kind":"front-failed"}\n', 'append');
+      writeLog(input.logPath, '{"kind":"front-failed"}\n', 'append');
     } catch {
       return;
     }

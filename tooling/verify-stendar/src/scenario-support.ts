@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { writeEvidenceFile } from './evidence-file.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -96,6 +97,7 @@ export function createEvidenceWriter(
   evidenceRoot: string,
   record?: (name: string) => void,
 ): (name: string, body: string) => void {
+  const write = AsyncLocalStorage.bind(writeEvidenceFile);
   return (name, body) => {
     if (!evidenceNamePattern.test(name)) {
       throw new Error('evidence file name rejected');
@@ -105,7 +107,7 @@ export function createEvidenceWriter(
       throw new Error('evidence path rejected');
     }
     record?.(name);
-    writeEvidenceFile(path, body.endsWith('\n') ? body : `${body}\n`);
+    write(path, body.endsWith('\n') ? body : `${body}\n`);
   };
 }
 
@@ -170,7 +172,7 @@ export function createScenarioTools(options: {
     cli: options.cli,
     mcp: options.mcp,
     ...(options.installedRelease ? { installedRelease: options.installedRelease } : {}),
-    restartDaemon: options.restartDaemon,
+    restartDaemon: AsyncLocalStorage.bind(options.restartDaemon),
     ...(options.enrollThroughDescriptor
       ? { enrollThroughDescriptor: options.enrollThroughDescriptor }
       : {}),
@@ -221,7 +223,7 @@ export function createScenarioTools(options: {
       return result.stdout;
     },
     runCliResult: runResult,
-    runCliInInstallation: options.runCliInInstallation,
+    runCliInInstallation: AsyncLocalStorage.bind(options.runCliInInstallation),
     startCli: (args, { input, inputDescriptor }) => {
       let stdout = '';
       const result = runProductCommand({
