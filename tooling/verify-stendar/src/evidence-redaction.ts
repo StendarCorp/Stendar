@@ -56,23 +56,27 @@ export function inspectAndRedactEvidence(
   required: ReadonlySet<string>,
   known: ReadonlySet<string>,
   onLeak: (name: string) => void,
-  onFailure: (name?: string) => void,
+  onFailure: (name?: string, missing?: boolean) => void,
 ): void {
-  let names: string[];
+  const names = new Set(required);
   try {
-    names = readdirSync(evidenceRoot);
+    for (const name of readdirSync(evidenceRoot)) names.add(name);
   } catch {
     onFailure();
-    names = [...known].filter((name) => basename(name) === name && name !== '.' && name !== '..');
+    for (const name of known) names.add(name);
   }
   recoverInterruptedEvidence(onFailure);
   for (const name of names) {
+    if (!name || basename(name) !== name || name === '.' || name === '..') {
+      onFailure(name);
+      continue;
+    }
     try {
       const path = join(evidenceRoot, name);
       if (recoveryPending(path)) continue;
       const file = lstatSync(path, { throwIfNoEntry: false });
       if (!file) {
-        if (required.has(name)) onFailure(name);
+        if (required.has(name)) onFailure(name, true);
         continue;
       }
       if (file.isDirectory() && !required.has(name)) continue;

@@ -2909,8 +2909,18 @@ describe('verify-stendar verification launch groups', () => {
         expect(readJsonRecord(join(evidence, 'owner.result.json'))).toEqual(
           result.summary.scenarios[0],
         );
+        if (append && !shared) {
+          expect(result.summary.cleanup).toBe('refused-signal');
+          expect(result.refusedSignals).toHaveLength(1);
+          if (!uncertain) {
+            expect(JSON.stringify(result.summary)).not.toContain(
+              'could not inspect or redact all evidence',
+            );
+            expect(() => fs.fstatSync(pendingFd)).toThrow();
+          }
+        }
         expect(readJsonRecord(join(evidence, 'manifest.json')).secrets).toEqual({
-          includedInEvidence: listing && !uncertain ? false : null,
+          includedInEvidence: listing && !uncertain && !append ? false : null,
         });
         expect(readJsonRecord(join(evidence, 'peer.result.json')).invariants).toEqual([
           passed('peer'),

@@ -105,6 +105,7 @@ import {
   rememberExactSecrets,
 } from './evidence-redaction.js';
 import {
+  cleanupDetailLimit,
   scenarioSkip,
   scenarioNamePattern,
   summarySchema,
@@ -237,7 +238,7 @@ function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
 
 class ReleaseState {
   unresolved = false;
-  cleanupDetail: string | undefined;
+  readonly cleanupDetails: Set<string>;
   readonly refusedSignals: number[] = [];
   readonly leftRunning: number[] = [];
   readonly parent: ReleaseState | undefined;
@@ -246,6 +247,7 @@ class ReleaseState {
 
   constructor(parent?: ReleaseState) {
     this.parent = parent;
+    this.cleanupDetails = parent?.cleanupDetails ?? new Set<string>();
     this.deadline = parent?.deadline ?? new AbortController();
   }
 
@@ -631,7 +633,12 @@ function manifestFor(summary: VerifierSummary, runId: string, inspected: boolean
     leftRunning: summary.leftRunning,
     coveredFeatures: summary.scenarios.map((scenario) => scenario.name),
     invariants: summary.scenarios.flatMap((scenario) => scenario.invariants),
-    secrets: { includedInEvidence: inspected ? false : null },
+    secrets: {
+      includedInEvidence:
+        inspected && (summary.cleanup === 'released' || summary.cleanup === 'not-acquired')
+          ? false
+          : null,
+    },
   };
 }
 
@@ -649,7 +656,7 @@ function finishSummary(
   const publication = 'The verifier could not publish all reports';
   const reasons = new Set<string>();
   const rows = new Map(summary.scenarios.map((row) => [row.name, row]));
-  const record = (owner: string | undefined, reason: string) => {
+  const record = (owner: string | undefined, reason: string, detail = reason) => {
     reasons.add(reason);
     if (owner === undefined) return;
     const scenario = scenarios.find((row) => row.name === owner);
@@ -662,9 +669,9 @@ function finishSummary(
         ...row,
         status: 'failed',
         detail:
-          row.detail?.split('. ').includes(reason) === true
+          row.detail?.split('. ').includes(detail) === true
             ? row.detail
-            : [row.detail, reason].filter(present).join('. '),
+            : [row.detail, detail].filter(present).join('. '),
       })),
     });
   };
@@ -676,10 +683,8 @@ function finishSummary(
     const invariants = rows.get(name)?.invariants ?? recorded;
     evidenceJson({ name, invariants }, secrets, () => record(name, leak));
   }
-  const required = new Set([
-    ...owners.keys(),
-    ...scenarios.flatMap((scenario) => scenario.artifacts),
-  ]);
+  const declared = new Set(scenarios.flatMap((scenario) => scenario.artifacts));
+  const required = new Set([...owners.keys(), ...declared]);
   const known = new Set([...required, 'summary.json', 'manifest.json']);
   const production = scenarios.filter((scenario) => scenario.daemon.kind === 'production-entry');
   const shared = production.length === 1 ? production[0]?.name : undefined;
@@ -718,7 +723,14 @@ function finishSummary(
     required,
     known,
     (name) => record(owners.get(name), leak),
-    (name) => record(name === undefined ? undefined : owners.get(name), unreadable),
+    (name, missing) =>
+      record(
+        name === undefined ? undefined : owners.get(name),
+        unreadable,
+        missing === true && name !== undefined && declared.has(name)
+          ? 'missing evidence artifact ' + name
+          : unreadable,
+      ),
   );
   const incomplete = 'The verifier could not confirm correction of all reports';
   const encode = (value: unknown) => evidenceJson(value, secrets) + '\n';
@@ -807,26 +819,11 @@ async function verify(
         const recorded = scenarioResults.get(scenario.name);
         if (!selected.has(scenario.name) && !recorded) return [];
         const invariants = completeInvariants(scenario, recorded ?? [], detail);
-        if (invariants.every((invariant) => invariant.status === 'passed')) {
-          if (!selected.has(scenario.name)) return [];
-          const missing = scenario.artifacts.find(
-            (artifact) => !existsSync(join(evidenceRoot, artifact)),
-          );
-          if (missing !== undefined) {
-            return [
-              {
-                name: scenario.name,
-                invariants: invariants.map(
-                  ({ id }): InvariantResult => ({
-                    id,
-                    status: 'failed',
-                    detail: 'missing evidence artifact ' + missing,
-                  }),
-                ),
-              },
-            ];
-          }
-        }
+        if (
+          !selected.has(scenario.name) &&
+          invariants.every((invariant) => invariant.status === 'passed')
+        )
+          return [];
         return [{ name: scenario.name, invariants }];
       },
     );
@@ -945,7 +942,7 @@ async function verify(
       result: 'failed',
       refusedSignals: state.refusedSignals,
       leftRunning: state.leftRunning,
-      cleanupDetail: state.cleanupDetail,
+      cleanupDetail: [...state.cleanupDetails].join('. ').slice(0, cleanupDetailLimit) || undefined,
       cleanup: state.unresolved
         ? 'unresolved-launch'
         : state.leftRunning.length > 0
@@ -1668,7 +1665,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
                     'append',
                   );
                 } catch {
-                  state.cleanupDetail = 'The verifier could not record the daemon cleanup log';
+                  state.cleanupDetails.add('The verifier could not record the daemon cleanup log');
                 }
               }),
             ),
@@ -1983,7 +1980,9 @@ function runProgram(
       mkdirSync(worldDirectory, { recursive: true, mode: 0o700 });
       const unresolvedFront = (report: ReturnType<typeof exchangeReport>) => {
         state.unresolved = true;
-        state.cleanupDetail = report?.detail ?? 'the fake Coinbase exchange could not be stopped';
+        state.cleanupDetails.add(
+          report?.detail ?? 'the fake Coinbase exchange could not be stopped',
+        );
         for (const pid of report?.pids ?? []) state.record('leftRunning', pid);
       };
       yield* Effect.acquireUseRelease(
