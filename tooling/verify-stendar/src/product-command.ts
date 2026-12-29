@@ -47,6 +47,7 @@ export function terminateOwnedProcess(
 }
 
 const maximumStdoutBytes = 1_048_576;
+export const commandOutputLimitDetail = 'product command output exceeded the byte limit';
 const unreadInputClosureCodes: ReadonlySet<string> = new Set(['EPIPE', 'ECONNRESET']);
 
 type InputChannel = 'stdin' | 'descriptor 3';
@@ -174,7 +175,7 @@ export async function runProductCommand(options: {
   await Promise.all(stops);
   if (termination.failure !== undefined) throw termination.failure;
   if (overflow) {
-    throw new Error('product command output exceeded the byte limit');
+    throw new Error(commandOutputLimitDetail);
   }
   if (inputFailure !== undefined) {
     throw new Error(

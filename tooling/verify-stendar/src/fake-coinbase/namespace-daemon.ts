@@ -10,7 +10,15 @@ export const namespaceFailure = {
   resolution: { status: 72, detail: 'host resolution failed' },
   launch: { status: 73, detail: 'daemon did not start' },
   clock: { status: 74, detail: 'clock disagreement' },
+  pid: { status: 75, detail: 'daemon pid publication failed' },
 } as const;
+
+export const namespacePidRecord = (pid: number) => `${String(pid)}\n`;
+
+export function parseNamespacePid(text: string): number | undefined {
+  const pid = Number(text);
+  return Number.isSafeInteger(pid) && pid > 0 && text === namespacePidRecord(pid) ? pid : undefined;
+}
 
 export function namespaceExitDetail(status: number | null): string {
   const launcher = 'the fake Coinbase namespace launcher';

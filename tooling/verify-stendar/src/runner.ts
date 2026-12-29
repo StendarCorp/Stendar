@@ -73,7 +73,7 @@ import {
 } from './fake-coinbase/privilege.js';
 import { NamespaceDaemonPlanSchema } from './fake-coinbase/configuration.js';
 import { exchangeReport } from './fake-coinbase/helper.js';
-import { namespaceDaemonLaunch } from './fake-coinbase/namespace-daemon.js';
+import { namespaceDaemonLaunch, parseNamespacePid } from './fake-coinbase/namespace-daemon.js';
 import { opensslCommand } from './fake-coinbase/tls.js';
 import { openFakeCoinbaseWorld, type FakeCoinbaseWorld } from './fake-coinbase/world.js';
 import { releaseDaemonLaunch } from './installed-daemon.js';
@@ -279,10 +279,8 @@ function readCliRecord(directory: string): ReadDaemonRunRecord {
 
 function readNamespacePid(file: string) {
   try {
-    const pid = Number(readFileSync(file, 'utf8').trim());
-    return Number.isSafeInteger(pid) && pid > 0
-      ? { kind: 'recorded' as const, pid }
-      : { kind: 'invalid' as const };
+    const pid = parseNamespacePid(readFileSync(file, 'utf8'));
+    return pid !== undefined ? { kind: 'recorded' as const, pid } : { kind: 'invalid' as const };
   } catch (cause) {
     return cause instanceof Error && 'code' in cause && cause.code === 'ENOENT'
       ? { kind: 'absent' as const, cause }
@@ -1159,10 +1157,40 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       let admission: DescriptorAdmission | undefined;
       const startupTimeoutMs = input.startupTimeoutMs ?? 20_000;
       let pendingPid: number | undefined;
+      const identifyDaemon = async (
+        pid: number,
+        startupNonce: string,
+        start: DaemonStart,
+        report: LaunchReport,
+        expectedStart?: string,
+      ): Promise<DaemonHandle | undefined> => {
+        let startTime: string | undefined;
+        try {
+          startTime =
+            expectedStart === undefined
+              ? await waitForStartTime(pid, start.signal, readStartTime)
+              : readStartTime(pid);
+        } catch (cause) {
+          return report.note('unreadableStart', cause);
+        }
+        if (!present(startTime)) return report.note('startTime');
+        if (expectedStart !== undefined && startTime !== expectedStart)
+          return report.note('changedStart');
+        if (group.kind === 'verification-entry') return handle(pid, startTime, startupNonce);
+        let entry: string | undefined;
+        try {
+          entry = commandLineEntry(pid, launchedEntry(group.launch));
+        } catch (cause) {
+          return report.note('unreadableEntry', cause);
+        }
+        if (entry === undefined) return report.note('unexpectedEntry');
+        return handle(pid, startTime, startupNonce, entry);
+      };
       const launchVerificationEntry = async (
         startupNonce: string,
         start: DaemonStart,
-      ): Promise<DaemonHandle> => {
+        report: LaunchReport,
+      ): Promise<DaemonHandle | undefined> => {
         const stdoutFd = openSync(
           join(run.evidenceRoot, `${group.logName}.stdout.log`),
           'a',
@@ -1207,9 +1235,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           if (start.kind === 'create') {
             admission = admitThroughDescriptor(child.stdio[verifierAdmissionDescriptor]);
           }
-          const startTime = await waitForStartTime(child.pid, start.signal, readStartTime);
-          if (!present(startTime)) throw new Error('daemon start time was not proved');
-          return handle(child.pid, startTime, startupNonce);
+          return await identifyDaemon(child.pid, startupNonce, start, report);
         } finally {
           closeSync(stdoutFd);
           closeSync(stderrFd);
@@ -1289,41 +1315,34 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             planPath,
           });
           state.unresolved = true;
-          const launched = await runProductCommand({
-            command: launcher.command,
-            args: [...launcher.args],
-            cwd: input.root,
-            env: inheritedProcessEnvironment(),
-            signal: start.signal,
-          });
-          report.complete(launched, join(run.evidenceRoot, group.logName));
-          if (launched.status !== 0) return undefined;
+          const status = await report.run(
+            {
+              command: launcher.command,
+              args: [...launcher.args],
+              cwd: input.root,
+              env: inheritedProcessEnvironment(),
+              signal: start.signal,
+            },
+            join(run.evidenceRoot, group.logName),
+          );
           const record = readNamespacePid(pidFile);
           switch (record.kind) {
             case 'recorded':
               pendingPid = record.pid;
               break;
             case 'absent':
-              return report.note('absentPid', record.cause);
+              return status === 0 ? report.note('absentPid', record.cause) : undefined;
             case 'invalid':
               return report.note('invalidPid');
             case 'unreadable':
               return report.note('unreadablePid', record.cause);
           }
-          const { pid } = record;
           if (report.failed) return undefined;
-          const startTime = await waitForStartTime(pid, start.signal, readStartTime);
-          if (!present(startTime)) {
-            return report.note('startTime');
-          }
-          const entry = commandLineEntry(pid, launchedEntry(group.launch));
-          if (entry === undefined) {
-            return report.note('unexpectedEntry');
-          }
-          if (connected !== undefined) {
+          const daemon = await identifyDaemon(record.pid, startupNonce, start, report);
+          if (daemon && connected !== undefined) {
             admission = admitThroughDescriptor(await connected);
           }
-          return handle(pid, startTime, startupNonce, entry);
+          return daemon;
         } finally {
           try {
             admissionServer?.close();
@@ -1336,28 +1355,28 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       const launchThroughCli = async (
         startupNonce: string,
         start: DaemonStart,
-      ): Promise<DaemonHandle> => {
+        report: LaunchReport,
+      ): Promise<DaemonHandle | undefined> => {
         const launcher = start.kind === 'create' ? setupArguments : daemonStartArguments;
-        const report = new LaunchReport(
-          start.kind === 'create' ? 'stendar setup' : 'stendar daemon start',
-        );
         state.unresolved = true;
         const directory = join(group.scratchRoot, 'state');
         const previous = readCliRecord(directory);
-        if (previous.kind === 'unreadable')
-          throw new Error('the previous daemon record is unreadable');
-        let result: ProductCommandResult;
+        if (previous.kind === 'unreadable') return report.note('previousRecord');
+        let status: number | null | undefined;
         let launched: LaunchedDaemonRunRecord | undefined;
         try {
-          result = await runProductCommand({
-            command: run.entrypoints.cli.command,
-            args: [...run.entrypoints.cli.args, ...launcher],
-            cwd: input.root,
-            env: launcherEnvironment(startupNonce),
-            ...(start.kind === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
-            descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
-            signal: start.signal,
-          });
+          status = await report.run(
+            {
+              command: run.entrypoints.cli.command,
+              args: [...run.entrypoints.cli.args, ...launcher],
+              cwd: input.root,
+              env: launcherEnvironment(startupNonce),
+              ...(start.kind === 'create' ? { input: `${run.secrets.passphrase}\n` } : {}),
+              descriptor: { kind: 'input', content: `${verifierUnlockPassphrase}\n` },
+              signal: start.signal,
+            },
+            join(run.evidenceRoot, group.logName),
+          );
         } finally {
           launched = newCliProcess(previous, readCliRecord(directory));
           pendingPid = launched?.pid;
@@ -1367,32 +1386,19 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             state.unresolved = false;
           }
         }
-        report.complete(result, join(run.evidenceRoot, group.logName));
-        if (result.status !== 0) {
+        if (status === undefined) return undefined;
+        if (status !== 0) {
           if (start.kind === 'restart' && start.signal.aborted) report.note('restartTimeout');
           else if (launched?.end.kind === 'started' && confirmedExit(launched.pid))
             pendingPid = undefined;
         } else if (launched?.end.kind !== 'started') {
           report.note('missingRecord');
         }
-        if (report.failed || !launched) throw report.failure();
-        const startTime = readStartTime(launched.pid);
-        if (startTime === undefined || startTime !== launched.startTimeTicks) {
-          throw new Error('daemon start time was not proved');
-        }
-        const entry = commandLineEntry(launched.pid, launchedEntry(group.launch));
-        if (entry === undefined) {
-          throw new Error('the recorded daemon does not run the expected entry');
-        }
-        return handle(launched.pid, startTime, startupNonce, entry);
+        if (report.failed || !launched) return undefined;
+        return identifyDaemon(launched.pid, startupNonce, start, report, launched.startTimeTicks);
       };
-      const reconcileNamespace = async (directory: string, startupNonce: string) => {
-        if (pendingPid === undefined) {
-          const record = readNamespacePid(join(directory, 'daemon.pid'));
-          if (record.kind === 'unreadable') throw record.cause;
-          if (record.kind !== 'recorded') return;
-          pendingPid = record.pid;
-        }
+      const reconcileNamespace = async (startupNonce: string) => {
+        if (pendingPid === undefined) return;
         const pid = pendingPid;
         if (processMayRun(pid)) {
           const startTime = readStartTime(pid);
@@ -1416,32 +1422,36 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         startupNonce: string,
         start: DaemonStart,
       ): Promise<DaemonHandle> => {
+        const attempt = async (report: LaunchReport, launch: typeof launchThroughCli) => {
+          try {
+            const daemon = await launch(startupNonce, start, report);
+            if (daemon && !report.failed) {
+              state.unresolved = false;
+              return daemon;
+            }
+          } catch (cause) {
+            report.note('startup', cause);
+          }
+          if (state.unresolved && group.namespace) {
+            try {
+              await reconcileNamespace(startupNonce);
+            } catch (cause) {
+              report.note('daemonCleanup', cause);
+            }
+          }
+          throw report.failure();
+        };
         switch (group.kind) {
           case 'production-entry':
           case 'production-entry-own-installation':
-            return launchThroughCli(startupNonce, start);
-          case 'production-entry-fake-coinbase': {
-            const report = new LaunchReport('namespace');
-            try {
-              const daemon = await launchInNamespace(startupNonce, start, report);
-              if (daemon && !report.failed) {
-                state.unresolved = false;
-                return daemon;
-              }
-            } catch (cause) {
-              report.note('startup', cause);
-            }
-            if (state.unresolved && group.namespace) {
-              try {
-                await reconcileNamespace(group.namespace.directory, startupNonce);
-              } catch (cause) {
-                report.note('daemonCleanup', cause);
-              }
-            }
-            throw report.failure();
-          }
+            return attempt(
+              new LaunchReport(start.kind === 'create' ? 'stendar setup' : 'stendar daemon start'),
+              launchThroughCli,
+            );
+          case 'production-entry-fake-coinbase':
+            return attempt(new LaunchReport('namespace'), launchInNamespace);
           case 'verification-entry':
-            return launchVerificationEntry(startupNonce, start);
+            return attempt(new LaunchReport('verification'), launchVerificationEntry);
         }
       };
       const launchDaemon = async (startupNonce: string, start: DaemonStart) => {

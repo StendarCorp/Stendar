@@ -1,17 +1,22 @@
 import { appendFileSync } from 'node:fs';
 
 import { namespaceExitDetail } from './fake-coinbase/namespace-daemon.js';
-import type { ProductCommandResult } from './product-command.js';
+import { commandOutputLimitDetail, runProductCommand } from './product-command.js';
 
-type Launcher = 'namespace' | 'stendar setup' | 'stendar daemon start';
+type Launcher = 'namespace' | 'stendar setup' | 'stendar daemon start' | 'verification';
 
 const launchIssues = {
   logWrite: 'The verifier could not record the launcher log',
   absentPid: 'The namespace launcher recorded no daemon pid',
   invalidPid: 'The namespace launcher recorded an invalid daemon pid',
   unreadablePid: 'The verifier could not read the daemon pid',
+  unreadableStart: 'The verifier could not read the daemon start time',
   startTime: 'Daemon start time was not proved',
-  unexpectedEntry: 'The daemon in the mount namespace does not run the expected entry',
+  changedStart: 'The daemon start time did not match its record',
+  unreadableEntry: 'The verifier could not read the daemon command line',
+  unexpectedEntry: 'The daemon does not run the expected entry',
+  commandOverflow: commandOutputLimitDetail,
+  previousRecord: 'The previous daemon record is unreadable',
   startup: 'The verifier could not confirm daemon startup',
   admissionCleanup: 'The verifier could not remove the admission socket',
   daemonCleanup: 'The verifier could not confirm daemon cleanup',
@@ -32,7 +37,7 @@ export class LaunchReport {
   }
 
   get failed(): boolean {
-    return this.status !== 0 || this.issues.size > 0;
+    return (this.launcher !== 'verification' && this.status !== 0) || this.issues.size > 0;
   }
 
   note(issue: LaunchIssue, cause?: unknown): undefined {
@@ -40,7 +45,14 @@ export class LaunchReport {
     if (cause !== undefined) this.causes.push(cause);
   }
 
-  complete(result: ProductCommandResult, logPrefix: string): void {
+  async run(command: Parameters<typeof runProductCommand>[0], logPrefix: string) {
+    const result = await runProductCommand(command).catch((cause: unknown) => {
+      if (cause instanceof Error && cause.message === commandOutputLimitDetail)
+        this.note('commandOverflow', cause);
+      else this.causes.push(cause);
+      return undefined;
+    });
+    if (!result) return undefined;
     this.status = result.status;
     const append = (suffix: string, text: string) => {
       try {
@@ -54,9 +66,11 @@ export class LaunchReport {
       append('stdout', result.stdout);
       append('stderr', result.stderr);
     }
+    return result.status;
   }
 
   private outcome(): string {
+    if (this.launcher === 'verification') return 'Verification daemon launch failed';
     if (this.launcher === 'namespace') {
       return this.status === undefined
         ? 'the fake Coinbase namespace launcher could not run'

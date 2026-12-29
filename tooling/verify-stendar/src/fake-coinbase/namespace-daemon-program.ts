@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
-import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import type { StdioOptions } from 'node:child_process';
+
+import { replaceStateFileSync } from '@stendar/control/resources/state-file';
 
 import {
   clockDisagreement,
@@ -10,7 +12,7 @@ import {
   readConfigurationFile,
 } from './configuration.js';
 import { dropPrivileges } from './privilege.js';
-import { namespaceFailure } from './namespace-daemon.js';
+import { namespaceFailure, namespacePidRecord } from './namespace-daemon.js';
 
 const systemHostsPath = '/etc/hosts';
 
@@ -79,7 +81,12 @@ child.unref();
 if (child.pid === undefined || child.pid === 0) {
   refuse(namespaceFailure.launch);
 }
-writeFileSync(plan.pidFile, `${child.pid}\n`, { mode: 0o600 });
+const published = replaceStateFileSync({
+  path: plan.pidFile,
+  contents: namespacePidRecord(child.pid),
+  mode: 0o600,
+});
+if (published.kind !== 'replaced') refuse(namespaceFailure.pid);
 admission?.destroy();
 closeSync(unlock);
 closeSync(stdoutFd);
