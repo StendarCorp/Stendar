@@ -34,6 +34,7 @@ const launch = (directory: string): number => {
     daemonEntry.endsWith(extension),
   );
   const fault = restarts ? process.env.STENDAR_VERIFY_FAKE_RESTART_FAILURE : undefined;
+  if (fault === 'wrong nonce') process.env.STENDAR_VERIFY_HEALTH_NONCE = 'wrong';
   const exited = fault === 'failed and exited';
   const failed = exited || fault === 'failed but live';
   const child = spawn(script ? process.execPath : daemonEntry, script ? [daemonEntry] : [], {
