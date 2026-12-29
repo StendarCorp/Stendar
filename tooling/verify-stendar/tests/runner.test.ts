@@ -1615,6 +1615,83 @@ describe('verify-stendar installed build', () => {
     },
   );
 
+  it.each(['explicit', 'automatic', 'cancelled'])(
+    'blocks further shared production work after an uncertain %s nested stop',
+    async (mode) => {
+      const release = fakeInstalledRelease();
+      const evidence = temporaryDirectory();
+      const scratch = temporaryDirectory();
+      const controller = new AbortController();
+      const state = join(scratch, 'custody-installation', 'state');
+      const stop = join(evidence, 'stopping');
+      const entered: string[] = [];
+      let nested: number | undefined;
+      const result = await runVerifier({
+        ...baseInput(packageRoot, evidence, scratch),
+        build: 'installed',
+        installedBin: release.bin,
+        signal: controller.signal,
+        scenarios: [
+          scenario('peer', ['peer'], async () => [passed('peer')]),
+          scenario('outer', ['nested'], async (context) => {
+            const run = (args: string[]) =>
+              context.runCliInInstallation({
+                installation: 'custody-installation',
+                args,
+                input: 'test\n',
+                inputDescriptor: 'unlock\n',
+              });
+            await run(['setup']);
+            nested = await waitForPid(join(state, 'ready'));
+            remember(nested);
+            writeFileSync(
+              release.program,
+              '#!/bin/sh\necho $$ > ' +
+                JSON.stringify(stop) +
+                '\necho private-stop-output\n' +
+                (mode === 'cancelled' ? 'sleep 0.3\n' : '') +
+                'exit ' +
+                (mode === 'explicit' ? '0' : '4') +
+                '\n',
+            );
+            if (mode === 'explicit') await run(['daemon', 'stop']);
+            if (mode === 'cancelled') {
+              const pending = run(['daemon', 'stop']);
+              await waitForPid(stop);
+              controller.abort();
+              await pending;
+            }
+            return [passed('nested')];
+          }),
+          scenario('next', ['next'], async () => {
+            entered.push('next');
+            return [passed('next')];
+          }),
+        ],
+      });
+      expect(entered).toEqual([]);
+      expect(existsSync(stop)).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.summary.leftRunning).toEqual([nested]);
+      expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+      const expected =
+        'Nested installation command exited ' +
+        (mode === 'explicit' ? '0' : '4') +
+        '. Nested installation cleanup could not be confirmed';
+      if (mode !== 'explicit') {
+        expect(result.summary.cleanupDetail).toContain(expected);
+        expect(readJsonRecord(join(evidence, 'manifest.json')).cleanupDetail).toContain(expected);
+      }
+      expectLaunchReports(evidence, 'outer', 'nested', expected, ['private-stop-output', scratch]);
+      if (mode !== 'cancelled') {
+        const detail = result.summary.scenarios[2]?.invariants[0]?.detail ?? '';
+        expect(detail).toContain('incomplete daemon cleanup');
+        expectLaunchReports(evidence, 'next', 'next', detail, ['private-stop-output']);
+      }
+      expect(processRunning(Number(result.summary.runtime.daemonPid))).toBe(false);
+    },
+  );
+
   it('keeps a rejected nested setup private and blocks later installations', async () => {
     const release = fakeInstalledRelease();
     const evidence = temporaryDirectory();
@@ -4623,6 +4700,7 @@ describe('verify-stendar verification launch groups', () => {
     { fault: 'log append', error: 'stendar daemon start exited 0', blockedLog: true },
     { fault: 'exit and log append', error: 'stendar daemon start exited 4', blockedLog: true },
     { fault: 'startup timeout', error: 'daemon start timed out' },
+    { fault: 'late success', error: 'Stendar daemon start timed out', blockedLog: true },
     { fault: 'failed but live', error: 'stendar daemon start exited 4', observation: 'missing' },
     {
       fault: 'error after start',
@@ -4643,7 +4721,7 @@ describe('verify-stendar verification launch groups', () => {
       try {
         const input: RunVerifierInput = {
           ...groupInput(packageRoot, evidence, scratch),
-          ...(fault === 'startup timeout'
+          ...(fault === 'startup timeout' || fault === 'late success'
             ? { startupTimeoutMs: 1_500, signal: AbortSignal.timeout(5_000) }
             : {}),
           requiredEndStates: [],
@@ -4725,6 +4803,8 @@ describe('verify-stendar verification launch groups', () => {
         }
         if ('blockedLog' in failure) {
           const invariant = result.summary.scenarios[0]?.invariants[0];
+          if (fault === 'late success')
+            expect(invariant?.detail).toContain('stendar daemon start exited 0');
           expect(invariant?.detail).toContain('could not record the launcher log');
           expect(invariant?.detail).not.toContain('EISDIR');
           expect(invariant?.detail).not.toContain(evidence);
@@ -5969,6 +6049,66 @@ describe('verify-stendar detached product processes', () => {
 });
 
 describe('verify-stendar runner process release', () => {
+  it('keeps an unclassified mount close failure private and blocks the next mount', async () => {
+    const evidence = temporaryDirectory();
+    let opens = 0;
+    const result = await runVerifier(
+      {
+        ...groupInput(packageRoot, evidence, temporaryDirectory()),
+        requiredEndStates: [],
+        scenarios: [
+          verificationScenario('peer', ['peer'], async () => [passed('peer')]),
+          ...['first', 'second'].map(
+            (name): ScenarioModule => ({
+              ...scenario(name, [name], async () => [passed(name)]),
+              daemon: {
+                kind: 'production-entry-fake-coinbase',
+                coinbaseConfiguration: coinbaseConfiguration(),
+              },
+            }),
+          ),
+        ],
+      },
+      {
+        capability: () => ({ kind: 'available', elevate: [] }),
+        open: async ({ directory }) => {
+          opens++;
+          return {
+            port: 443,
+            loopbackAddress: '127.0.0.1',
+            loopbackHosts: ['exchange.invalid'],
+            caCertificatePath: join(directory, 'ca'),
+            hostsFile: join(directory, 'hosts'),
+            stateDirectory: directory,
+            close: async () => {
+              throw new Error('private close output ' + evidence);
+            },
+          };
+        },
+        launch: () => ({ command: process.execPath, args: ['-e', 'process.exit(71)'] }),
+      },
+    );
+    expect(opens).toBe(1);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary.cleanup).toBe('unresolved-launch');
+    expect(result.summary.cleanupDetail).toContain(
+      'the fake Coinbase exchange could not be stopped',
+    );
+    expect(result.summary.scenarios[0]?.invariants).toEqual([passed('peer')]);
+    expect(result.summary.scenarios[2]?.invariants[0]?.status).toBe('failed');
+    for (const file of [
+      'summary.json',
+      'manifest.json',
+      'peer.result.json',
+      'first.result.json',
+      'second.result.json',
+    ]) {
+      const text = readFileSync(join(evidence, file), 'utf8');
+      expect(text).not.toContain('private close output');
+      expect(text).not.toContain(evidence);
+    }
+  });
+
   it('reports a failed exchange stop without losing completed checks or exposing command output', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
