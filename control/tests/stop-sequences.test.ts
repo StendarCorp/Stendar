@@ -38,6 +38,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { makeCommitment } from '@stendar/control/coordination/commitment';
 import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
   commitProposalDecision,
   proposalDecisionPreconditions,
@@ -76,6 +77,7 @@ import {
   venueA,
   venueB,
 } from './support/emergency-stop-fixtures.js';
+import { unreadableAtFirst } from './support/held-work-fixtures.js';
 import {
   actionNumbersTable as numbers,
   checkNotStopped,
@@ -83,6 +85,7 @@ import {
   restrictionsTable as restrictions,
 } from './support/stop-check.js';
 
+const endedSchema = z.object({ actionId: z.string(), restrictionId: z.string() });
 const blockerSchema = z.object({
   code: z.enum(['EMERGENCY_STOP', 'EMERGENCY_STOP_UNKNOWN']),
   details: z.object({ restrictionId: z.string().optional() }),
@@ -104,8 +107,14 @@ const scopes: readonly EmergencyScope[] = [
 ];
 
 type Step =
-  | { readonly step: 'stop'; readonly scope: EmergencyScope; readonly cancels: boolean }
+  | {
+      readonly step: 'stop';
+      readonly scope: EmergencyScope;
+      readonly cancels: boolean;
+      readonly disturbed?: boolean;
+    }
   | { readonly step: 'resume'; readonly scope: EmergencyScope }
+  | { readonly step: 'end held work'; readonly restarted: boolean }
   | { readonly step: 'propose'; readonly agent: Agent; readonly venue: Venue }
   | { readonly step: 'approve' | 'start' | 'send'; readonly pick: number }
   | {
@@ -142,6 +151,7 @@ interface ExpectedAction {
   readonly venue: Venue;
   readonly eventsBefore: number;
   numbered: boolean;
+  endedFor: string | null;
   state: 'awaiting_approval' | 'scheduled' | 'executing' | 'cancelled' | 'denied';
   attempts: number;
   claim: ActionClaim | null;
@@ -369,6 +379,18 @@ const shownStops = async (harness: FinancialHarness) => {
   );
 };
 
+const stopsThatEndedWork = async (harness: FinancialHarness) => {
+  const records = await harness.query(
+    "SELECT evidence_json FROM stendar_audit_records WHERE event_type = 'action.execution.ended'",
+  );
+  return Object.fromEntries(
+    records.map(({ evidence_json: json }) => {
+      const { actionId, restrictionId } = endedSchema.parse(JSON.parse(String(json)));
+      return [actionId, restrictionId];
+    }),
+  );
+};
+
 const expectShown = async (
   harness: FinancialHarness,
   events: readonly ExpectedEvent[],
@@ -402,8 +424,21 @@ const runSequence = (steps: readonly Step[]) =>
       runtimeInstanceId: 'runtime-stop-sequences',
     });
     const commitment = makeCommitment(harness);
+    let stoppedWork = makeStoppedWork(harness);
     const events: ExpectedEvent[] = [];
     const actions: ExpectedAction[] = [];
+    const isOpen = ({ state }: ExpectedAction) => waiting.includes(state);
+    const endHeld = (isListed: (action: ExpectedAction) => boolean): readonly string[] => {
+      if (!events.every((event) => event.readable)) return [];
+      const ended = actions.filter((action) => isOpen(action) && action.numbered);
+      const newestFirst = ended.filter(isListed).toReversed();
+      return newestFirst.flatMap((action) => {
+        const endedFor = expectedHold(events, action)?.id;
+        if (endedFor === undefined) return [];
+        Object.assign(action, { state: 'cancelled', claim: null, endedFor });
+        return [action.id];
+      });
+    };
 
     for (const [index, step] of steps.entries()) {
       await expectShown(harness, events, actions);
@@ -412,22 +447,30 @@ const runSequence = (steps: readonly Step[]) =>
       if (step.step === 'stop') {
         const { scope } = step;
         const before = await storedEvents(harness);
-        const cancelled = step.cancels
-          ? actions.filter((action) => covers(scope, action) && waiting.includes(action.state))
-          : [];
-        const record = async () => {
-          if (!step.cancels) return recordStopAlone(harness, scope, key);
-          const stopped = await stop(harness, stopInput(human, scope, key));
+        const record = async (): Promise<string> => {
+          if (!step.cancels) {
+            const id = await recordStopAlone(harness, scope, key);
+            events.push({ event: 'stop', scope, readable: true, id });
+            return id;
+          }
+          const during =
+            step.disturbed === true
+              ? unreadableAtFirst(harness, stoppedWork.endHeldWork).harness
+              : harness;
+          const stopped = await stop(during, stopInput(human, scope, key));
           if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
-          expect(stopped.cancelledActionIds).toEqual(cancelled.map(({ id }) => id).toSorted());
-          return stopped.restriction.id;
+          const { id } = stopped.restriction;
+          events.push({ event: 'stop', scope, readable: true, id });
+          expect(stopped.cancelledActionIds).toEqual(endHeld((action) => covers(scope, action)));
+          expect(stopped.coversUnlistedActions).toBe(
+            actions.some((action) => isOpen(action) && !(readable && action.numbered)),
+          );
+          if (step.disturbed === true) endHeld(() => true);
+          return id;
         };
         const id = readable ? await record() : await record().catch(reasonOf);
         if (typeof id === 'string') {
           expect(await storedEvents(harness)).toMatchObject([...before, { id, event: 'stop' }]);
-          for (const action of cancelled)
-            Object.assign(action, { state: 'cancelled', claim: null });
-          events.push({ event: 'stop', scope, readable: true, id });
         } else {
           expect(id).toSatisfy(isRefusedStop);
           expect(await storedEvents(harness)).toEqual(before);
@@ -448,6 +491,10 @@ const runSequence = (steps: readonly Step[]) =>
           const { id } = answer.restriction;
           events.push({ event: 'resume', scope: step.scope, readable: true, id });
         }
+      } else if (step.step === 'end held work') {
+        if (step.restarted) stoppedWork = makeStoppedWork(harness);
+        await Effect.runPromise(stoppedWork.endHeldWork);
+        endHeld(() => true);
       } else if (step.step === 'propose') {
         const proposed = () => propose(harness, principals[step.agent], key, step.venue);
         if (!readable) {
@@ -461,6 +508,7 @@ const runSequence = (steps: readonly Step[]) =>
           venue: step.venue,
           eventsBefore: events.length,
           numbered: true,
+          endedFor: null,
           state: 'awaiting_approval',
           attempts: 0,
           claim: null,
@@ -541,6 +589,11 @@ const runSequence = (steps: readonly Step[]) =>
       expect(await storedActions(harness), key).toEqual(expectedActions(actions));
     }
     await expectShown(harness, events, actions);
+    expect(await stopsThatEndedWork(harness)).toEqual(
+      Object.fromEntries(
+        actions.flatMap(({ id, endedFor }) => (endedFor === null ? [] : [[id, endedFor]])),
+      ),
+    );
     return { stored: await storedActions(harness), expected: expectedActions(actions) };
   });
 
@@ -698,9 +751,18 @@ const scopeOf = fc.constantFrom(...scopes);
 const stepOf: fc.Arbitrary<Step> = fc.oneof(
   {
     weight: 2,
-    arbitrary: fc.record({ step: fc.constant('stop'), scope: scopeOf, cancels: fc.boolean() }),
+    arbitrary: fc.record({
+      step: fc.constant('stop'),
+      scope: scopeOf,
+      cancels: fc.boolean(),
+      disturbed: fc.boolean(),
+    }),
   },
   { weight: 3, arbitrary: fc.record({ step: fc.constant('resume'), scope: scopeOf }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({ step: fc.constant('end held work'), restarted: fc.boolean() }),
+  },
   {
     weight: 3,
     arbitrary: fc.record({

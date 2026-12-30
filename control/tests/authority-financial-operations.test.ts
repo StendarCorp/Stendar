@@ -71,7 +71,7 @@ describe('financial authority operation contracts', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
       expect(contract, contract.operationId).toMatchObject({
         owner: 'control.authority',
-        contractVersion: contract.operationId === 'authority.emergency.stop' ? 2 : 1,
+        contractVersion: contract.operationId === 'authority.emergency.stop' ? 3 : 1,
         capabilityFamily: families[contract.operationId as keyof typeof families],
         compatibility: { kind: 'exact' },
         access: {
