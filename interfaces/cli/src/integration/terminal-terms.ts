@@ -161,6 +161,9 @@ export const fullRow = (label: TermsText, value: string): TermsText => joined(la
 
 const rowWidthOn = (screen: TerminalScreen): number => Math.max(screen.columns - 1, 1);
 
+export const shownRowOn = (screen: TerminalScreen, label: TermsText, value: string): TermsText =>
+  termsText(`${label}${quotedWithin(value, rowWidthOn(screen) - label.length)}`);
+
 const readableOnScreen = (text: string, screen: TerminalScreen): boolean => {
   const rows = text.split('\n');
   return (

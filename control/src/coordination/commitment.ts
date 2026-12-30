@@ -22,6 +22,7 @@ import {
   capabilityControlReference,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
+import type { NotStopped } from '../authority/emergency/assembly.js';
 import { listActiveReservations, releaseReservations } from '../authority/reservations/assembly.js';
 import { capacityKey, type Capacity } from '../authority/reservations/index.js';
 import {
@@ -40,6 +41,7 @@ import {
   exhaustedLimitBlocker,
   hasRoom,
   executionAudit,
+  giveBackStart,
   policyDeniedEnding,
   proposerSubject,
   withdrawnBlocker,
@@ -84,6 +86,7 @@ export type CommitmentResult =
       readonly access: ActionScopedAccess;
     }
   | { readonly kind: 'restart_execution'; readonly action: ActionRow }
+  | { readonly kind: 'held' }
   | BlockedExecution
   | EndedExecution
   | ClaimRefusal
@@ -211,9 +214,13 @@ const checkCoverage = (
 };
 
 type SubmissionAuthority =
-  | { readonly kind: 'authorized'; readonly authorization: SubmissionAuthorization }
+  | {
+      readonly kind: 'authorized';
+      readonly authorization: SubmissionAuthorization;
+      readonly notStopped: NotStopped;
+    }
   | { readonly kind: 'ended'; readonly ending: ExecutionEnding }
-  | { readonly kind: 'restart' }
+  | { readonly kind: 'restart' | 'held' }
   | { readonly kind: 'blocked'; readonly blocker: NonNullable<ActionRow['blocker']> };
 
 const restartAuthority = { kind: 'restart' } as const satisfies SubmissionAuthority;
@@ -226,8 +233,8 @@ const checkSubmissionAuthority = (
   const { access } = dependencies;
   const actionId = action.record.id;
   const facts = plan.effectFacts;
-  const ending = deadlineOrStopEnding(context, step);
-  if (ending !== null) return { kind: 'ended', ending };
+  const early = deadlineOrStopEnding(context, step);
+  if (early.kind !== 'clear') return early;
   const coverage = checkCoverage(context, step);
   if (coverage.kind === 'restart') return restartAuthority;
   const { evaluation, document } = evaluateCurrentPolicy(context, {
@@ -271,7 +278,11 @@ const checkSubmissionAuthority = (
       return { kind: 'blocked', blocker: exhaustedLimitBlocker(control) };
     }
   }
-  return { kind: 'authorized', authorization: mintSubmissionAuthorization(context, actionId) };
+  return {
+    kind: 'authorized',
+    authorization: mintSubmissionAuthorization(context, early.notStopped, actionId),
+    notStopped: early.notStopped,
+  };
 };
 
 const commitOnContext = (
@@ -301,6 +312,9 @@ const commitOnContext = (
   switch (authority.kind) {
     case 'ended':
       return endAction(context, step, authority.ending);
+    case 'held':
+      giveBackStart(context, step, actionId);
+      return { kind: 'held' };
     case 'restart':
       return restartExecution(context, step, current.claim);
     case 'blocked':
@@ -326,6 +340,7 @@ const commitOnContext = (
     actionId,
     expectedVersion: current.action.record.version,
     next: { state: 'executing', terminalCause: null, pendingReason: null },
+    notStopped: authority.notStopped,
     recordedAt,
   });
   executionAudit(step, context, FINANCIAL_AUDIT_EVENTS.attemptRecorded, {

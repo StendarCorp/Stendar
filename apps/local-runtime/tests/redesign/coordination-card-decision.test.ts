@@ -50,6 +50,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
@@ -589,6 +590,21 @@ describe('approval cards in the agent app', () => {
         duration: { kind: 'no_end' },
       });
       expect((await cardOf(harness, action)).approve).toBe('above_cap');
+    });
+  });
+
+  it('shows no card for a proposal that a stop holds, and approves none from an open card, also after the resume', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      await holdWaitingWork(harness.financial);
+
+      expect(await readCard(harness, action)).toEqual({ kind: 'not_asking', action });
+      expect(await answer(harness, action, card, { answer: 'approve' })).toEqual({
+        kind: 'emergency_stop',
+        action,
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
     });
   });
 

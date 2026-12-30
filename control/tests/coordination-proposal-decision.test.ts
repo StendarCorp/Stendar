@@ -74,6 +74,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { holdWaitingWork } from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -1241,11 +1242,23 @@ describe('proposal decision staleness', () => {
 });
 
 describe('proposal decision emergency stop', () => {
+  it('begins no decision on a proposal that a stop holds, also after the resume, and opens no challenge', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      await holdWaitingWork(harness.financial);
+
+      expect(await beginFor(harness, action, harness.human)).toStrictEqual({
+        kind: 'emergency_stop',
+      });
+      expect(await openChallenges(harness)).toBe(0);
+    });
+  });
+
   it('refuses approved_once while the proposer self-stop is active, keeps version 1 awaiting approval, and writes no decision or decision audit', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
-      const stop = await stopAgentSelf(harness);
       const signed = await challengeFor(harness, action);
+      const stop = await stopAgentSelf(harness);
 
       const result = await decide(harness, action, signed);
 
@@ -1258,11 +1271,11 @@ describe('proposal decision emergency stop', () => {
     });
   });
 
-  it('still records a rejection while the proposer self-stop is active', async () => {
+  it('still records a rejection that began before the proposer stopped itself', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
-      await stopAgentSelf(harness);
       const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
 
       const result = await decide(harness, action, signed, { outcome: 'rejected' });
 

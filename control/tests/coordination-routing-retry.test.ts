@@ -23,6 +23,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { holdWaitingWork } from './support/emergency-stop-fixtures.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -302,6 +303,29 @@ describe('proposal routing retry assignment', () => {
         action: { record: { version: 3, pendingReason: null } },
         assignment: { assignmentVersion: 1, actionVersion: 3, cause: 'retry_routing' },
       });
+    });
+  });
+});
+
+describe('proposal routing retry of held work', () => {
+  it('assigns no proposal that a stop holds, also after the resume, and writes nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const action = await pendingProposal(harness);
+      await installGlobalRoute(harness);
+      await holdWaitingWork(harness);
+
+      expect(await retry(harness, action)).toStrictEqual({ kind: 'emergency_stop' });
+      await expectUnchangedPending(harness, action);
+    });
+  });
+
+  it('names the stop, and not the assignment, for an assigned proposal that a stop holds', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const action = await proposal(harness);
+      await holdWaitingWork(harness);
+
+      expect(await retry(harness, action)).toStrictEqual({ kind: 'emergency_stop' });
     });
   });
 });

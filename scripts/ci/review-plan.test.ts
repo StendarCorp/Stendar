@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   renameSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -276,6 +277,7 @@ describe('review plan', { timeout: 30_000 }, () => {
     ['control/src/authority/standing-authorizations/assembly.ts', 'direct-authority'],
     ['control/src/coordination/emergency-stop.ts', 'direct-authority'],
     ['control/src/coordination/restart-classification.ts', 'direct-execution'],
+    ['control/src/coordination/stopped-work.ts', 'direct-execution'],
     ['control/src/coordination/owner-programs.ts', 'direct-authority'],
     ['control/src/coordination/proposal-acceptance.ts', 'direct-authority'],
     ['control/src/contracts/operation-contract.ts', 'direct-execution'],
@@ -300,6 +302,31 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.reviewerCount).toBe(2);
     expect(plan.requiresFreshReview).toBe(true);
     expect(plan.reasons).toContainEqual({ rule, path, side: 'change' });
+  });
+
+  it('identifies the direct risk in every coordination file that ends an action or releases its reservations', () => {
+    const folder = 'control/src/coordination';
+    const source = fileURLToPath(new URL(`../../${folder}/`, import.meta.url));
+    const paths = readdirSync(source)
+      .filter((name) => name.endsWith('.ts'))
+      .filter((name) =>
+        /\b(?:endAction|releaseReservations|transitionAction)\b/.test(
+          readFileSync(join(source, name), 'utf8'),
+        ),
+      )
+      .map((name) => `${folder}/${name}`);
+    expect(paths).toContain(`${folder}/stopped-work.ts`);
+    expect(paths).toContain(`${folder}/cancellation.ts`);
+
+    const r = repository();
+    for (const path of paths) r.write(path, 'export const value = 1;');
+    const { reasons } = planChange({
+      repo: r.repo,
+      base: r.base,
+      head: r.commit('change what ends actions'),
+    });
+    const identified = reasons.filter(({ rule }) => rule.startsWith('direct-'));
+    expect(paths.filter((path) => !identified.some((reason) => reason.path === path))).toEqual([]);
   });
 
   it('keeps one reviewer for policy, verification, read-only queries and ordinary callers', () => {

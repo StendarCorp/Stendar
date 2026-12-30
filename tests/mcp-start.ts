@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from './isolated-home.js';
 
-const builtToolListing = fileURLToPath(
-  new URL('../ai/mcp/dist/tool-listing.json', import.meta.url),
+const builtToolListing = join(
+  realpathSync(new URL('../interfaces/cli/node_modules/@stendar/mcp', import.meta.url)),
+  'dist/tool-listing.json',
 );
 const reporter = fileURLToPath(new URL('fixtures/report-loaded-code.ts', import.meta.url));
 

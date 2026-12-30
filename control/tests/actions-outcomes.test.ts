@@ -15,7 +15,6 @@ import {
   mintSubmissionAuthorization,
   recordSubmissionAttempt,
   storePlan,
-  transitionAction,
   uncertainInterpretation,
   type ActionRow,
   type ActionsPersistenceAccess,
@@ -41,6 +40,7 @@ import { runtimeInstanceId, type TransactionContext } from '@stendar/control/res
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 import { columnsOf } from './support/stored-columns.js';
+import { checkNotStopped, createStopTables, moveAfterStopCheck } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -147,6 +147,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         return yield* Effect.promise(() => operation({ resource, access, lifecycle }));
@@ -251,6 +252,10 @@ const executingAction = async (
     const claim = claimAction(context, {
       access: database.access,
       actionId: proposed.record.id,
+      notStopped: checkNotStopped(context, {
+        access: database.access,
+        actionId: proposed.record.id,
+      }),
       admissionEpoch: fence.admissionEpoch,
       executionGeneration: fence.executionGeneration,
       instanceId: 'instance-1',
@@ -261,13 +266,17 @@ const executingAction = async (
       access: database.access,
       actionId: proposed.record.id,
       claim: claim.claim,
-      authorization: mintSubmissionAuthorization(context, proposed.record.id),
+      authorization: mintSubmissionAuthorization(
+        context,
+        checkNotStopped(context, { access: database.access, actionId: proposed.record.id }),
+        proposed.record.id,
+      ),
       recordedAt: at(3),
     });
     if (attempt.kind !== 'recorded') {
       throw new Error(`expected an attempt, received ${attempt.kind}`);
     }
-    const action = transitionAction(context, {
+    const action = moveAfterStopCheck(context, {
       access: database.access,
       actionId: proposed.record.id,
       expectedVersion: 1,
