@@ -206,6 +206,7 @@ export type MessagingProposalResult =
   | 'expired'
   | 'cancelled'
   | 'stopped'
+  | 'held'
   | 'no_longer_waiting';
 
 export interface MessagingDeliverySubject {

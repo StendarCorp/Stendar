@@ -262,6 +262,8 @@ interface McpEmergencyObservation {
         readonly printed: readonly string[];
       };
   readonly routed: McpToolCallEvidence | undefined;
+  readonly stopAfterResume: McpToolCallEvidence | undefined;
+  readonly listedAfterStop: McpToolCallEvidence | undefined;
 }
 
 interface McpConnectionObservation {
@@ -828,6 +830,15 @@ const stoppedSchema = z.object({
   ]),
   next: z.unknown(),
 });
+const needsNewStopSchema = z.object({
+  outcome: z.literal('refused'),
+  result: z.object({ kind: z.literal('needs_new_stop'), scopeKey: z.string() }),
+  next: z.null(),
+});
+const listedStatesSchema = z.object({
+  outcome: z.literal('succeeded'),
+  result: z.object({ actions: z.array(z.object({ id: z.string(), state: z.string() })) }),
+});
 const deniedActionSchema = z.object({
   outcome: z.literal('succeeded'),
   result: z.object({
@@ -981,6 +992,32 @@ const routedAfterResumeFailures = ({ emergency }: McpStdioSliceObservation): str
     failures.push(`next was ${JSON.stringify(routed.next)}, expected ${JSON.stringify(expected)}`);
   }
   return failures;
+};
+
+const stopAfterResumeFailures = (observed: McpStdioSliceObservation): string[] => {
+  const { routed, stopAfterResume, listedAfterStop } = observed.emergency;
+  const answer = answeredWith(stopAfterResume, needsNewStopSchema, true);
+  const expectedKey = selfScopeKey(observed.principalId);
+  const failures =
+    answer.kind === 'answered' && answer.value.result.scopeKey === expectedKey
+      ? []
+      : [
+          `the stop repeated after the resume returned ${JSON.stringify(stopAfterResume?.structuredContent ?? null)}, expected a refused needs_new_stop at ${expectedKey}`,
+        ];
+  const routedRead = succeededCall(routed, coveredProposalSchema);
+  if (routedRead.kind === 'unanswered') return failures;
+  const { id } = routedRead.value.result.action;
+  const listed = succeededCall(listedAfterStop, listedStatesSchema);
+  const state =
+    listed.kind === 'answered'
+      ? listed.value.result.actions.find((action) => action.id === id)?.state
+      : undefined;
+  return state === 'awaiting_approval'
+    ? failures
+    : [
+        ...failures,
+        `after the stop repeated after the resume, action.list held ${id} as ${state ?? 'unlisted'}, expected awaiting_approval`,
+      ];
 };
 
 const missingScopeSchema = z.object({
@@ -1345,6 +1382,10 @@ export const mcpStdioSliceInvariants = (observed: McpStdioSliceObservation): Inv
     'mcp-emergency-proposal-after-resume-routes-to-human',
     routedAfterResumeFailures(observed),
   ),
+  verdict(
+    'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    stopAfterResumeFailures(observed),
+  ),
   verdict('mcp-connection-request-missing-scope', connectionMissingScopeFailures(observed)),
   verdict('mcp-connection-request-pending-on-fixture-rail', connectionPendingFailures(observed)),
   verdict('mcp-connection-request-names-fulfill-command', connectionNamedCommandFailures(observed)),
@@ -1672,6 +1713,8 @@ const runEmergency = async (
     denied: undefined,
     resume: { kind: 'not-run' },
     routed: undefined,
+    stopAfterResume: undefined,
+    listedAfterStop: undefined,
   };
   const aboveRead = succeededCall(observed.standing.above, coveredProposalSchema);
   const principalId = capabilitiesPrincipalId(observed.session);
@@ -1749,12 +1792,16 @@ const runEmergency = async (
     emergencySessions.plan,
   );
   const routedCall = proposeCallFor(replanned.calls[0], 'mcp-emergency-resumed-01');
-  const routed =
-    routedCall === undefined
-      ? undefined
-      : (await runSession(context, exchangeProtocol, [routedCall], emergencySessions.propose))
-          .calls[0];
-  return { ...afterStop, denied, resume, routed };
+  if (routedCall === undefined) return { ...afterStop, denied, resume };
+  const [routed, stopAfterResume, listedAfterStop] = (
+    await runSession(
+      context,
+      exchangeProtocol,
+      [routedCall, stopCall, { name: 'stendar_query', arguments: { kind: 'action.list' } }],
+      emergencySessions.propose,
+    )
+  ).calls;
+  return { ...afterStop, denied, resume, routed, stopAfterResume, listedAfterStop };
 };
 
 const pendingListSchema = z.object({
@@ -1988,6 +2035,7 @@ export const mcpStdioSliceScenario: ScenarioModule = {
     'mcp-emergency-later-proposal-denied',
     'mcp-emergency-human-runs-named-resume-commands',
     'mcp-emergency-proposal-after-resume-routes-to-human',
+    'mcp-emergency-stop-repeated-after-resume-changes-nothing',
     'mcp-connection-request-missing-scope',
     'mcp-connection-request-pending-on-fixture-rail',
     'mcp-connection-request-names-fulfill-command',

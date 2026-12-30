@@ -73,7 +73,7 @@ const interruptAtStep = (wanted: number) => {
   return { scheduler, taken: () => taken };
 };
 
-const runInterrupted = <A, E>(operation: Effect.Effect<A, E>, step: number) =>
+export const runInterrupted = <A, E>(operation: Effect.Effect<A, E>, step: number) =>
   Effect.gen(function* () {
     const steps = interruptAtStep(step);
     const running = yield* Effect.forkChild(

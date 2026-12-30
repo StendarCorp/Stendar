@@ -32,7 +32,7 @@ import {
   type CapabilityControlsDocument,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
-import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
+import { stopHolding, type HoldingStop, type NotStopped } from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
   invalidateProposalAssignments,
@@ -140,7 +140,14 @@ export interface StartContext<
   readonly recordedAt: string;
 }
 
-export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'>;
+export type ExecutionEnding = Pick<ActionTransition, 'state' | 'blocker'> &
+  (
+    | {
+        readonly terminalCause: Exclude<ActionTransition['terminalCause'], 'emergency_stop'>;
+        readonly stop?: never;
+      }
+    | { readonly terminalCause: 'emergency_stop'; readonly stop: HoldingStop }
+  );
 
 export type EndingStep = Pick<
   StartContext<FinancialCoordinationDependencies>,
@@ -191,9 +198,10 @@ const releaseActiveClaim = (
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt: start.recordedAt });
 };
 
-export const endingEvidence = ({ state, terminalCause, blocker }: ExecutionEnding) => ({
+export const endingEvidence = ({ state, terminalCause, blocker, stop }: ExecutionEnding) => ({
   state,
   terminalCause,
+  ...(stop === undefined ? {} : { restrictionId: stop.id }),
   ...(terminalCause === 'approval_expired' && blocker !== undefined ? { blocker } : {}),
 });
 
@@ -245,7 +253,7 @@ const LIVE_CONTROL_BLOCKER_CODES: readonly unknown[] = [
   'VALUATION_WITHDRAWN',
 ];
 
-const hasBlockerCode = (blocker: ActionRow['blocker'], codes: readonly unknown[]): boolean =>
+export const hasBlockerCode = (blocker: ActionRow['blocker'], codes: readonly unknown[]): boolean =>
   blocker !== null &&
   typeof blocker === 'object' &&
   !Array.isArray(blocker) &&
@@ -499,27 +507,31 @@ export const approvalEnding = (
   }
 };
 
+export type DeadlineOrStop =
+  | { readonly kind: 'ended'; readonly ending: ExecutionEnding }
+  | { readonly kind: 'held' }
+  | { readonly kind: 'clear'; readonly notStopped: NotStopped };
+
+const ended = (ending: ExecutionEnding): DeadlineOrStop => ({ kind: 'ended', ending });
+
 export const deadlineOrStopEnding = (
   context: TransactionContext,
   start: StartContext<FinancialCoordinationDependencies>,
-): ExecutionEnding | null => {
+): DeadlineOrStop => {
   const { action, plan, nowMilliseconds } = start;
   if (Date.parse(plan.validUntil) <= nowMilliseconds) {
-    return { state: 'plan_stale', terminalCause: 'plan_expired' };
+    return ended({ state: 'plan_stale', terminalCause: 'plan_expired' });
   }
   const approval = approvalEnding(
     { coverageKind: action.record.coverage.kind, approvalValidity: action.approvalValidity },
     nowMilliseconds,
   );
-  if (approval !== null) return approval;
-  const stops = activeRestrictionsForAction(context, {
+  if (approval !== null) return ended(approval);
+  const hold = stopHolding(context, {
     access: start.dependencies.access,
-    workspaceId: action.workspaceId,
-    bindingId: plan.effectFacts.bindingId,
-    principalKind: action.principalKind,
-    principalId: action.principalId,
+    actionId: action.record.id,
   });
-  return stops.length === 0 ? null : { state: 'cancelled', terminalCause: 'emergency_stop' };
+  return hold.kind === 'held' ? hold : { kind: 'clear', notStopped: hold.notStopped };
 };
 
 export const policyDeniedEnding = (evaluation: PolicyEvaluation): ExecutionEnding => ({
@@ -742,7 +754,8 @@ const startOnContext = (
     recordedAt,
   };
   const early = deadlineOrStopEnding(context, start);
-  if (early !== null) return endAction(context, start, early);
+  if (early.kind === 'ended') return endAction(context, start, early.ending);
+  if (early.kind === 'held') return { kind: 'held' };
   const eligibility = readClaimEligibility(context, {
     access,
     actionId: stored.record.id,
@@ -776,6 +789,7 @@ const startOnContext = (
   const claimed = claimAction(context, {
     access,
     actionId: stored.record.id,
+    notStopped: early.notStopped,
     admissionEpoch: request.admissionEpoch,
     executionGeneration: request.executionGeneration,
     instanceId: request.instanceId,
@@ -793,7 +807,11 @@ const startOnContext = (
   if (evaluation.decision === 'deny') {
     return endAction(context, start, policyDeniedEnding(evaluation));
   }
-  const outcome = selectCoverage(context, start, { evaluation, document, live });
+  const outcome = selectCoverage(context, start, {
+    evaluation,
+    document,
+    live,
+  });
   if (outcome.kind === 'reroute') return reroute(context, start, claimed.claim);
   if (outcome.kind === 'blocked') return blockExecution(context, start, outcome.blocker);
   const covered = sameCoverage(outcome.coverage, stored.record.coverage)
@@ -868,6 +886,19 @@ const ownUncommittedStart = (
   return (attempts ?? []).every((attempt) => attempt.kind !== 'submission');
 };
 
+export const giveBackStart = (
+  context: TransactionContext,
+  start: Pick<StartContext, 'appendAudit' | 'plan' | 'recordedAt'> & {
+    readonly dependencies: FinancialCoordinationDependencies;
+  },
+  actionId: ActionId,
+): void => {
+  const { recordedAt } = start;
+  releaseActiveClaim(context, start, actionId);
+  releaseReservations(context, { access: start.dependencies.access, actionId, recordedAt });
+  executionAudit(start, context, FINANCIAL_AUDIT_EVENTS.executionReleased, { actionId });
+};
+
 const releaseOnContext = (
   context: TransactionContext,
   input: {
@@ -884,15 +915,8 @@ const releaseOnContext = (
   if (action === null || action.record.state !== 'scheduled') return { kind: 'not_eligible' };
   const plan = readStoredPlan(context, access, action.record.planId);
   if (plan === null) return { kind: 'not_eligible' };
-  const actionId = action.record.id;
-  releaseActiveClaim(context, { dependencies, recordedAt }, actionId);
-  releaseReservations(context, { access, actionId, recordedAt });
-  executionAudit(
-    { appendAudit: input.appendAudit, plan, recordedAt },
-    context,
-    FINANCIAL_AUDIT_EVENTS.executionReleased,
-    { actionId },
-  );
+  const { appendAudit } = input;
+  giveBackStart(context, { dependencies, appendAudit, plan, recordedAt }, action.record.id);
   return { kind: 'released' };
 };
 

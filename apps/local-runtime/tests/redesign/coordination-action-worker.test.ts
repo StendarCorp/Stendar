@@ -19,7 +19,6 @@ import {
 import {
   createActionRecord,
   recordCancellationRequest,
-  transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import type { LiveControlFactsReader } from '@stendar/control/authority/capability-controls';
@@ -65,6 +64,12 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import {
+  damageStopFacts,
+  moveAfterStopCheck,
+  restrictionsTable,
+} from '../../../../control/tests/support/stop-check.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
@@ -284,7 +289,7 @@ const approveExchange = async (
 ) => {
   const { action } = await exchangeAwaitingApproval(harness, input.caller);
   return harness.write((context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: harness.access,
       actionId: action.record.id,
       expectedVersion: action.record.version,
@@ -900,6 +905,87 @@ describe('kernel action worker', () => {
       expect(venue.cancels).toEqual([
         { actionId: executingId, bindingId, correlationId: `${executingId}:1` },
       ]);
+    });
+  });
+
+  it('starts nothing that a stop takes during a pass with many actions left, ends none of it, gives back what the start it interrupted had taken, and runs new work and a cancellation request', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const grant = await createGrant(harness);
+      const calls = { reachedVenue: 0 };
+      const venue = recordingPort({
+        prepare: () =>
+          Effect.promise(async (): Promise<PreparationResult> => {
+            calls.reachedVenue += 1;
+            if (calls.reachedVenue === 1) await holdWaitingWork(harness);
+            return { kind: 'ready' };
+          }),
+      });
+      const executingId = await executingWithOpenCancellation(harness, {
+        fence,
+        grant,
+        port: venue.port,
+      });
+      const waiting: ActionRow[] = [];
+      for (let index = 0; index <= 100; index += 1) {
+        waiting.push(
+          (await scheduleExchange(harness, { grant, caller: `held-${String(index)}` })).action,
+        );
+      }
+      const worker = actionWorker(harness, venue.port);
+
+      expect(await Effect.runPromise(worker.runActionWorkerPass(workerInput(fence)))).toEqual({
+        advanced: 1,
+        cancellationsRun: 1,
+      });
+      expect(calls.reachedVenue).toBe(1);
+      expect(venue.submits).toEqual([]);
+      expect(venue.cancels.map(({ actionId }) => actionId)).toEqual([executingId]);
+      expect(
+        await harness.query(
+          'SELECT state, version, count(*) AS actions FROM stendar_actions_records WHERE id <> ? GROUP BY state, version',
+          [executingId],
+        ),
+      ).toEqual([{ state: 'scheduled', version: 1, actions: waiting.length }]);
+      const kept: unknown[] = [];
+      for (const { record } of waiting) {
+        const claims = await claimStatuses(harness, record.id);
+        const reservations = await reservationStatuses(harness, record.id);
+        if (claims.length + reservations.length > 0) kept.push({ claims, reservations });
+      }
+      expect(kept).toEqual([{ claims: ['released'], reservations: ['released'] }]);
+
+      const { action: fresh } = await scheduleExchange(harness, { grant, caller: 'caller-new' });
+      expect(await Effect.runPromise(worker.runActionWorkerPass(workerInput(fence)))).toEqual({
+        advanced: 1,
+        cancellationsRun: 0,
+      });
+      expect(venue.submits.map(({ actionId }) => actionId)).toEqual([fresh.record.id]);
+    });
+  }, 60_000);
+
+  it('starts nothing while a stop cannot be read, and still runs a cancellation request', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const grant = await createGrant(harness);
+      const venue = recordingPort({ prepare: () => Effect.succeed({ kind: 'ready' }) });
+      const executingId = await executingWithOpenCancellation(harness, {
+        fence,
+        grant,
+        port: venue.port,
+      });
+      const { action } = await scheduleExchange(harness, { grant, caller: 'caller-waiting' });
+      await holdWaitingWork(harness);
+      await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET event = ?`, ['x']);
+
+      expect(
+        await Effect.runPromise(
+          actionWorker(harness, venue.port).runActionWorkerPass(workerInput(fence)),
+        ),
+      ).toEqual({ advanced: 0, cancellationsRun: 1 });
+      expect(venue.submits).toEqual([]);
+      expect(venue.cancels.map(({ actionId }) => actionId)).toEqual([executingId]);
+      expect(await actionState(harness, action.record.id)).toBe('scheduled');
     });
   });
 
