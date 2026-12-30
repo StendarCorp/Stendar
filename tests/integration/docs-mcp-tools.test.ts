@@ -130,6 +130,24 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     expect(appOnlyTools.length).toBeGreaterThan(0);
   });
 
+  it('keeps the security summary in sync with the agent tool count and app-only visibility', () => {
+    const security = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
+    expect(security).toContain(`The MCP server has ${String(agentTools.length)} agent tools.`);
+    for (const name of appOnlyTools) {
+      expect(security).toContain(`\`${name}\` is marked app-only`);
+      expect(security).not.toContain(`Only the app can call \`${name}\``);
+    }
+  });
+
+  it('distinguishes the card answer tool from form elicitation in the security summary', () => {
+    const summary = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8')
+      .split('\n')
+      .find((line) => line.startsWith('- `stendar_approval_card_answer`'));
+    expect(summary).toMatch(/through this tool[^.]*must declare MCP Apps[^.]*valid card token/iu);
+    expect(summary).toMatch(/form elicitation[^.]*without MCP Apps/iu);
+    expect(summary).toMatch(/without showing (?:it|the card) to the user/iu);
+  });
+
   it('keeps the registered agent tools together at the stable guide link', () => {
     const section = readDocsPage(toolListOwner)
       .split(/^## Agent tools\s*$/mu)[1]
