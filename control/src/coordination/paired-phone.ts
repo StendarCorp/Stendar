@@ -1,8 +1,14 @@
+import { credentialImportCleanup } from './credential-import.js';
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
+import { readActionRow, readStoredPlan, type ActionRow } from '../actions/assembly.js';
+import {
+  requireNotStopped,
+  stopHolding,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import {
   listActiveProposalAssignmentsForHuman,
   listRecentProposalDecisionsForHuman,
@@ -118,7 +124,7 @@ export type PairedPhoneChangeResult =
 
 export type PhoneRead<A> =
   | { readonly kind: 'read'; readonly value: A }
-  | { readonly kind: 'not-found' | 'relay-disabled' | 'unavailable' };
+  | { readonly kind: 'not-found' | 'emergency-stop' | 'relay-disabled' | 'unavailable' };
 
 export interface PairedPhoneReadPort {
   readonly listWaitingProposals: (input: {
@@ -389,8 +395,8 @@ export const makePairedPhonePrograms = (
       annotations: { secretEffectId: intent.secretEffectId },
     });
 
-  const abandonImport = (intent: RelaySecretEffectRecord, actorId: HumanId): Effect.Effect<void> =>
-    leaveSecretEffectForRecovery(
+  const abandonImport = (intent: RelaySecretEffectRecord, actorId: HumanId) =>
+    credentialImportCleanup(
       Effect.andThen(
         runSingleOwnerWrite({
           requireTrustedTime: false,
@@ -442,7 +448,7 @@ export const makePairedPhonePrograms = (
           }),
         );
       if (imported) return intent;
-      yield* abandonImport(intent, input.actorId);
+      yield* abandonImport(intent, input.actorId).bestEffort;
       return null;
     });
 
@@ -480,11 +486,12 @@ export const makePairedPhonePrograms = (
   const offeredOutcomes = (
     context: TransactionContext,
     phone: PairedPhoneChannel,
-    actionId: string,
+    offered: { readonly action: ActionRow; readonly notStopped: NotStopped },
   ): PhoneDecisionOutcomes => {
+    const { record } = offered.action;
+    requireNotStopped(context, offered.notStopped, record.id);
     if (phone.status.state !== 'active') return [];
-    const action = readActionRow(context, access, actionId);
-    const plan = action === null ? null : readStoredPlan(context, access, action.record.planId);
+    const plan = readStoredPlan(context, access, record.planId);
     if (plan === null) return [];
     return [
       ...messagingOfferOutcomes(
@@ -616,7 +623,9 @@ export const makePairedPhonePrograms = (
           };
         },
       }).pipe(
-        Effect.tapError(() => (intent === null ? Effect.void : abandonImport(intent, humanId))),
+        Effect.tapError(() =>
+          intent === null ? Effect.void : abandonImport(intent, humanId).afterFailedWrite,
+        ),
       );
       if (committed.removal !== null) yield* removeLater(committed.removal);
       return { kind: 'enabled' as const, endpoint, version: committed.version };
@@ -699,8 +708,8 @@ export const makePairedPhonePrograms = (
           });
           return { kind: 'paired', channel };
         },
-      }).pipe(Effect.tapError(() => abandonImport(intent, input.humanId)));
-      if (committed.kind !== 'paired') yield* abandonImport(intent, input.humanId);
+      }).pipe(Effect.tapError(() => abandonImport(intent, input.humanId).bestEffort));
+      if (committed.kind !== 'paired') yield* abandonImport(intent, input.humanId).bestEffort;
       return committed;
     });
 
@@ -922,13 +931,20 @@ export const makePairedPhonePrograms = (
         if (assignment === null || assignment.assignedHumanId !== phone.humanId) {
           return { kind: 'not-found' };
         }
+        const action = readActionRow(context, access, actionId);
+        if (action === null) return { kind: 'not-found' };
+        const hold = stopHolding(context, { access, actionId: action.record.id });
+        if (hold.kind === 'held') return { kind: 'emergency-stop' };
         const read = materialOf(assignment.material);
         return read.kind === 'material'
           ? {
               kind: 'read',
               value: {
                 material: read.material,
-                outcomes: offeredOutcomes(context, phone, actionId),
+                outcomes: offeredOutcomes(context, phone, {
+                  action,
+                  notStopped: hold.notStopped,
+                }),
               },
             }
           : { kind: 'unavailable' };

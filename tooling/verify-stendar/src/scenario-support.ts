@@ -105,6 +105,7 @@ function createEvidenceWriter(evidenceRoot: string): (name: string, body: string
 }
 
 export function createScenarioTools(options: {
+  readonly cacheCli: boolean;
   readonly root: string;
   readonly scratchRoot: string;
   readonly evidenceRoot: string;
@@ -128,8 +129,11 @@ export function createScenarioTools(options: {
   readonly telegram?: ScenarioContext['telegram'];
 }): ScenarioContext {
   const writeEvidence = createEvidenceWriter(options.evidenceRoot);
+  const compileCache = (root: string) =>
+    options.cacheCli ? { NODE_COMPILE_CACHE: join(root, 'cli-compile-cache') } : {};
   const cliEnv: NodeJS.ProcessEnv = {
     ...inheritedProcessEnvironment(),
+    ...compileCache(options.scratchRoot),
     ...localRuntimeBindings({
       scratchRoot: options.scratchRoot,
       startupNonce: options.startupNonce,
@@ -224,6 +228,7 @@ export function createScenarioTools(options: {
         cwd: options.root,
         env: {
           ...inheritedProcessEnvironment(),
+          ...compileCache(installationRoot),
           ...localRuntimeBindings({ scratchRoot: installationRoot, startupNonce: randomUUID() }),
         },
         input,

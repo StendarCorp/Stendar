@@ -1007,7 +1007,15 @@ describe('authority emergency restrictions', () => {
       });
       await harness.execute(
         `INSERT INTO ${restrictionsTable} (id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at) VALUES (?, 2, 'resume', 'connector', 'connector:binding-a', '{"bindingId":"binding-a","kind":"connector"}', 'human', 'human-1', 'emergency_grant', ?, 'human', 'human-1', 'default', ?, 'idem-resume', ?, 'caller-idem-resume', ?)`,
-        [`emr_${'1'.repeat(32)}`, grant.id, digest, digest, recordedAt],
+        [
+          `emr_${'1'.repeat(32)}`,
+          grant.id,
+          digest,
+          createHash('sha256')
+            .update('{"event":"resume","scopeKey":"connector:binding-a"}')
+            .digest('hex'),
+          recordedAt,
+        ],
       );
       const listed = () =>
         read(harness, (context) => listActiveRestrictions(context, { access: harness.access }));
@@ -1044,7 +1052,7 @@ describe('authority emergency restrictions', () => {
             idempotencyKey: 'idem-stop',
           }),
         );
-      expect(await lookup()).toStrictEqual({ kind: 'recorded', restriction: first });
+      expect(await lookup()).toStrictEqual({ kind: 'in-force', restriction: first });
       for (const repeat of [
         { scope: connectorB, operationContractDigest: digest },
         { scope: connectorA, operationContractDigest: otherDigest },
@@ -1055,7 +1063,7 @@ describe('authority emergency restrictions', () => {
           ),
         ).toContain('UNIQUE constraint failed');
       }
-      expect(await lookup()).toStrictEqual({ kind: 'recorded', restriction: first });
+      expect(await lookup()).toStrictEqual({ kind: 'in-force', restriction: first });
       expect(await harness.query(`SELECT id FROM ${restrictionsTable}`)).toStrictEqual([
         { id: first.id },
       ]);

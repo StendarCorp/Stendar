@@ -248,6 +248,9 @@ const listAdvice = (what: string): string =>
 const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =>
   `Stendar refused the ${change} because its request key was already used, so nothing changed. ${listAdvice('stops')}If you still want to ${change} scope ${emergencyScopeKey(scope)} after that, run the ${change} again. Each run sends a new key.\n`;
 
+const liftedStop = (scope: EmergencyScope): string =>
+  `Stendar had already taken this stop, and scope ${emergencyScopeKey(scope)} was resumed since. This run changed nothing, and no stop is in force at that scope itself. Each run of stendar emergency stop sends a new stop. ${listAdvice('stops')}`;
+
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
     case 'stopped':
@@ -256,6 +259,8 @@ const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string
       return missingAuthority('stop', scope);
     case 'unknown':
       return unknownScope(scope);
+    case 'needs_new_stop':
+      return liftedStop(scope);
     case 'rejected':
       return reusedKey('stop', scope);
   }

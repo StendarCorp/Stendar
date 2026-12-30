@@ -490,6 +490,7 @@ const deliverWork = (input: {
       timeoutMilliseconds: messageRequestTimeoutMilliseconds,
     };
     if (work.kind === 'send') {
+      if (!(yield* deliveries.isStillAsked(record))) return;
       const outcomes = messagingOfferOutcomes(work.offer);
       const issued =
         outcomes.length === 0

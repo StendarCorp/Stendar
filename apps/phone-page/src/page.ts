@@ -4,7 +4,6 @@ import {
   relayPageUrl,
   type PairedPhoneErrorCode,
   type PairingCode,
-  type PhoneStopId,
   type TerminalCode,
 } from '@stendar/paired-phone-protocol';
 import { StaticKey } from '@stendar/relay-channel';
@@ -49,7 +48,6 @@ interface Offer {
 interface Paired {
   pairing: StoredPairing;
   view: PairedView;
-  unansweredStopId: PhoneStopId | null;
   pushServerKey: Uint8Array<ArrayBuffer> | null;
   readonly link: PairedLink;
 }
@@ -162,7 +160,6 @@ const startPaired = (
       stop: { kind: 'none' },
       offer,
     },
-    unansweredStopId: null,
     pushServerKey: null,
     link,
   };
@@ -334,6 +331,8 @@ const decisionFailureOf = (code: PairedPhoneErrorCode): DecisionFailure => {
     case 'stale':
     case 'not-found':
       return 'stale';
+    case 'emergency-stop':
+      return 'emergency-stop';
     case 'challenge-rejected':
       return 'challenge-rejected';
     case 'assertion-rejected':
@@ -459,6 +458,7 @@ const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): voi
   if (paired.view.link !== 'connected' || paired.view.decision.kind === 'deciding') return;
   const refused = (reason: DecisionFailure): void => {
     updatePaired(paired, { decision: { kind: 'failed', actionId, outcome, reason } });
+    if (reason === 'emergency-stop') void listProposals(paired).catch(broken);
   };
   updatePaired(paired, { decision: { kind: 'deciding', actionId, outcome } });
   void (async () => {
@@ -515,15 +515,15 @@ const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): voi
 const stopEverything = (paired: Paired): void => {
   if (paired.view.link !== 'connected' || paired.view.stop.kind === 'stopping') return;
   updatePaired(paired, { stop: { kind: 'stopping' } });
-  const stopId = paired.unansweredStopId ?? newPhoneStopId();
-  paired.unansweredStopId = stopId;
   void (async () => {
-    const answer = await paired.link.ask({ type: 'emergency-stop', stopId });
+    const answer = await paired.link.ask({
+      type: 'emergency-stop',
+      stopId: newPhoneStopId(),
+    });
     if (answer.kind === 'unanswered') {
       updatePaired(paired, { stop: { kind: 'failed', reason: 'unanswered' } });
       return;
     }
-    paired.unansweredStopId = null;
     const { message } = answer;
     if (message.type !== 'stopped' && message.type !== 'already-stopped') {
       updatePaired(paired, { stop: { kind: 'failed', reason: 'refused' } });
@@ -546,6 +546,9 @@ const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
     return { kind: 'shown', actionId, material: message.material, outcomes: message.outcomes };
   }
   if (message.type === 'error' && message.code === 'not-found') return { kind: 'gone', actionId };
+  if (message.type === 'error' && message.code === 'emergency-stop') {
+    return { kind: 'stopped', actionId };
+  }
   return { kind: 'unreadable', actionId };
 };
 

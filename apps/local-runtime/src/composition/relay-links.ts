@@ -377,6 +377,8 @@ const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
       return 'passkey-already-registered';
     case 'not_allowed':
       return 'not-allowed';
+    case 'emergency_stop':
+      return 'emergency-stop';
     case 'stale':
       return 'stale';
     case 'challenge_rejected':
@@ -657,7 +659,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           case 'read':
             return answer(result.value);
           case 'not-found':
-            return Effect.succeed(errorMessage(requestId, 'not-found'));
+          case 'emergency-stop':
+            return Effect.succeed(errorMessage(requestId, result.kind));
           case 'relay-disabled':
           case 'unavailable':
             return Effect.succeed(errorMessage(requestId, 'unavailable'));
@@ -850,7 +853,9 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
                   version: PAIRED_PHONE_PROTOCOL_VERSION,
                   type: 'stopped',
                   requestId,
-                  cancelled: stopped.cancelledActionIds.length,
+                  cancelled: stopped.coversUnlistedActions
+                    ? null
+                    : stopped.cancelledActionIds.length,
                 }
               : stopped.kind === 'already_stopped'
                 ? { version: PAIRED_PHONE_PROTOCOL_VERSION, type: 'already-stopped', requestId }

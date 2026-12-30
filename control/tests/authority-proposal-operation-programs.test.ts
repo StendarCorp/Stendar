@@ -68,6 +68,7 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { acceptWaitingAction } from './support/stop-check.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -559,8 +560,9 @@ const pendingThenRouted = async (harness: OperationsHarness): Promise<ActionRow>
 };
 
 const assignToSecondHuman = (harness: OperationsHarness, actionId: string) =>
-  harness.financial.write((context) =>
-    insertProposalAssignment(context, {
+  harness.financial.write((context) => {
+    acceptWaitingAction(context, harness.financial.access, actionId);
+    return insertProposalAssignment(context, {
       access: harness.financial.access,
       actionId,
       actionVersion: 1,
@@ -577,8 +579,8 @@ const assignToSecondHuman = (harness: OperationsHarness, actionId: string) =>
       cause: 'proposal_accepted',
       runtimeInstanceId: runtime,
       recordedAt: iso(financialStart),
-    }),
-  );
+    });
+  });
 
 afterEach(() => {
   removeFinancialDatabases();
@@ -906,6 +908,7 @@ describe('authority proposal assignment list', () => {
       );
       await harness.financial.write((context) => {
         for (const [index, actionId] of actionIds.entries()) {
+          acceptWaitingAction(context, harness.financial.access, actionId);
           insertProposalAssignment(context, {
             access: harness.financial.access,
             actionId,
@@ -947,9 +950,11 @@ describe('authority proposal assignment list', () => {
     await withOperations(async (harness) => {
       await harness.financial.write((context) => {
         for (const index of [0, 1]) {
+          const actionId = `act_${index.toString(16).padStart(32, '0')}`;
+          acceptWaitingAction(context, harness.financial.access, actionId);
           insertProposalAssignment(context, {
             access: harness.financial.access,
-            actionId: `act_${index.toString(16).padStart(32, '0')}`,
+            actionId,
             actionVersion: 1,
             planDigest: 'a'.repeat(64),
             material: storedMaterial,
