@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Effect } from 'effect';
+import { Effect, Logger } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import {
@@ -41,6 +41,7 @@ import { VALUATION_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/aut
 import { DecimalSchema, EffectFactsSchema } from '@stendar/control/contracts';
 import {
   assessOperationAvailability,
+  disclosureDiagnosticLogger,
   type GrantAuthorization,
 } from '@stendar/control/contracts/assembly';
 import {
@@ -49,6 +50,7 @@ import {
   OperationIdSchema,
   OperationReferenceSchema,
   TraceCorrelationSchema,
+  type DisclosureDiagnostic,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import { makeCancellation } from '@stendar/control/coordination/cancellation';
@@ -217,31 +219,35 @@ const dispatch = (
   principal: VerifiedPrincipalContext,
   operationId: string,
   input: unknown,
+  diagnostics?: DisclosureDiagnostic[],
 ) => {
   const published = composition.registry.describe(OperationIdSchema.parse(operationId));
   if (published === undefined) throw new Error(`missing operation ${operationId}`);
   traceNumber += 1;
-  return Effect.runPromise(
-    composition.dispatcher.dispatch({
-      principal,
-      operation: OperationReferenceSchema.parse({
-        revision: 'operation-reference.v1',
-        kind: 'operation-reference',
-        operationId: published.operationId,
-        contractVersion: published.contractVersion,
-        inputDigest: published.inputDigest,
-        outputDigest: published.outputDigest,
-        contractDigest: published.contractDigest,
-      }),
-      input,
-      trace: TraceCorrelationSchema.parse({
-        revision: 'trace-correlation.v1',
-        kind: 'trace-correlation',
-        traceId: `trace-actions-${traceNumber}`,
-        requestId: `request-actions-${traceNumber}`,
-      }),
+  const operation = composition.dispatcher.dispatch({
+    principal,
+    operation: OperationReferenceSchema.parse({
+      revision: 'operation-reference.v1',
+      kind: 'operation-reference',
+      operationId: published.operationId,
+      contractVersion: published.contractVersion,
+      inputDigest: published.inputDigest,
+      outputDigest: published.outputDigest,
+      contractDigest: published.contractDigest,
     }),
-  );
+    input,
+    trace: TraceCorrelationSchema.parse({
+      revision: 'trace-correlation.v1',
+      kind: 'trace-correlation',
+      traceId: `trace-actions-${traceNumber}`,
+      requestId: `request-actions-${traceNumber}`,
+    }),
+  });
+  if (diagnostics === undefined) return Effect.runPromise(operation);
+  const recorder = disclosureDiagnosticLogger((entry) => {
+    diagnostics.push(entry);
+  });
+  return Effect.runPromise(operation.pipe(Effect.provide(Logger.layer([recorder]))));
 };
 
 const invoke = async <Output>(
@@ -1358,7 +1364,7 @@ describe('actions operation composition over SQLite', () => {
     });
   });
 
-  it("refuses the restart-hold clear and leaves the hold set when the owner's authority changes after the dispatcher admitted the grant and before the clear commits", async () => {
+  it("refuses the restart-hold clear and its retry when the owner's authority changes before commit", async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
       const wired = compose(harness);
@@ -1378,18 +1384,28 @@ describe('actions operation composition over SQLite', () => {
         return decision;
       };
 
-      const refused = await dispatch(
-        compose(harness, undefined, ownerDecisionsFromTheDatabase),
-        human,
-        'action.restart-hold.clear',
-        { expectedVersion: 1 },
-      );
+      const composition = compose(harness, undefined, ownerDecisionsFromTheDatabase);
+      const diagnostics: DisclosureDiagnostic[] = [];
+      const clear = () =>
+        dispatch(
+          composition,
+          human,
+          'action.restart-hold.clear',
+          { expectedVersion: 1 },
+          diagnostics,
+        );
 
-      expect(refused).toMatchObject({
-        kind: 'invocation-rejected',
-        code: 'OPERATION_UNAVAILABLE',
-      });
-      expect(JSON.stringify(refused)).toContain('authority-stale');
+      for (const attempt of [1, 2]) {
+        expect(await clear()).toMatchObject({
+          kind: 'invocation-rejected',
+          code: 'OPERATION_UNAVAILABLE',
+          fieldIssues: [
+            { path: ['operation'], message: matching.stringContaining('authority-stale') },
+          ],
+        });
+        expect(admissions).toBe(attempt);
+        expect(diagnostics).toEqual([]);
+      }
       expect(await invoke(wired, human, actionRestartHoldReadContract, {})).toMatchObject({
         held: true,
         version: 1,
