@@ -10,9 +10,9 @@ import {
   counted,
   escaped,
   fitsLaidOut,
-  inFull,
   joined,
   literal,
+  shownRowOn,
   token,
   type TermsText,
   type TerminalScreen,
@@ -43,10 +43,13 @@ const lastEcho = `${offerPrompt}${confirmationPhrase}`;
 const fitsWith = (rows: readonly TermsText[], prompt: string, screen: TerminalScreen): boolean =>
   fitsLaidOut([...rows, '', prompt], screen);
 
-const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => [
+const termsRows = (
+  terms: UnrestrictedAssociationTerms,
+  screen: TerminalScreen,
+): readonly TermsText[] => [
   literal('Unrestricted owner association'),
   joined(literal('Agent: '), token(terms.agentId)),
-  joined(literal('Agent name: '), inFull(terms.agentDisplayName)),
+  shownRowOn(screen, literal('Agent name: '), terms.agentDisplayName),
   joined(literal('Credential: '), token(terms.credentialId)),
   joined(literal('Credential issued: '), escaped(terms.credentialIssuedAt)),
   joined(
@@ -73,7 +76,7 @@ const offerScreens = (
   terms: UnrestrictedAssociationTerms,
   screen: TerminalScreen,
 ): SummaryScreens | 'terminal-too-small' => {
-  const rows = brokenRows(termsRows(terms), screen);
+  const rows = brokenRows(termsRows(terms, screen), screen);
   let lastFirst = rows.length;
   while (lastFirst > 0 && fitsWith(rows.slice(lastFirst - 1), lastEcho, screen)) {
     lastFirst -= 1;
