@@ -491,6 +491,7 @@ describe('workflow security and required CI contracts', () => {
 
   const compilerCacheJobs = [
     'pull-request-unit-tests',
+    'cli-mutation-dry-run',
     'static-analysis',
     'build-test',
     'verify-stendar',
@@ -1359,6 +1360,7 @@ describe('workflow security and required CI contracts', () => {
         'pull-request-model',
         'review-plan',
         'integration-test',
+        'cli-mutation-dry-run',
         'verify-stendar',
         'release-installed',
       ]),
@@ -1367,7 +1369,7 @@ describe('workflow security and required CI contracts', () => {
     expect(job(workflow('ci.yml'), 'pull-request-checks')).toContain('name: Pull request checks');
   });
 
-  it('requires explicit success from every fast job and both merge-group jobs', () => {
+  it('requires explicit success from every fast job and every merge-group job', () => {
     const [step] = jobSteps('pull-request-checks');
     const fast = {
       STATIC_RESULT: 'success',
@@ -1384,6 +1386,7 @@ describe('workflow security and required CI contracts', () => {
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
       BOOTSTRAP: '${{ needs.review-plan.outputs.bootstrap }}',
       INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
+      MUTATION_DRY_RUN_RESULT: '${{ needs.cli-mutation-dry-run.result }}',
       SOURCE_VERIFIER_RESULT: '${{ needs.verify-stendar.result }}',
       PLAN_RESULT: '${{ needs.review-plan.result }}',
       INSTALLED_REQUIRED: '${{ needs.review-plan.outputs.installed_release }}',
@@ -1398,6 +1401,7 @@ describe('workflow security and required CI contracts', () => {
           GITHUB_EVENT_NAME: event,
           GITHUB_STEP_SUMMARY: '/dev/null',
           INTEGRATION_RESULT: 'success',
+          MUTATION_DRY_RUN_RESULT: 'success',
           SOURCE_VERIFIER_RESULT: 'success',
           INSTALLED_REQUIRED: 'false',
           MODEL_RESULT: 'skipped',
@@ -1409,7 +1413,11 @@ describe('workflow security and required CI contracts', () => {
       }).status;
 
     expect(
-      status('pull_request', { INTEGRATION_RESULT: 'skipped', SOURCE_VERIFIER_RESULT: 'skipped' }),
+      status('pull_request', {
+        INTEGRATION_RESULT: 'skipped',
+        MUTATION_DRY_RUN_RESULT: 'skipped',
+        SOURCE_VERIFIER_RESULT: 'skipped',
+      }),
     ).toBe(0);
     expect(status('merge_group')).toBe(0);
     for (const event of ['pull_request', 'merge_group']) {
@@ -1444,7 +1452,11 @@ describe('workflow security and required CI contracts', () => {
       expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: result })).toBe(
         1,
       );
-      for (const name of ['INTEGRATION_RESULT', 'SOURCE_VERIFIER_RESULT']) {
+      for (const name of [
+        'INTEGRATION_RESULT',
+        'MUTATION_DRY_RUN_RESULT',
+        'SOURCE_VERIFIER_RESULT',
+      ]) {
         expect(
           status('merge_group', { [name]: result }),
           `${name} = ${JSON.stringify(result)}`,
@@ -1522,6 +1534,30 @@ describe('workflow security and required CI contracts', () => {
     expect(run?.env?.[sliceSetting]).toBe('${{ matrix.slice }}');
     expect(run?.['timeout-minutes']).toBe('${{ matrix.run-minutes }}');
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
+  });
+
+  it('runs the CLI tests in the mutation setup in every merge group, in shards that cover the whole set and can neither be skipped nor ignored', () => {
+    const definition = parsedWorkflow('ci.yml').jobs['cli-mutation-dry-run'];
+    const steps = jobSteps('cli-mutation-dry-run');
+    const command =
+      'node scripts/ci/mutation/dry-run-cli-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}';
+    const run = steps.find((step) => step.run === command);
+    const { shard } = Schema.decodeUnknownSync(
+      Schema.Struct({ matrix: Schema.Struct({ shard: Schema.Array(Schema.String) }) }),
+    )(definition?.strategy).matrix;
+
+    expect(definition?.if).toBe("github.event_name == 'merge_group'");
+    expect(definition?.needs).toBeUndefined();
+    expect(definition?.env?.STENDAR_TEST_LANE).toBe('ubuntu-latest');
+    expect(shard).toEqual(shard.map((_, index) => `${String(index + 1)}/${String(shard.length)}`));
+    expect(shard.length).toBeGreaterThan(0);
+    expect(run).toBeDefined();
+    expect(run?.if).toBeUndefined();
+    expect(run?.['continue-on-error'] ?? false).toBe(false);
+    expect(definition?.['continue-on-error'] ?? false).toBe(false);
+    expect(mutationSlices.get(String(run?.env?.[sliceSetting]))?.tests).toEqual([
+      'interfaces/cli/tests/*.test.ts',
+    ]);
   });
 
   it('splits a mutated file across slices into line ranges that cover it once, from its first line to its last, and never also mutates it whole', () => {

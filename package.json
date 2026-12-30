@@ -105,6 +105,8 @@
       ".": {
         "entry": [
           "formal/conformance/generate.ts",
+          "scripts/ci/mutation/dry-run-reporter.ts",
+          "scripts/ci/mutation/dry-run.config.ts",
           "scripts/ci/mutation/vitest.config.ts",
           "scripts/ci/review-delivery.ts",
           "scripts/ci/sea-addon-probe-program.ts"
