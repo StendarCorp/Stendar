@@ -539,7 +539,7 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
-  it('stop whose repeat the daemon answers with needs_new_stop says that the scope is not stopped, and exits 2', async () => {
+  it('stop whose repeat the daemon answers with needs_new_stop says that no stop is in force at the scope, and exits 2', async () => {
     const lifted = { kind: 'needs_new_stop', scopeKey: 'global' };
     const refused = world(() => lifted);
 
@@ -548,7 +548,7 @@ describe('stendar emergency stop and resume durability', () => {
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(lifted));
     expect(result.stderr).toBe(
-      'Stendar had already taken this stop, and scope global was resumed since. This run changed nothing, and the scope is not stopped. Each run of stendar emergency stop sends a new stop. See the active stops with:\n  stendar emergency list\n',
+      'Stendar had already taken this stop, and scope global was resumed since. This run changed nothing, and no stop is in force at that scope itself. Each run of stendar emergency stop sends a new stop. See the active stops with:\n  stendar emergency list\n',
     );
   });
 
