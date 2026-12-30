@@ -77,7 +77,6 @@ export interface FixtureResponse {
 }
 
 export interface FixtureDaemon extends VerificationDaemon {
-  readonly readyAtMilliseconds: number;
   readonly responses: FixtureResponse[];
 }
 
@@ -134,7 +133,7 @@ export const startFixtureDaemon = async (input: {
     coinbaseConfiguration: input.coinbaseConfiguration,
     entry: 'built',
   });
-  return { ...daemon, readyAtMilliseconds: Date.now(), responses: [] };
+  return { ...daemon, responses: [] };
 };
 
 const recoveryHoldBootstrap = [
@@ -253,7 +252,6 @@ export const launchFixtureDaemonWithRecoveryHold = (input: {
     (daemon): FixtureDaemon => ({
       ...daemon,
       responses: [],
-      readyAtMilliseconds: Date.now(),
     }),
   );
   void ready.catch(() => undefined);
@@ -429,13 +427,10 @@ const trustedClockPollMilliseconds = 500;
 const trustedClockMarginMilliseconds = 30_000;
 
 const waitForTrustedClock = async (
-  daemon: FixtureDaemon,
   readStatus: () => Promise<Readonly<Record<string, unknown>>>,
 ): Promise<void> => {
   const deadline =
-    daemon.readyAtMilliseconds +
-    TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS +
-    trustedClockMarginMilliseconds;
+    Date.now() + TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS + trustedClockMarginMilliseconds;
   for (;;) {
     const status = await readStatus();
     if (status.clock === 'trusted') return;
@@ -447,12 +442,12 @@ const waitForTrustedClock = async (
 };
 
 export const waitForTrustedTime = (daemon: FixtureDaemon, human: HumanSession): Promise<void> =>
-  waitForTrustedClock(daemon, () =>
+  waitForTrustedClock(() =>
     invokeAsHuman({ daemon, human, operationId: 'lifecycle.status', operationInput: {} }),
   );
 
 export const waitForTrustedTimeAsAgent = (daemon: FixtureDaemon, secret: string): Promise<void> =>
-  waitForTrustedClock(daemon, () =>
+  waitForTrustedClock(() =>
     invokeAsAgent({ daemon, secret, operationId: 'lifecycle.status', operationInput: {} }),
   );
 
