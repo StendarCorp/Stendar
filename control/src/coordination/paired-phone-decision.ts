@@ -119,6 +119,7 @@ export type PhoneStopped =
       readonly coversUnlistedActions: boolean;
     }
   | { readonly kind: 'already_stopped' }
+  | { readonly kind: 'stale' }
   | { readonly kind: PhoneSurfaceRefusal };
 
 export interface PairedPhoneDecisionPrograms {
@@ -676,6 +677,7 @@ export const makePairedPhoneDecisionPrograms = (
         idempotencyKey: key,
         callerRequestId: key,
       });
+      if (stopped.kind === 'needs_new_stop') return refusal('stale');
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
       return stopped.replayed
         ? { kind: 'already_stopped' as const }

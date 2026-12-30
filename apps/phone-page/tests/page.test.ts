@@ -1026,7 +1026,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await buttonLabels(harness.page)).toContain('Try again');
   }, 60_000);
 
-  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once and says it already had', async (context) => {
+  it('sends a new stop when the person retries one whose answer never came, so Stendar is stopped whatever happened since', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -1043,16 +1043,14 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Connected');
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
-    await harness.page.waitForText(
-      'Stendar is stopped. It had already taken this stop, so it cancelled nothing more.',
-    );
+    await harness.page.waitForText('Stendar is stopped. It had nothing to cancel.');
 
     const stopIds = harness.stendar
       .requests()
       .flatMap((request) => (request.type === 'emergency-stop' ? [request.stopId] : []));
     expect(stopIds).toHaveLength(2);
-    expect(new Set(stopIds).size).toBe(1);
-    expect(harness.stendar.stops()).toBe(1);
+    expect(new Set(stopIds).size).toBe(2);
+    expect(harness.stendar.stops()).toBe(2);
   }, 60_000);
 
   it('says that Stendar could not list the waiting proposals when Stendar refuses the list', async (context) => {

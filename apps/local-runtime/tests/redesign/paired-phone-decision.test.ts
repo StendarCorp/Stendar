@@ -1536,7 +1536,7 @@ describe('stopping from a paired phone', () => {
     expect(result.action.record.state).toBe('cancelled');
   });
 
-  it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
+  it('stops nothing on a stop id the person already resumed, and says that it is out of date', async () => {
     const result = await withHarness(async (harness) => {
       const repeated = stopId();
       const request = { channelId: harness.channelId, stopId: repeated };
@@ -1558,13 +1558,9 @@ describe('stopping from a paired phone', () => {
     });
 
     expect(result.first).toMatchObject({ kind: 'stopped' });
-    expect(result.again).toEqual({
-      kind: 'stopped',
-      cancelledActionIds: [result.waiting.record.id],
-      coversUnlistedActions: false,
-    });
-    expect(result.waiting.record.state).toBe('cancelled');
-    expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume', 'stop']);
+    expect(result.again).toEqual({ kind: 'stale' });
+    expect(result.waiting.record.state).toBe('awaiting_approval');
+    expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume']);
   });
 
   it('refuses the stop of a phone revoked after its request was read, writing no restriction', async () => {

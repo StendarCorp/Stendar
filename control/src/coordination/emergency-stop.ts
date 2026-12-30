@@ -12,6 +12,7 @@ import {
 import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
   EmergencyScopeSchema,
+  emergencyScopeKey,
   type EmergencyPrincipal,
   type EmergencyScope,
 } from '../authority/emergency/index.js';
@@ -58,6 +59,7 @@ export type EmergencyStopResult =
       readonly coversUnlistedActions: null;
       readonly replayed: true;
     }
+  | { readonly kind: 'needs_new_stop'; readonly scopeKey: string }
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'unknown' }
   | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' };
@@ -133,17 +135,16 @@ const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopR
       return null;
     case 'bound-to-other-scope':
       return idempotencyMismatch;
-    case 'recorded':
-      return use.restriction.idempotency.operationContractDigest ===
-        step.request.operationContractDigest
-        ? {
-            kind: 'stopped',
-            restriction: use.restriction,
-            cancelledActionIds: null,
-            coversUnlistedActions: null,
-            replayed: true,
-          }
-        : idempotencyMismatch;
+    case 'in-force':
+      return {
+        kind: 'stopped',
+        restriction: use.restriction,
+        cancelledActionIds: null,
+        coversUnlistedActions: null,
+        replayed: true,
+      };
+    case 'lifted':
+      return { kind: 'needs_new_stop', scopeKey: emergencyScopeKey(step.scope) };
     default: {
       const unreachable: never = use;
       throw new TypeError(`unknown stop key use ${String(unreachable)}`);
