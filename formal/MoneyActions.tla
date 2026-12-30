@@ -428,7 +428,7 @@ EndWith(a, s) ==
 DeadlineOrStop(a) ==
   CASE ~planLive[a] -> "plan_stale"
     [] cov[a] = "human" /\ ~apprLive[a] -> "cancelled"
-    [] Held(a) -> "cancelled"
+    [] Held(a) -> "held"
     [] OTHER -> "none"
 
 StartCoverage(a) ==
@@ -447,6 +447,7 @@ StartCaps(c) == IF c = "grant" THEN {"grant", "budget", "control"}
 
 Start(a) ==
   /\ st[a] = "scheduled" /\ proc[a] = "idle" /\ claim[a] # gen
+  /\ DeadlineOrStop(a) # "held"
   /\ LET early == DeadlineOrStop(a) IN
      IF early # "none" THEN
        /\ EndWith(a, early)
@@ -548,6 +549,13 @@ Commit(a) ==
               /\ step' = <<"Commit", a, "ended">>
               /\ Emit({<<"action.execution.ended", a>>})
               /\ UNCHANGED <<cov, sub, attOpen, charged>>
+         [] r = "held" ->
+              /\ ReleaseAll(a)
+              /\ claim' = [claim EXCEPT ![a] = 0]
+              /\ proc' = [proc EXCEPT ![a] = "idle"]
+              /\ step' = <<"Commit", a, "held">>
+              /\ Emit({<<"action.execution.released", a>>})
+              /\ UNCHANGED <<st, cov, sub, attOpen, charged>>
          [] r = "restart" ->
               /\ cov' = [cov EXCEPT ![a] = "pending"]
               /\ ReleaseAll(a)

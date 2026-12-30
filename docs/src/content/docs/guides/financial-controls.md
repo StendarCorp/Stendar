@@ -263,11 +263,11 @@ To stop all work in the installation that has no submission attempt, run this co
 stendar emergency stop --scope global
 ```
 
-The stop cancels every action in its scope that has no submission attempt. The answer names up to 100 of them in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the stop cancelled more actions than the list shows.
+The stop holds every action in its scope that has no submission attempt, so none of them can start, also after a resume. Stendar then cancels them. The answer names up to 100 that it has cancelled in `cancelledActionIds`. When `coversUnlistedActions` is `true`, the list can be incomplete, and the daemon goes on cancelling what the stop holds. Until then, `stendar actions show <id>` prints the blocker `EMERGENCY_STOP` for such an action. To trade on it again, make a new proposal once no stop covers it.
 
-Each successful run of the CLI command sends a fresh key and records a new stop. Its answer covers only the actions that run cancelled. When Stendar returns a recorded stop for the same `idempotencyKey` with `replayed: true`, both fields are `null`.
+Each successful run of the CLI command sends a fresh key and records a new stop. Its answer names only cancelled actions that this stop covers, including any that the daemon cancelled in the meantime. When Stendar returns a recorded stop for the same `idempotencyKey` with `replayed: true`, both fields are `null`.
 
-The audit log holds one `action.execution.ended` record for each cancelled action. `stendar audit read` lists these records without their evidence. To see which stop cancelled an action, log in and run `stendar audit export`. In the exported file, the record's evidence holds the `actionId` and the stop's `restrictionId`.
+The audit log holds one `action.execution.ended` record for each cancelled action. `stendar audit read` lists these records without their evidence. To see which stop cancelled an action, log in and run `stendar audit export`. In the exported file, the record's evidence holds the `actionId` and the stop's `restrictionId`. If an earlier stop holds the action too, the record can name that stop.
 
 Check the stop with `stendar emergency list`. Review [orders that can still settle](/guides/live-controls/#what-an-orders-record-proves) and check your exchange. Do not repeat an order while its outcome is uncertain.
 
@@ -279,7 +279,9 @@ After resolving the cause, log in as the installation owner. Run `stendar emerge
 stendar emergency resume --scope global
 ```
 
-Resuming leaves cancelled work cancelled. Other stops stay in effect.
+Resuming leaves cancelled work cancelled. An action that a stop holds and that is still open cannot start after the resume either: `stendar actions show <id>` prints the blocker `EMERGENCY_STOP`, and `stendar proposals list` leaves it out. If you answer an older card, button or prompt for it, Stendar refuses an approval. The refusal usually says that a stop holds it, but it can give another reason. Make a new proposal instead. Other stops stay in effect.
+
+If the daemon cannot read a record it needs to check for a stop, it does not start, approve or offer the actions that the record concerns. `stendar actions list` still shows them, with the blocker `EMERGENCY_STOP_UNKNOWN`. You can still cancel an action.
 
 ### Limit emergency authority
 

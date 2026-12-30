@@ -29,7 +29,12 @@ import {
   type TransactionContext,
 } from '../../resources/index.js';
 import { readActiveRouteForSelector } from '../assembly.js';
-import { requireNotStopped, type NotStopped } from '../emergency/assembly.js';
+import {
+  isSurelyFree,
+  requireNotStopped,
+  stopQuestion,
+  type NotStopped,
+} from '../emergency/assembly.js';
 import {
   MESSAGING_REFERENCE_CHANNEL_KINDS,
   MessagingChannelIdSchema,
@@ -1028,31 +1033,41 @@ export const listActiveProposalAssignmentsForHuman = (
   ) {
     return { kind: 'invalid-request' };
   }
-  let position: PositionCursor | null = null;
+  let position: Omit<PositionCursor, 'human'> | null = null;
   if (input.cursor !== null) {
     const decoded = decodePosition(input.cursor, input.humanId);
     if (decoded.kind === 'invalid') return { kind: 'invalid-request' };
     position = decoded.position;
   }
-  const rows = input.access.queryRows(
-    context,
-    `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND (? IS NULL OR assigned_at < ? OR (assigned_at = ? AND action_id < ?)) ORDER BY assigned_at DESC, action_id DESC LIMIT ?`,
-    [
-      input.humanId,
-      position?.assignedAt ?? null,
-      position?.assignedAt ?? null,
-      position?.assignedAt ?? null,
-      position?.actionId ?? null,
-      input.limit + 1,
-    ],
-  );
-  const proposals = rows.upTo(input.limit).map((row) => listedAssignment(parseRecord(row)));
+  const question = stopQuestion(context, input.access);
+  const free: ProposalAssignmentRecord[] = [];
+  let size = input.limit + 1;
+  do {
+    const waiting = input.access
+      .queryRows(
+        context,
+        `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND (? IS NULL OR assigned_at < ? OR (assigned_at = ? AND action_id < ?)) ORDER BY assigned_at DESC, action_id DESC LIMIT ?`,
+        [
+          input.humanId,
+          position?.assignedAt ?? null,
+          position?.assignedAt ?? null,
+          position?.assignedAt ?? null,
+          position?.actionId ?? null,
+          size,
+        ],
+      )
+      .map(parseRecord);
+    free.push(...waiting.filter(({ actionId }) => isSurelyFree(question(actionId))));
+    position = waiting.length < size ? null : (waiting.at(-1) ?? null);
+    size = PROPOSAL_ASSIGNMENT_LIST_MAXIMUM_LIMIT;
+  } while (free.length <= input.limit && position !== null);
+  const proposals = free.slice(0, input.limit).map(listedAssignment);
   const last = proposals.at(-1);
   return {
     kind: 'listed',
     proposals,
     nextCursor:
-      rows.length > input.limit && last !== undefined
+      free.length > input.limit && last !== undefined
         ? encodeOpaque({
             actionId: last.actionId,
             assignedAt: last.assignedAt,

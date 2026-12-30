@@ -446,7 +446,7 @@ describe('financial authority operations over the coordination programs and SQLi
       { waiting: 100, coversUnlistedActions: false },
       { waiting: 101, coversUnlistedActions: true },
     ])(
-      'cancels all $waiting waiting actions, names at most 100 of them, and says whether it covered more',
+      'with $waiting waiting actions, names the at most 100 that it cancelled, and says whether it covered more',
       async ({ waiting, coversUnlistedActions }) => {
         await withOperations(async ({ financial, invoke }) => {
           await seedAgentInWorkspace(financial, 'agent-1', 'default');
@@ -459,12 +459,12 @@ describe('financial authority operations over the coordination programs and SQLi
           );
 
           const cancelled = await financial.query(
-            "SELECT id FROM stendar_actions_records WHERE state = 'cancelled' ORDER BY id",
+            "SELECT id FROM stendar_actions_records WHERE state = 'cancelled' ORDER BY rowid DESC",
           );
-          expect(cancelled).toHaveLength(waiting);
+          expect(cancelled).toHaveLength(100);
           expect(answer).toMatchObject({
             kind: 'stopped',
-            cancelledActionIds: cancelled.slice(0, 100).map((row) => row.id),
+            cancelledActionIds: cancelled.map((row) => row.id),
             coversUnlistedActions,
           });
         });

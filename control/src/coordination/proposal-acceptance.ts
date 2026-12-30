@@ -7,6 +7,7 @@ import {
   readActionForPlan,
   readActionForPrincipal,
   readStoredPlanForPrincipal,
+  showingStop,
   transitionAction,
   type ActionInitialState,
   type ActionRow,
@@ -435,7 +436,8 @@ const replayedAction = (
   if (read.kind !== 'visible') {
     throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: input.idempotencyKey });
   }
-  return { kind: 'accepted', action: read.action, replayed: true };
+  const action = showingStop(context, input.dependencies.access)(read.action);
+  return { kind: 'accepted', action, replayed: true };
 };
 
 const boundKeyAnswer = (
@@ -519,7 +521,8 @@ const acceptOnContext = (
   const existing = readActionForPlan(context, { access, principal, planId: plan.id });
   if (existing !== null) {
     bindKey(existing);
-    return { kind: 'accepted', action: existing, replayed: true };
+    const action = showingStop(context, access)(existing);
+    return { kind: 'accepted', action, replayed: true };
   }
   if (Date.parse(plan.validUntil) <= input.nowMilliseconds) {
     return { kind: 'rejected', reason: 'plan-expired' };

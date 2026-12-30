@@ -130,7 +130,7 @@ const directRisks = {
     'control/src/actions/**/*.ts',
     'control/src/contracts/operation-contract.ts',
     'harness/connections/src/idempotency.ts',
-    'control/src/coordination/{action-worker,cancellation,commitment,execution-start,expiry,financial-support,outcome-recording,plan-storage,reconciliation,restart-classification}.ts',
+    'control/src/coordination/{action-worker,cancellation,commitment,execution-start,expiry,financial-support,outcome-recording,plan-storage,reconciliation,restart-classification,stopped-work}.ts',
     'features/exchange/src/{assembly,binding,decision-material,execution-port,interpretation,operations}.ts',
     'features/exchange/src/bindings/**/*.ts',
     'sdk/provider-*/src/{index,assembly,order-submission,trade-client,execution}.ts',

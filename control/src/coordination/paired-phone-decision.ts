@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
 import { readActionRow, readStoredPlan, type ActionRow } from '../actions/assembly.js';
+import { stopHolding } from '../authority/emergency/assembly.js';
 import {
   consumePairedPhoneChallenge,
   dropStalePairedPhoneChallenges,
@@ -78,7 +79,11 @@ export type PhoneRegistrationRefusal = PhoneSurfaceRefusal | 'passkey_already_re
 
 export type PhonePasskeyRefusal = PhoneRegistrationRefusal | 'challenge_rejected';
 
-export type PhoneDecisionRefusal = PhoneProposalRefusal | 'passkey_missing' | 'clock_uncertain';
+export type PhoneDecisionRefusal =
+  | PhoneProposalRefusal
+  | 'passkey_missing'
+  | 'clock_uncertain'
+  | 'emergency_stop';
 
 export type PhoneDecideRefusal = PhoneDecisionRefusal | 'challenge_rejected';
 
@@ -108,7 +113,11 @@ export type PhoneDecided =
   | { readonly kind: 'assertion_rejected'; readonly reason: WebAuthnRejection };
 
 export type PhoneStopped =
-  | { readonly kind: 'stopped'; readonly cancelledActionIds: readonly string[] }
+  | {
+      readonly kind: 'stopped';
+      readonly cancelledActionIds: readonly string[];
+      readonly coversUnlistedActions: boolean;
+    }
   | { readonly kind: 'already_stopped' }
   | { readonly kind: PhoneSurfaceRefusal };
 
@@ -443,6 +452,8 @@ export const makePairedPhoneDecisionPrograms = (
             now,
           });
           if ('kind' in proposal) return proposal;
+          const hold = stopHolding(context, { access, actionId: proposal.action.record.id });
+          if (hold.kind === 'held') return refusal('emergency_stop');
           dropStalePairedPhoneChallenges(context, {
             access,
             channelId: input.channelId,
@@ -455,6 +466,7 @@ export const makePairedPhoneDecisionPrograms = (
             humanId: serving.phone.humanId,
             challenge: encodeBase64url(randomBytes(PAIRED_PHONE_CHALLENGE_BYTES)),
             binding: bindingOf(proposal, input.outcome),
+            notStopped: hold.notStopped,
             expiresAt: new Date(
               nowMilliseconds + PAIRED_PHONE_CHALLENGE_LIFETIME_MILLISECONDS,
             ).toISOString(),
@@ -586,6 +598,7 @@ export const makePairedPhoneDecisionPrograms = (
               case 'assignment_stale':
                 return refusal('stale');
               case 'emergency_stop':
+                return refusal('emergency_stop');
               case 'stop_unreadable':
               case 'policy_denied':
                 return refusal('not_allowed');
@@ -666,7 +679,11 @@ export const makePairedPhoneDecisionPrograms = (
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
       return stopped.replayed
         ? { kind: 'already_stopped' as const }
-        : { kind: 'stopped' as const, cancelledActionIds: stopped.cancelledActionIds };
+        : {
+            kind: 'stopped' as const,
+            cancelledActionIds: stopped.cancelledActionIds,
+            coversUnlistedActions: stopped.coversUnlistedActions,
+          };
     });
 
   return {

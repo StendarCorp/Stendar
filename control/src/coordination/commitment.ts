@@ -41,6 +41,7 @@ import {
   exhaustedLimitBlocker,
   hasRoom,
   executionAudit,
+  giveBackStart,
   policyDeniedEnding,
   proposerSubject,
   withdrawnBlocker,
@@ -85,6 +86,7 @@ export type CommitmentResult =
       readonly access: ActionScopedAccess;
     }
   | { readonly kind: 'restart_execution'; readonly action: ActionRow }
+  | { readonly kind: 'held' }
   | BlockedExecution
   | EndedExecution
   | ClaimRefusal
@@ -218,7 +220,7 @@ type SubmissionAuthority =
       readonly notStopped: NotStopped;
     }
   | { readonly kind: 'ended'; readonly ending: ExecutionEnding }
-  | { readonly kind: 'restart' }
+  | { readonly kind: 'restart' | 'held' }
   | { readonly kind: 'blocked'; readonly blocker: NonNullable<ActionRow['blocker']> };
 
 const restartAuthority = { kind: 'restart' } as const satisfies SubmissionAuthority;
@@ -232,7 +234,7 @@ const checkSubmissionAuthority = (
   const actionId = action.record.id;
   const facts = plan.effectFacts;
   const early = deadlineOrStopEnding(context, step);
-  if (early.kind === 'ended') return early;
+  if (early.kind !== 'clear') return early;
   const coverage = checkCoverage(context, step);
   if (coverage.kind === 'restart') return restartAuthority;
   const { evaluation, document } = evaluateCurrentPolicy(context, {
@@ -310,6 +312,9 @@ const commitOnContext = (
   switch (authority.kind) {
     case 'ended':
       return endAction(context, step, authority.ending);
+    case 'held':
+      giveBackStart(context, step, actionId);
+      return { kind: 'held' };
     case 'restart':
       return restartExecution(context, step, current.claim);
     case 'blocked':

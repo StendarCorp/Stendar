@@ -1,8 +1,8 @@
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { Buffer } from 'node:buffer';
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Effect, Fiber } from 'effect';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
 import { readActiveProposalAssignment } from '@stendar/control/authority/proposals/assembly';
@@ -98,6 +98,8 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { refuseEnding } from '../../../../control/tests/support/held-work-fixtures.js';
+import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
   damageStopFacts,
   restrictionsTable,
@@ -1140,7 +1142,8 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
       );
       await resumeEverything(harness);
       const action = await harness.propose('unreadable');
-      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      const approval = await openDecision(harness, { action, outcome: 'approve' });
+      const rejection = await openDecision(harness, { action, outcome: 'reject' });
       await damageStopFacts(
         harness.financial,
         `UPDATE ${restrictionsTable} SET actor_id = '' WHERE sequence = 1`,
@@ -1148,9 +1151,9 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
       );
 
       return {
-        approved: await confirm(harness, { ...challenge }),
+        approved: await confirm(harness, { ...approval }),
         waiting: await actionOf(harness, action),
-        rejected: await decide(harness, { action, outcome: 'reject' }),
+        rejected: await confirm(harness, { ...rejection }),
         action: await actionOf(harness, action),
       };
     });
@@ -1159,6 +1162,31 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
     expect(result.waiting.record.state).toBe('awaiting_approval');
     expect(result.rejected).toMatchObject({ kind: 'decided', outcome: 'rejected' });
     expect(result.action.record.state).toBe('denied');
+  });
+
+  it('opens no decision on a proposal that a stop holds, and names the stop on one that was open, also after the resume', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const action = await harness.propose('held');
+      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      await holdWaitingWork(harness.financial);
+
+      return {
+        begun: [
+          await beginDecision(harness, { action, outcome: 'approve' }),
+          await beginDecision(harness, { action, outcome: 'reject' }),
+        ],
+        decided: await confirm(harness, { ...challenge }),
+        decision: await decisionOf(harness, action),
+      };
+    });
+
+    expect(result).toEqual({
+      begun: [{ kind: 'emergency_stop' }, { kind: 'emergency_stop' }],
+      decided: { kind: 'emergency_stop' },
+      decision: null,
+    });
   });
 
   it('refuses every decision from a revoked phone', async () => {
@@ -1470,6 +1498,21 @@ describe('registering the passkey of a paired phone', () => {
 });
 
 describe('stopping from a paired phone', () => {
+  it('says that more may wait when it could not cancel all of it', async () => {
+    const stopped = await withHarness(async (harness) => {
+      await refuseEnding(harness.financial, await harness.propose('refused'));
+      return run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+    });
+
+    expect(stopped).toEqual({
+      kind: 'stopped',
+      cancelledActionIds: [],
+      coversUnlistedActions: true,
+    });
+  });
+
   it('stops everything on the phone key alone: no passkey, and settings that offer no decision', async () => {
     const result = await withHarness(async (harness) => {
       await harness.settings(decisionSettings({ kind: 'notify' }));
@@ -1488,6 +1531,7 @@ describe('stopping from a paired phone', () => {
     expect(result.stopped).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.action.record.id],
+      coversUnlistedActions: false,
     });
     expect(result.action.record.state).toBe('cancelled');
   });
@@ -1517,6 +1561,7 @@ describe('stopping from a paired phone', () => {
     expect(result.again).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.waiting.record.id],
+      coversUnlistedActions: false,
     });
     expect(result.waiting.record.state).toBe('cancelled');
     expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume', 'stop']);
@@ -1685,6 +1730,29 @@ describe('what a paired phone may decide on a waiting proposal', () => {
     if (read.kind !== 'read') throw new Error(`expected a read ${read.kind}`);
     return read.value;
   };
+
+  it('leaves a proposal that a stop holds out of the list and names the stop when it is opened, also after the resume, and shows a new one', async () => {
+    const result = await withHarness(async (harness) => {
+      const { channelId, phones } = harness;
+      const held = await harness.propose('held');
+      await holdWaitingWork(harness.financial);
+      const fresh = await harness.propose('fresh');
+      const read = ({ record }: ActionRow) =>
+        run(phones.readDecisionMaterial({ channelId, actionId: record.id }));
+      return {
+        freshId: fresh.record.id,
+        listed: await run(phones.listWaitingProposals({ channelId })),
+        held: await read(held),
+        fresh: await read(fresh),
+      };
+    });
+
+    expect(result).toMatchObject({
+      listed: { kind: 'read', value: [{ actionId: result.freshId }] },
+      held: { kind: 'emergency-stop' },
+      fresh: { kind: 'read' },
+    });
+  });
 
   it('offers what the settings allow, so a phone that only notifies is offered nothing', async () => {
     const result = await withHarness(async (harness) => {
@@ -2022,6 +2090,59 @@ describe('pushing to a paired phone when a proposal starts waiting', () => {
         evidence: matching.objectContaining({ reason: 'push_service_refused' }),
       },
     ]);
+  });
+
+  it('answers no phone and pushes nothing while a stop cannot be read, and keeps trying until it can be read again', async () => {
+    const receiver = pushReceiver();
+    const result = await withPush([], async ({ harness, service, start, turn }) => {
+      const { channelId, phones, financial } = harness;
+      const warnings: string[] = [];
+      const push = start({
+        logWarning: (warning) => {
+          warnings.push(warning);
+        },
+      });
+      await run(harness.decisions.stopFromPhone({ channelId, stopId: stopId() }));
+      await resumeEverything(harness);
+      await harness.settings(decisionSettings({ kind: 'reject' }));
+      await turn(receiver.subscription());
+      await run(push.pass);
+      const action = await harness.propose('waiting');
+      const nameStopper = (actor: string) =>
+        damageStopFacts(
+          financial,
+          `UPDATE ${restrictionsTable} SET actor_id = ? WHERE sequence = 1`,
+          [actor],
+        );
+      await nameStopper('');
+      const failureOf = <A, E>(program: Effect.Effect<A, E>) => run(Effect.flip(program));
+      const failures = [
+        await failureOf(phones.listWaitingProposals({ channelId })),
+        await failureOf(phones.readDecisionMaterial({ channelId, actionId: action.record.id })),
+        await failureOf(
+          harness.decisions.beginDecision({
+            channelId,
+            actionId: action.record.id,
+            outcome: 'reject',
+          }),
+        ),
+      ];
+      const loop = Effect.runFork(push.run);
+      await vi.waitFor(() => expect(warnings).toHaveLength(1), { timeout: 10_000 });
+      const pushedMeanwhile = service.sent.length;
+      await nameStopper(enrolledHuman);
+      await vi.waitFor(() => expect(service.sent).toHaveLength(1), { timeout: 10_000 });
+      await run(Fiber.interrupt(loop));
+      return { failures, pushedMeanwhile, warning: warnings[0] };
+    });
+
+    expect(result).toEqual({
+      failures: Array.from({ length: 3 }, (): unknown =>
+        matching.objectContaining({ _tag: 'StorageTransactionError', kind: 'operation-failed' }),
+      ),
+      pushedMeanwhile: 0,
+      warning: matching.stringContaining('the next pass retries'),
+    });
   });
 
   it('waits before trying a failed push again instead of sending on every pass', async () => {

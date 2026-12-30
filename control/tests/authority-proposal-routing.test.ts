@@ -27,9 +27,11 @@ import {
 } from '@stendar/control/authority/proposals/assembly';
 import { EffectFactsSchema } from '@stendar/control/contracts';
 import { humanId } from '@stendar/control/identity';
+import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { acceptWaitingAction, createStopTables } from './support/stop-check.js';
 import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
@@ -92,9 +94,11 @@ const withAuthority = async <A>(operation: (authority: Authority) => Promise<A>)
               ...IDENTITY_PERSISTENCE_DEFINITIONS,
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
+              ...ACTIONS_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
             access.execute(
               context,
               "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('human-1', 'Avery', 'active', 3, '2026-09-23T00:00:00.000Z')",
@@ -193,9 +197,11 @@ const assign = (
   { resource, access }: Authority,
   overrides?: Parameters<typeof assignmentInput>[1],
 ) =>
-  write(resource, (context) =>
-    insertProposalAssignment(context, assignmentInput(access, overrides)),
-  );
+  write(resource, (context) => {
+    const input = assignmentInput(access, overrides);
+    acceptWaitingAction(context, access, input.actionId);
+    return insertProposalAssignment(context, input);
+  });
 
 const invalidate = ({ resource, access }: Authority, actionId: string = firstActionId) =>
   write(resource, (context) =>

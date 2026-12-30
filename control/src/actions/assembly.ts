@@ -34,7 +34,12 @@ import {
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
-import { requireNotStopped, type NotStopped } from '../authority/emergency/assembly.js';
+import {
+  requireNotStopped,
+  stopBlocker,
+  stopQuestion,
+  type NotStopped,
+} from '../authority/emergency/assembly.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
 import { spendSubmissionAuthorization, type SubmissionAuthorization } from './submission-proofs.js';
 
@@ -1323,6 +1328,28 @@ export const listActionsInStates = (
 export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
 
 const expiringStates: ReadonlySet<ActionState> = new Set(EXPIRING_ACTION_STATES);
+
+const expiringActionsBefore = EXPIRING_ACTION_STATES.map(
+  (state) =>
+    `SELECT * FROM (SELECT rowid AS place, id FROM ${recordsTable} INDEXED BY stendar_actions_records_state WHERE state = '${state}' AND rowid < ? ORDER BY rowid DESC LIMIT ?)`,
+).join(' UNION ALL ');
+
+export const listExpiringActionIds = (
+  context: TransactionContext,
+  input: {
+    readonly access: ActionsPersistenceAccess;
+    readonly before: number;
+    readonly limit: number;
+  },
+): readonly { readonly place: number; readonly id: string }[] =>
+  input.access
+    .queryRows(context, `${expiringActionsBefore} ORDER BY place DESC LIMIT ?`, [
+      ...EXPIRING_ACTION_STATES.flatMap(() => [input.before, input.limit]),
+      input.limit,
+    ])
+    .map((row) =>
+      row.decode('action', ({ place, id }) => ({ place: Number(place), id: String(id) })),
+    );
 
 export const isExpiringState = (
   state: ActionState,
@@ -2638,6 +2665,14 @@ export type ActionListSnapshot =
       readonly nextCursor: ActionListCursor | null;
     };
 
+export const showingStop = (context: TransactionContext, access: ActionsPersistenceAccess) => {
+  const question = stopQuestion(context, access);
+  return (action: ActionRow): ActionRow => {
+    const answer = isExpiringState(action.record.state) ? question(action.record.id) : undefined;
+    return answer === undefined ? action : { ...action, blocker: stopBlocker(answer) };
+  };
+};
+
 export const createActionsOwner = (input: {
   readonly resource: ProductDatabaseResource;
   readonly access: ActionsPersistenceAccess;
@@ -2662,7 +2697,11 @@ export const createActionsOwner = (input: {
           access: input.access,
           actionIds: [visible.action.record.id],
         }).get(visible.action.record.id) ?? [];
-      return { kind: 'visible' as const, action: visible.action, attempts };
+      return {
+        kind: 'visible' as const,
+        action: showingStop(context, input.access)(visible.action),
+        attempts,
+      };
     });
   };
   const listSnapshot = (
@@ -2688,7 +2727,7 @@ export const createActionsOwner = (input: {
       if (listed.kind !== 'listed') return listed;
       return {
         kind: 'listed' as const,
-        actions: listed.actions,
+        actions: listed.actions.map(showingStop(context, input.access)),
         attempts: readActionAttempts(context, {
           access: input.access,
           actionIds: listed.actions.map((action) => action.record.id),
