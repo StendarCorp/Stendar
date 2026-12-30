@@ -29,7 +29,7 @@ export const filesMissingFromDryRun = (input: {
   return input.sliceFiles.filter((file) => !reported.has(file));
 };
 
-const sliceTestFiles = async (): Promise<readonly string[]> => {
+export const sliceTestFiles = async (): Promise<readonly string[]> => {
   const vitest = await createVitest('test', {
     config: 'scripts/ci/mutation/vitest.config.ts',
     root,

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { getCompileCacheDir } from 'node:module';
+import { dirname, join } from 'node:path';
 
 import {
   readHostBootIdentity,
@@ -55,7 +56,10 @@ const launch = (directory: string): number => {
 
 const creates = launcher[0] === 'setup';
 const restarts = launcher[0] === 'daemon' && launcher[1] === 'start';
-if ((!creates && !restarts) || stateDirectory === undefined) {
+if (launcher[0] === 'cache-location') {
+  const directory = getCompileCacheDir();
+  process.stdout.write(directory === undefined ? 'off' : dirname(directory));
+} else if ((!creates && !restarts) || stateDirectory === undefined) {
   process.stderr.write(`fake cli does not handle ${launcher.join(' ')}\n`);
   process.exitCode = 2;
 } else {

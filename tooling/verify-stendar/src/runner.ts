@@ -786,6 +786,7 @@ interface LaunchGroup {
 }
 
 interface GroupRun {
+  readonly cacheCli: boolean;
   readonly input: RunVerifierInput;
   readonly entrypoints: ResolvedEntrypoints;
   readonly evidenceRoot: string;
@@ -1126,6 +1127,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
       if (!ready) return { ready, daemon: daemon.current, baseUrl, context: undefined };
       const createdAdmission = admission;
       const context = createScenarioTools({
+        cacheCli: run.cacheCli,
         root: input.root,
         scratchRoot: group.scratchRoot,
         evidenceRoot: run.evidenceRoot,
@@ -1250,6 +1252,11 @@ function runProgram(
     );
     const selectedNames = new Set(selection.selected.map((scenario) => scenario.name));
     const run: GroupRun = {
+      cacheCli:
+        input.requiredEndStates !== undefined &&
+        !input.scenarioNames &&
+        selection.context === 'local' &&
+        selection.build === 'workspace',
       input,
       entrypoints,
       evidenceRoot,
