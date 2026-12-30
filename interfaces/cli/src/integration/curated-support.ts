@@ -34,6 +34,7 @@ import {
 import {
   canonicalJsonBytes,
   invocationOutcome,
+  isPostHandlerInvocationRejectionCode,
   type OperationContract,
 } from '@stendar/control/contracts';
 import {
@@ -353,6 +354,20 @@ export const validatedRefusal = (
   return (
     parsed.success && invocationOutcome(contract.resultOutcomes, parsed.data).kind === 'refused'
   );
+};
+
+export const failedAfterHandler = (operationId: string, value: unknown): boolean => {
+  const answer = record(value);
+  const refusal = answer === undefined ? undefined : runtimeRefusal(answer, operationId);
+  switch (refusal?.kind) {
+    case 'rejected':
+      return isPostHandlerInvocationRejectionCode(refusal.rejection.code);
+    case 'disclosure-failed':
+      return true;
+    case 'unavailable':
+    case undefined:
+      return false;
+  }
 };
 
 export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {

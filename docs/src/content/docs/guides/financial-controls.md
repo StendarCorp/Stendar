@@ -271,6 +271,13 @@ The audit log holds one `action.execution.ended` record for each cancelled actio
 
 Check the stop with `stendar emergency list`. Review [orders that can still settle](/guides/live-controls/#what-an-orders-record-proves) and check your exchange. Do not repeat an order while its outcome is uncertain.
 
+### If a stop fails
+
+`stendar emergency stop` tells you which of these two things happened.
+
+- **Stendar could not record the stop.** This stop stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run `stendar daemon stop` to keep everything from starting, and cancel open orders at your exchange.
+- **Stendar does not know whether it recorded the stop.** It may be in force. Check with `stendar emergency list`. If that fails too, run `stendar daemon stop`, then `stendar daemon start`, and check again. If the stop is not listed, send the stop again. Approved work can start before that.
+
 ### Resume trading
 
 After resolving the cause, log in as the installation owner. Run `stendar emergency list` and check that you have resume authority for the stopped scope. Resume the exact scope shown. To lift a global stop, run the following command.

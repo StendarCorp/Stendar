@@ -56,7 +56,12 @@ import {
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
-import { PAIRED_PHONE_STOP_CONTRACT, type EmergencyStop } from './emergency-stop.js';
+import {
+  answeringNothingRecorded,
+  PAIRED_PHONE_STOP_CONTRACT,
+  PAIRED_PHONE_STOP_SCOPE,
+  type EmergencyStop,
+} from './emergency-stop.js';
 import { expireActionWhenDue } from './expiry.js';
 import {
   financialAuditAppender,
@@ -72,6 +77,8 @@ export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDe
 }
 
 export type PhoneSurfaceRefusal = 'relay_disabled' | 'not_found';
+
+export type PhoneStopRefusal = PhoneSurfaceRefusal | 'stale' | 'nothing_recorded';
 
 export type PhoneProposalRefusal = PhoneSurfaceRefusal | 'not_allowed' | 'stale';
 
@@ -119,8 +126,7 @@ export type PhoneStopped =
       readonly coversUnlistedActions: boolean;
     }
   | { readonly kind: 'already_stopped' }
-  | { readonly kind: 'stale' }
-  | { readonly kind: PhoneSurfaceRefusal };
+  | { readonly kind: PhoneStopRefusal };
 
 export interface PairedPhoneDecisionPrograms {
   readonly beginPasskeyRegistration: (input: {
@@ -167,7 +173,7 @@ type DecisionProposal = {
 
 const refusal = <Kind extends PhoneRefusal>(kind: Kind): { readonly kind: Kind } => ({ kind });
 
-const refusedStop = (kind: PhoneSurfaceRefusal): PhoneStopped => ({ kind });
+const refusedStop = (kind: PhoneStopRefusal): PhoneStopped => ({ kind });
 
 const enabledSettings = (
   settings: RelaySettings,
@@ -659,12 +665,10 @@ export const makePairedPhoneDecisionPrograms = (
 
   const stopFromPhone: PairedPhoneDecisionPrograms['stopFromPhone'] = (input) =>
     Effect.gen(function* () {
-      const observed = yield* resource.read((context) =>
-        Effect.sync(() => surface(context, input.channelId)),
-      );
-      if (observed.kind !== 'serving') {
-        return refusedStop(observed.kind === 'relay_disabled' ? 'relay_disabled' : 'not_found');
-      }
+      const observed = yield* resource
+        .read((context) => Effect.sync(() => surface(context, input.channelId)))
+        .pipe(answeringNothingRecorded(PAIRED_PHONE_STOP_SCOPE));
+      if (observed.kind !== 'serving') return refusedStop(observed.kind);
       const key = canonicalJsonSha256({
         route: PAIRED_PHONE_STOP_CONTRACT,
         channelId: observed.phone.channelId,
@@ -677,15 +681,24 @@ export const makePairedPhoneDecisionPrograms = (
         idempotencyKey: key,
         callerRequestId: key,
       });
-      if (stopped.kind === 'needs_new_stop') return refusal('stale');
-      if (stopped.kind !== 'stopped') return refusedStop('not_found');
-      return stopped.replayed
-        ? { kind: 'already_stopped' as const }
-        : {
-            kind: 'stopped' as const,
-            cancelledActionIds: stopped.cancelledActionIds,
-            coversUnlistedActions: stopped.coversUnlistedActions,
-          };
+      switch (stopped.kind) {
+        case 'stopped':
+          return stopped.replayed
+            ? { kind: 'already_stopped' as const }
+            : {
+                kind: 'stopped' as const,
+                cancelledActionIds: stopped.cancelledActionIds,
+                coversUnlistedActions: stopped.coversUnlistedActions,
+              };
+        case 'needs_new_stop':
+          return refusedStop('stale');
+        case 'nothing_recorded':
+          return refusedStop('nothing_recorded');
+        case 'forbidden':
+        case 'unknown':
+        case 'rejected':
+          return refusedStop('not_found');
+      }
     });
 
   return {

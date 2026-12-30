@@ -530,3 +530,45 @@ describe('integration: only a change the MCP server began sending is classified 
     expect(result.status, result.output).toBe(0);
   });
 });
+
+describe('integration: only the database code states what a failed transaction stored', () => {
+  const claimRule = 'outcome-policy(stored-only-from-the-transaction)';
+
+  it.each([
+    [
+      'the helper in control',
+      'control/src',
+      "import { statingWhatIsStored } from '@stendar/control/resources'; export const claim = statingWhatIsStored('nothing');",
+    ],
+    [
+      'the helper under another name in the local runtime',
+      'apps/local-runtime/src',
+      "import { statingWhatIsStored as claim } from '@stendar/control/resources'; export { claim };",
+    ],
+    [
+      'an error built with the statement',
+      'control/src',
+      "import { StorageTransactionError } from '@stendar/control/resources'; export const failure = new StorageTransactionError({ kind: 'operation-failed', stored: 'nothing' });",
+    ],
+  ])('rejects %s', (_name, root, source) => {
+    const result = lintFixture(source, root);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(claimRule);
+  });
+
+  it('accepts an error that states nothing, and a reader of the statement', () => {
+    const result = lintFixture(
+      "import { StorageTransactionError } from '@stendar/control/resources'; export const failure = new StorageTransactionError({ kind: 'operation-failed' }); export const nothing = failure.stored === 'nothing';",
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('leaves the statement to the modules that own the transaction', () => {
+    const result = lintFiles([
+      'apps/local-runtime/src/adapters/sqlite-product-database.ts',
+      'control/src/resources/index.ts',
+    ]);
+    expect(result.status, result.output).toBe(0);
+  });
+});

@@ -140,9 +140,6 @@ export const stopInput = (
 export const stop = (harness: FinancialHarness, input: EmergencyStopInput) =>
   Effect.runPromise(makeEmergencyStop(dependencies(harness)).emergencyStop(input));
 
-export const attemptStop = (harness: FinancialHarness, input: EmergencyStopInput) =>
-  Effect.runPromise(Effect.result(makeEmergencyStop(dependencies(harness)).emergencyStop(input)));
-
 export const recordStopAlone = (
   harness: FinancialHarness,
   scope: EmergencyScope,

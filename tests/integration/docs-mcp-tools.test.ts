@@ -88,12 +88,15 @@ it('promises on no public page that a repeated stop stops a resumed scope again'
 });
 
 it('names every refused answer of an emergency stop in the MCP README', () => {
-  const section = sectionOf(mcpReadme, 'Cancellation and emergency stops');
+  const answers = sectionOf(mcpReadme, 'Cancellation and emergency stops')
+    .split('\n\n')
+    .find((paragraph) => paragraph.startsWith('The agent builds its self scope'));
   const refused = Object.entries(emergencyStopContract.resultOutcomes.outcomes).flatMap(
     ([kind, outcome]) => (outcome === 'refused' ? [kind] : []),
   );
   expect(refused).toContain('needs_new_stop');
-  expect(refused.filter((kind) => !section.includes(`\`${kind}\``))).toEqual([]);
+  expect(refused).toContain('nothing_recorded');
+  expect(refused.filter((kind) => !answers?.includes(`\`${kind}\``))).toEqual([]);
 });
 
 interface RegisteredTool {

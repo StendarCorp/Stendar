@@ -303,6 +303,40 @@ const plugin: Plugin = {
         };
       },
     },
+    'stored-only-from-the-transaction': {
+      meta: {
+        type: 'problem',
+        schema: ownerModulesSchema,
+        messages: {
+          claim:
+            'Found a statement about what a failed transaction stored outside the database adapter. Only the code that ran the transaction can prove that nothing was stored. Pass its StorageTransactionError on unchanged and read its stored field.',
+        },
+      },
+      create(context) {
+        if (ownedByConfiguredModule(context)) return {};
+        const { sourceCode } = context;
+        return {
+          ImportSpecifier(node) {
+            if (nameOrValue(node.imported) === 'statingWhatIsStored')
+              context.report({ node, messageId: 'claim' });
+          },
+          NewExpression(node) {
+            const [fields] = node.arguments;
+            const made = unwrapped(node.callee);
+            const given = unwrapped(fields);
+            if (made?.type !== 'Identifier' || made.name !== 'StorageTransactionError') return;
+            if (given?.type !== 'ObjectExpression') return;
+            for (const property of given.properties) {
+              if (property.type !== 'Property') continue;
+              const name = property.computed
+                ? staticString(property.key, sourceCode)
+                : nameOrValue(property.key);
+              if (name === 'stored') context.report({ node: property, messageId: 'claim' });
+            }
+          },
+        };
+      },
+    },
     'uncertain-only-after-send': {
       meta: {
         type: 'problem',

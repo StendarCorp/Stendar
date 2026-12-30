@@ -140,6 +140,7 @@ interface Row {
   readonly command: string;
   readonly contract: OutcomeContract;
   readonly before?: Readonly<Record<string, unknown>>;
+  readonly unclear?: number;
   readonly run: (connection: CuratedConnection) => Promise<number>;
 }
 
@@ -222,6 +223,7 @@ const rows: readonly Row[] = [
     command: 'emergency stop',
     contract: emergencyStopContract,
     run: curated({ kind: 'emergency-stop', scope: { kind: 'global' } }),
+    unclear: 6,
   },
   {
     group: 'emergency',
@@ -476,7 +478,7 @@ describe('a curated command exits 0 on each kind its operation contract calls su
     );
   });
 
-  it('an answer without the kind or accepted flag its contract classifies by exits 3', async () => {
+  it('an answer without the kind or accepted flag its contract classifies by exits 3, and 6 for a stop, which may be in force', async () => {
     const lacking = rows.filter(
       (row) =>
         row.contract.resultOutcomes.kind === 'by-result-kind' ||
@@ -487,11 +489,14 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       const exitCode = await row.run(
         answering(row.contract.operationId, { detail: 'no kind or flag' }, row.before),
       );
-      expect({ command: row.command, exitCode }).toEqual({ command: row.command, exitCode: 3 });
+      expect({ command: row.command, exitCode }).toEqual({
+        command: row.command,
+        exitCode: row.unclear ?? 3,
+      });
     }
   });
 
-  it('each runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag', async () => {
+  it('each runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag, except a disclosure failure of a stop, which exits 6', async () => {
     const commands = [
       ...rows,
       {
@@ -509,7 +514,7 @@ describe('a curated command exits 0 on each kind its operation contract calls su
         expect({ command: row.command, refusal, exitCode }).toEqual({
           command: row.command,
           refusal,
-          exitCode: 2,
+          exitCode: refusal === 'a disclosure failure' && 'unclear' in row ? row.unclear : 2,
         });
       }
     }

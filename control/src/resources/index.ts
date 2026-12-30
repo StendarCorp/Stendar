@@ -455,8 +455,16 @@ export class StorageInitializationError extends Data.TaggedError('StorageInitial
 
 export class StorageTransactionError extends Data.TaggedError('StorageTransactionError')<{
   readonly kind: 'busy' | 'operation-failed';
+  readonly stored?: 'nothing' | 'unknown';
   readonly cause?: unknown;
 }> {}
+
+export const statingWhatIsStored =
+  (stored: 'nothing' | 'unknown') =>
+  <E>(failure: E): E | StorageTransactionError =>
+    failure instanceof StorageTransactionError
+      ? new StorageTransactionError({ kind: failure.kind, cause: failure.cause, stored })
+      : failure;
 
 export const storageTransactionError = (cause: unknown): StorageTransactionError =>
   new StorageTransactionError({

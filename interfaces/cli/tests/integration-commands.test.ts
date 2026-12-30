@@ -4111,7 +4111,11 @@ describe('every CLI command in the command registry, classified by what a lost a
     },
     'proposals retry-routing': fixed('proposals', 'retry-routing', actionId),
     'emergency list': read,
-    'emergency stop': fixed('emergency', 'stop', '--scope', 'global'),
+    'emergency stop': {
+      ...fixed('emergency', 'stop', '--scope', 'global'),
+      rerunByDesign:
+        'If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again.',
+    },
     'emergency resume': fixed('emergency', 'resume', '--scope', 'global'),
     'emergency authority': fixed(
       'emergency',

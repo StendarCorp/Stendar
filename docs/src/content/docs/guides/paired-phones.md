@@ -204,7 +204,9 @@ A decision from the phone records the method `paired-device` in the audit log, w
 
 Choose **Emergency stop** and confirm to stop trading globally. Even in notify mode, the paired phone can stop trading with its own key. It needs no passkey or separate stop grant. The page reports how many actions Stendar cancelled. If Stendar can't confirm yet that it cancelled every waiting action, the page says so. None of them can start. An order with a recorded attempt can still settle.
 
-If the answer is lost, **Try again** sends a new stop, so Stendar is stopped afterwards, also when someone resumed trading in the meantime. Check the audit log for cancellations. A revoked phone cannot stop trading, and no phone can while the relay is off.
+If Stendar could not record the stop, the page says that this stop stopped nothing. If the page does not know whether Stendar recorded it, the page says that the stop may be in force. Send the stop again, or check at the terminal with `stendar emergency list`. Approved work can start before that.
+
+**Try again** sends a new stop, so Stendar is stopped afterwards, also when someone resumed trading in the meantime. Check the audit log for cancellations. A revoked phone cannot stop trading, and no phone can while the relay is off.
 
 To [resume from the terminal](/guides/financial-controls/#resume-trading), log in as the installation owner. You also need global resume authority.
 

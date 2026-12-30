@@ -5,29 +5,27 @@ const traceCorrelation = {
   requestId: 'request-1',
 };
 
+export const invocationRejected = (code: string) => ({
+  revision: 'invocation-rejected.v1',
+  kind: 'invocation-rejected',
+  code,
+  retryable: false,
+  fieldIssues: [],
+  nextActions: [],
+  trace: traceCorrelation,
+});
+
+export const disclosureFailure = {
+  revision: 'disclosure-failure.v1',
+  kind: 'disclosure-failure',
+  code: 'DISCLOSURE_FAILED',
+  diagnosticReference: 'diagnostic-1',
+  trace: traceCorrelation,
+};
+
 export const runtimeRefusals = (operationId: string) =>
   [
     ['an unavailable operation', { kind: 'operation-unavailable', operationId }],
-    [
-      'a rejected invocation',
-      {
-        revision: 'invocation-rejected.v1',
-        kind: 'invocation-rejected',
-        code: 'INPUT_INVALID',
-        retryable: false,
-        fieldIssues: [],
-        nextActions: [],
-        trace: traceCorrelation,
-      },
-    ],
-    [
-      'a disclosure failure',
-      {
-        revision: 'disclosure-failure.v1',
-        kind: 'disclosure-failure',
-        code: 'DISCLOSURE_FAILED',
-        diagnosticReference: 'diagnostic-1',
-        trace: traceCorrelation,
-      },
-    ],
+    ['a rejected invocation', invocationRejected('INPUT_INVALID')],
+    ['a disclosure failure', disclosureFailure],
   ] as const;

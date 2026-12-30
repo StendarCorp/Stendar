@@ -478,6 +478,7 @@ Check the change with the command's own list or show command that stderr names, 
 
 Some commands name their own check or carry an ID:
 
+- `stendar emergency stop` says that Stendar does not know whether it recorded the stop, so it may be in force. If `stendar emergency list` does not show the stop, send the stop again. A second stop does no harm. When Stendar could not record the stop, the command says so and exits `2`. See [If a stop fails](/guides/financial-controls/#if-a-stop-fails).
 - When the lost answer belongs to a change that creates a request, as in `stendar policy request`, stderr names `stendar requests list`. Accept or reject the request it shows there with `stendar requests decide`. A list without the request does not show that the change failed, because Stendar cannot yet show that a lost request never arrived.
 - `stendar exchange propose` names `stendar actions list` the same way, and `stendar connections add coinbase` names `stendar connections requests`. A plan makes at most one action, so for `stendar exchange propose` stderr warns instead against storing a new plan for the same trade while the proposal may still complete.
 - `stendar requests decide`, `stendar connections fulfill` and `stendar connections decline` carry the request ID they acted on in `requestId`, and stderr names it.

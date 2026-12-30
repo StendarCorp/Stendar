@@ -4343,6 +4343,9 @@ describe('stendar_plan_propose approval card app', () => {
 const LOST_CHECK_OPENING =
   'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else.';
 
+const LOST_STOP_OPENING =
+  'The call was sent, and Stendar does not know whether it recorded this stop, so it may be in force. Check with stendar_query and these arguments. If that fails too, a human runs `stendar daemon stop`, then `stendar daemon start`, and you check again. If the stop is not listed, send the stop again. Approved work can start before that.';
+
 const keyedTool = (operation: string) => {
   const row = stateChangingTools.find((candidate) => candidate.operation === operation);
   if (row === undefined) throw new Error(`no state-changing tool row for ${operation}`);
@@ -4351,8 +4354,10 @@ const keyedTool = (operation: string) => {
 
 const lostCheck = (operation: string, idempotencyKey: string) => {
   const { repeat, newKey } = keyedTool(operation);
-  const guidance = [LOST_CHECK_OPENING, ...repeat, newKey].join(' ');
-  return operation === 'authority.emergency.stop'
+  const isStop = operation === 'authority.emergency.stop';
+  const opening = isStop ? LOST_STOP_OPENING : LOST_CHECK_OPENING;
+  const guidance = [opening, ...repeat, newKey].join(' ');
+  return isStop
     ? { arguments: { kind: 'authority.emergency.list', arguments: {} }, guidance }
     : { arguments: { kind: operation, recover: { idempotencyKey } }, guidance };
 };
@@ -4780,7 +4785,8 @@ describe('operation tool output schemas', () => {
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
       ['stopped', 'stopped'],
-      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
+      ['forbidden', 'needs_new_stop', 'nothing_recorded', 'rejected', 'unknown'],
+      ['object', 'null'],
     ],
     [
       'stendar_owner_association_accept',
@@ -4790,8 +4796,8 @@ describe('operation tool output schemas', () => {
       ['rejected'],
     ],
   ])(
-    'types the %s envelope by outcome with its tool and operation, success kinds only under succeeded, and refusal kinds with a null next step under refused',
-    async (name, operation, outcomes, succeededKinds, refusedKinds) => {
+    'types the %s envelope by outcome with its tool and operation, success kinds only under succeeded, and refusal kinds under refused with a null next step, or for a stop a check',
+    async (name, operation, outcomes, succeededKinds, refusedKinds, refusedNext = ['null']) => {
       const { client } = await connect(readyServer().config);
 
       const { tools } = await client.listTools();
@@ -4828,7 +4834,8 @@ describe('operation tool output schemas', () => {
       }
       expect(resultKinds('succeeded')).toEqual(succeededKinds);
       expect(resultKinds('refused')).toEqual(refusedKinds);
-      expect(variant('refused')?.properties?.next?.type).toBe('null');
+      const next = variant('refused')?.properties?.next;
+      expect((next?.anyOf ?? [next]).map((option) => option?.type)).toEqual(refusedNext);
     },
   );
 });
@@ -5662,7 +5669,20 @@ const REFUSED_ANSWERS = [
     ...STOP_CALL,
     { kind: 'needs_new_stop', scopeKey: 'global' },
   ],
+  [
+    'a stop that could not be recorded',
+    ...STOP_CALL,
+    { kind: 'nothing_recorded', scopeKey: 'global' },
+  ],
 ] as const;
+
+const NOTHING_RECORDED_CHECK = {
+  kind: 'check',
+  tool: 'stendar_query',
+  arguments: { kind: 'authority.emergency.list', arguments: {} },
+  guidance:
+    'Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotencyKey can have recorded one. Check with stendar_query and these arguments. Try again with the same arguments and the same idempotencyKey. If it keeps failing, a human runs `stendar daemon stop` to keep everything from starting, and cancels open orders at the exchange.',
+} as const;
 
 describe('operation tool refusals', () => {
   it.each([
@@ -5682,7 +5702,7 @@ describe('operation tool refusals', () => {
   });
 
   it.each(REFUSED_ANSWERS)(
-    'returns the runtime answer for %s from %s, which records nothing, as an isError refused result with the full answer and no next step',
+    'returns the runtime answer for %s from %s, which records nothing, as an isError refused result with the full answer, and a next step only where something can still be in force',
     async (_case, name, operation, input, output) => {
       const ready = invokedOperation(operation, () => normalized(output));
       const { client } = await connect(ready.config);
@@ -5695,7 +5715,7 @@ describe('operation tool refusals', () => {
         operation,
         outcome: 'refused',
         result: output,
-        next: null,
+        next: output.kind === 'nothing_recorded' ? NOTHING_RECORDED_CHECK : null,
       });
     },
   );

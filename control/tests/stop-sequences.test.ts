@@ -449,7 +449,7 @@ const runSequence = (steps: readonly Step[]) =>
       if (step.step === 'stop') {
         const { scope } = step;
         const before = await storedEvents(harness);
-        const record = async (): Promise<string> => {
+        const record = async (): Promise<string | null> => {
           if (!step.cancels) {
             const id = await recordStopAlone(harness, scope, key);
             events.push({ event: 'stop', scope, readable: true, id, key });
@@ -460,6 +460,10 @@ const runSequence = (steps: readonly Step[]) =>
               ? unreadableAtFirst(harness, stoppedWork.endHeldWork).harness
               : harness;
           const stopped = await stop(during, stopInput(human, scope, key));
+          if (stopped.kind === 'nothing_recorded') {
+            expect(stopped.scopeKey).toBe(emergencyScopeKey(scope));
+            return null;
+          }
           if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
           const { id } = stopped.restriction;
           events.push({ event: 'stop', scope, readable: true, id, key });
@@ -474,7 +478,9 @@ const runSequence = (steps: readonly Step[]) =>
         if (typeof id === 'string') {
           expect(await storedEvents(harness)).toMatchObject([...before, { id, event: 'stop' }]);
         } else {
-          expect(id).toSatisfy(isRefusedStop);
+          expect(readable).toBe(false);
+          if (step.cancels) expect(id).toBeNull();
+          else expect(id).toSatisfy(isRefusedStop);
           expect(await storedEvents(harness)).toEqual(before);
         }
       } else if (step.step === 'resume') {
@@ -498,11 +504,13 @@ const runSequence = (steps: readonly Step[]) =>
         const repeated = stops[step.pick % Math.max(stops.length, 1)];
         if (repeated === undefined) continue;
         const repeat = () => stop(harness, stopInput(human, repeated.scope, repeated.key));
+        const scopeKey = emergencyScopeKey(repeated.scope);
         if (!readable) {
-          if (repeated.readable) await unreadable('restriction', repeat);
+          if (repeated.readable) {
+            expect(await repeat()).toStrictEqual({ kind: 'nothing_recorded', scopeKey });
+          }
           continue;
         }
-        const scopeKey = emergencyScopeKey(repeated.scope);
         const latest = events.findLast(({ scope }) => emergencyScopeKey(scope) === scopeKey);
         const recorded = await harness.query(`SELECT id FROM ${restrictions}`);
         expect(await repeat()).toMatchObject(

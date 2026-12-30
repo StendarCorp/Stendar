@@ -149,6 +149,7 @@ const releasedResourcesExports = [
   'monotonicEpoch',
   'passphraseDerivationProfiles',
   'runtimeInstanceId',
+  'statingWhatIsStored',
   'storageTransactionError',
 ];
 const providerTransportAndSecretEffectExports = [

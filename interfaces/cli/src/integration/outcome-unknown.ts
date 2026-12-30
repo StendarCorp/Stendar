@@ -441,6 +441,7 @@ type AgentCredentialStage =
 
 export type LostAnswerAdvice =
   | { readonly kind: 'check-state'; readonly check: string }
+  | { readonly kind: 'emergency-stop' }
   | { readonly kind: 'lost-request'; readonly issuesCredential: boolean }
   | { readonly kind: 'lost-action' }
   | { readonly kind: 'lost-enrollment' }
@@ -478,6 +479,9 @@ export const checkState = (words: CommandWords): LostAnswerAdvice => ({
 
 const notShownYet = (record: string, attempt: string): string =>
   `A list without the ${record} does not show that it failed, because Stendar cannot yet show that a lost ${attempt} never arrived.`;
+
+export const uncertainStopStatement =
+  'Stendar does not know whether it recorded this stop, so it may be in force. Check with stendar emergency list. If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again. Approved work can start before that.';
 
 const createdRequestCheck = (input: {
   readonly requestId: string;
@@ -545,6 +549,8 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
   switch (advice.kind) {
     case 'check-state':
       return `Check whether it took effect with: ${advice.check}.`;
+    case 'emergency-stop':
+      return uncertainStopStatement;
     case 'lost-request':
       return `${advice.issuesCredential ? 'This command sent no accept, so it issued no credential. ' : ''}It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request for this change, accept or reject that request with: stendar requests decide <request-id> --accept or --reject, and accept only one request for the same change. Do not run the command again while this one may still complete: that creates a second request, and accepting both makes the change twice. ${notShownYet('request', 'request')}`;
     case 'lost-action':

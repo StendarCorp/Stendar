@@ -106,7 +106,12 @@ export const EmergencyStopOutputSchema = z.union([
     coversUnlistedActions: z.null(),
     replayed: z.literal(true),
   }),
-  z.object({ kind: z.literal('needs_new_stop'), scopeKey: EmergencyScopeKeySchema }).strict(),
+  z
+    .object({
+      kind: z.enum(['needs_new_stop', 'nothing_recorded']),
+      scopeKey: EmergencyScopeKeySchema,
+    })
+    .strict(),
   bareResult(['forbidden', 'unknown']),
   reusedKeySchema,
 ]);

@@ -16,6 +16,7 @@ import {
   malformed,
   output,
   record,
+  failedAfterHandler,
   reportControlChangeAcceptance,
   secretFd,
   simple,
@@ -41,6 +42,8 @@ import {
   EmergencyStopOutputSchema,
   type EmergencyStopOutput,
 } from '@stendar/control/authority/emergency';
+import { uncertainStopStatement } from './outcome-unknown.js';
+import { integrationExitCodes } from './execute.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 
 type SelfStopPrincipalKind = 'agent' | 'automation';
@@ -251,6 +254,9 @@ const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =
 const liftedStop = (scope: EmergencyScope): string =>
   `Stendar had already taken this stop, and scope ${emergencyScopeKey(scope)} was resumed since. This run changed nothing, and no stop is in force at that scope itself. Each run of stendar emergency stop sends a new stop. ${listAdvice('stops')}`;
 
+const unrecordedStop =
+  'Stendar could not record this stop, so it stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.\n';
+
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
     case 'stopped':
@@ -261,6 +267,8 @@ const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string
       return unknownScope(scope);
     case 'needs_new_stop':
       return liftedStop(scope);
+    case 'nothing_recorded':
+      return unrecordedStop;
     case 'rejected':
       return reusedKey('stop', scope);
   }
@@ -374,6 +382,28 @@ const grantAuthority = (
     });
   });
 
+const reportStop = (
+  runtime: CuratedRuntime & CuratedPresentation,
+  value: unknown,
+  scope: EmergencyScope,
+): number => {
+  const exitCode = report(
+    runtime,
+    emergencyStopContract,
+    value,
+    EmergencyStopOutputSchema,
+    (stop) => stopRefusal(stop, scope),
+  );
+  if (
+    exitCode !== integrationExitCodes.protocolError &&
+    !failedAfterHandler(emergencyStopContract.operationId, value)
+  ) {
+    return exitCode;
+  }
+  runtime.afterOutput(`${uncertainStopStatement}\n`);
+  return integrationExitCodes.outcomeUnknown;
+};
+
 const durableScopeChange = (
   runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
@@ -391,9 +421,7 @@ const durableScopeChange = (
       identity,
     );
     return change === 'stop'
-      ? report(runtime, contract, result, EmergencyStopOutputSchema, (stop) =>
-          stopRefusal(stop, scope),
-        )
+      ? reportStop(runtime, result, scope)
       : report(runtime, contract, result, EmergencyResumeOutputSchema, (resume) =>
           resumeRefusal(resume, scope),
         );

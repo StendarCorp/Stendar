@@ -69,10 +69,12 @@ type DecisionView =
       readonly reason: DecisionFailure;
     };
 
+export type StopFailure = 'refused' | 'nothing_recorded' | 'unknown';
+
 type StopView =
   | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
   | { readonly kind: 'stopped'; readonly cancelled: number | null }
-  | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
+  | { readonly kind: 'failed'; readonly reason: StopFailure };
 
 type PasskeyView =
   | { readonly kind: 'missing' | 'registering' | 'registered' }
@@ -596,6 +598,25 @@ const decisionButtons = (
   ];
 };
 
+const stopFailure = (reason: StopFailure): Node => {
+  switch (reason) {
+    case 'refused':
+      return paragraph('Stendar refused the stop.');
+    case 'nothing_recorded':
+      return paragraph(
+        'Stendar could not record this stop, so it stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run ',
+        command('stendar daemon stop'),
+        ' at the terminal to keep everything from starting, and cancel open orders at your exchange.',
+      );
+    case 'unknown':
+      return paragraph(
+        'This phone does not know whether Stendar recorded this stop, so it may be in force. Send the stop again, or check at the terminal with ',
+        command('stendar emergency list'),
+        '. Approved work can start before that.',
+      );
+  }
+};
+
 const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
   const { stop } = view;
   const offline = view.link !== 'connected';
@@ -652,11 +673,7 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
     case 'failed':
       return [
         heading('Emergency stop'),
-        paragraph(
-          stop.reason === 'unanswered'
-            ? 'Stendar did not answer the stop. Try again.'
-            : 'Stendar refused the stop.',
-        ),
+        stopFailure(stop.reason),
         button(
           actions.askStop,
           { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },

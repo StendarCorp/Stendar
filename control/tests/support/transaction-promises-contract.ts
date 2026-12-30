@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3-multiple-ciphers';
 import { Cause, Deferred, Effect, Exit, Fiber, Scheduler, type Scope } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { TransactionContext } from '@stendar/control/resources';
+import { afterEach, assert, describe, expect, it } from 'vitest';
+import { StorageTransactionError, type TransactionContext } from '@stendar/control/resources';
 import type { SqliteTestDatabase } from './sqlite-test-database.js';
 import { columnsOf } from './stored-columns.js';
 
@@ -56,6 +57,34 @@ const valuesIn = (resource: SqliteTestDatabase) =>
       ).map(({ id }) => id),
     ),
   );
+
+const run =
+  (sql: string): Batch =>
+  (resource, context) =>
+    resource.writeTransaction(context).execute(sql);
+
+const refused =
+  (step: Batch): Batch =>
+  (resource, context) => {
+    expect(() => step(resource, context)).toThrow(StorageTransactionError);
+  };
+
+const endsTheTransaction = run("INSERT OR ROLLBACK INTO promised_values (id) VALUES ('kept')");
+
+const storedValues = (databasePath: string): readonly unknown[] => {
+  const database = new Database(databasePath);
+  try {
+    return database.prepare('SELECT id FROM promised_values ORDER BY id').pluck().all();
+  } finally {
+    database.close();
+  }
+};
+
+const failureOf = (operation: Effect.Effect<unknown, unknown>) =>
+  Effect.map(Effect.flip(operation), (failure) => {
+    assert(failure instanceof StorageTransactionError);
+    return failure.stored ?? 'unknown';
+  });
 
 const interruptAtStep = (wanted: number) => {
   const inner = new Scheduler.MixedScheduler();
@@ -217,5 +246,113 @@ export const describeTransactionPromises = (
         expect(outcome).toEqual({ failed: true, left: [], afterwards: ['next'] });
       },
     );
+
+    it.each<{
+      name: string;
+      steps: readonly Batch[];
+      stored: 'nothing' | 'unknown';
+      left: string[];
+    }>([
+      {
+        name: 'a statement fails',
+        steps: [store('new'), store('kept')],
+        stored: 'nothing',
+        left: ['kept'],
+      },
+      {
+        name: 'a statement fails after another failure was passed over',
+        steps: [store('new'), refused(store('kept')), store('kept')],
+        stored: 'nothing',
+        left: ['kept'],
+      },
+      {
+        name: 'a statement fails inside a savepoint',
+        steps: [store('new'), run('SAVEPOINT part'), store('kept')],
+        stored: 'nothing',
+        left: ['kept'],
+      },
+      {
+        name: 'the failing statement also ended the transaction',
+        steps: [store('new'), endsTheTransaction],
+        stored: 'unknown',
+        left: ['kept'],
+      },
+      {
+        name: 'the transaction ended early and a later write was stored by itself',
+        steps: [refused(endsTheTransaction), store('alone'), store('kept')],
+        stored: 'unknown',
+        left: ['alone', 'kept'],
+      },
+      {
+        name: 'the transaction ended early and a savepoint opened another one',
+        steps: [
+          refused(endsTheTransaction),
+          store('alone'),
+          run('SAVEPOINT part'),
+          store('inside'),
+          store('kept'),
+        ],
+        stored: 'unknown',
+        left: ['alone', 'kept'],
+      },
+      {
+        name: 'the end of the write is refused',
+        steps: [run("INSERT INTO promised_links (id) VALUES ('nowhere')")],
+        stored: 'unknown',
+        left: ['kept'],
+      },
+    ])('says $stored about what is stored when $name', async ({ steps, stored, left }) => {
+      const databasePath = newDatabasePath();
+      const said = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resource = yield* open(databasePath);
+            yield* batchOf(resource, [
+              createValues,
+              run(
+                'CREATE TABLE promised_links (id TEXT REFERENCES promised_values (id) DEFERRABLE INITIALLY DEFERRED) STRICT',
+              ),
+              store('kept'),
+            ]);
+            return yield* failureOf(batchOf(resource, steps));
+          }),
+        ),
+      );
+
+      expect({ said, left: storedValues(databasePath) }).toEqual({ said: stored, left });
+    });
+
+    it('says that nothing is stored when a write cannot begin or a read fails', async () => {
+      const databasePath = newDatabasePath();
+      const said = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resource = yield* open(databasePath);
+            yield* batchOf(resource, [createValues]);
+            const read = yield* failureOf(
+              batchOf(
+                resource,
+                [
+                  (_resource, context) => {
+                    resource.readTransaction(context).queryRows('SELECT id FROM no_such_table');
+                  },
+                ],
+                'read',
+              ),
+            );
+            const other = new Database(databasePath);
+            other.exec('BEGIN IMMEDIATE');
+            const write = yield* failureOf(batchOf(resource, [store('new')]));
+            other.close();
+            return { read, write };
+          }),
+        ),
+      );
+
+      expect({ said, left: storedValues(databasePath) }).toEqual({
+        said: { read: 'nothing', write: 'nothing' },
+        left: [],
+      });
+    });
   });
 };
