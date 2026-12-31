@@ -32,13 +32,17 @@ export default defineConfig({
   ...address,
   redirects: { '/concepts/principles': '/guides/security/' },
   vite: {
-    build: { license: { fileName: viteLicenseFile } },
+    build: {
+      assetsInlineLimit: (file) => (file.endsWith('.js') ? false : undefined),
+      license: { fileName: viteLicenseFile },
+    },
     environments: { prerender: { resolve: { noExternal: ['cookie'] } } },
   },
   integrations: [
     starlight({
       title: 'Stendar Docs',
       routeMiddleware: './src/starlight-discovery.ts',
+      components: { PageFrame: './src/components/PageFrame.astro' },
       customCss: ['./src/styles/docs.css'],
       favicon: '/favicon.png',
       description: siteDescription,

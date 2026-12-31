@@ -1,0 +1,6 @@
+Contact: https://github.com/StendarCorp/Stendar/security/advisories/new
+Contact: mailto:security@stendar.com
+Expires: 2027-12-30T00:00:00Z
+Canonical: https://docs.stendar.com/.well-known/security.txt
+Policy: https://stendar.com/legal/security/
+Preferred-Languages: en

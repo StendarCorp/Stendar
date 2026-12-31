@@ -18,6 +18,7 @@ import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { onRequest } from '../../docs/functions/_middleware.ts';
+import { systemNow } from '../test-clock.ts';
 
 const docs = new URL('../../docs/', import.meta.url);
 const previewOrigin = 'http://127.0.0.1:4321';
@@ -96,14 +97,22 @@ describe('built documentation for agents', () => {
     const hashes = new Set<string>();
     for (const file of readdirSync(outDir, { recursive: true, encoding: 'utf8' })) {
       if (!file.endsWith('.html')) continue;
-      for (const [, attrs, body] of readOutput(file).matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/giu)) {
+      for (const [, attrs, body] of readOutput(file).matchAll(
+        /<script\b([^>]*)>([\s\S]*?)<\/script>/giu,
+      )) {
         if (!body || attrs?.includes('src=')) continue;
         const digest = createHash('sha256').update(body.replaceAll('\r\n', '\n')).digest('base64');
         hashes.add(`'sha256-${digest}'`);
       }
     }
-    expect(new Set(scripts?.split(' '))).toEqual(
-      new Set(['script-src', "'self'", "'wasm-unsafe-eval'", 'https://static.cloudflareinsights.com', ...hashes]),
+    expect(new Set(scripts?.match(/\S+/gu))).toEqual(
+      new Set([
+        'script-src',
+        "'self'",
+        "'wasm-unsafe-eval'",
+        'https://static.cloudflareinsights.com',
+        ...hashes,
+      ]),
     );
   });
 
@@ -117,7 +126,7 @@ describe('built documentation for agents', () => {
     expect(lines).toContain('Policy: https://stendar.com/legal/security/');
     const expiry = lines.filter((line) => line.startsWith('Expires: '));
     expect(expiry).toHaveLength(1);
-    const remaining = Date.parse(expiry[0]!.slice('Expires: '.length)) - Date.now();
+    const remaining = Date.parse(expiry[0]?.slice('Expires: '.length) ?? '') - systemNow();
     expect(remaining).toBeGreaterThan(0);
     expect(remaining).toBeLessThan(365 * 24 * 60 * 60 * 1000);
   });
@@ -362,19 +371,27 @@ describe('documentation HTTP responses', () => {
     expect(response.headers.get('cache-control')).toBe('no-cache');
   });
 
-  it.each([publicSite, {}])('denies access to sensors in production and previews with %j', async (env) => {
-    const response = await onRequest({ env, request: request('/'), next: page });
-    expect(response.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
-  });
+  it.each([publicSite, {}])(
+    'denies access to sensors in production and previews with %j',
+    async (env) => {
+      const response = await onRequest({ env, request: request('/'), next: page });
+      expect(response.headers.get('permissions-policy')).toBe(
+        'camera=(), microphone=(), geolocation=()',
+      );
+    },
+  );
 
-  it.each(['GET', 'HEAD'])('declares the charset on %s requests for security.txt', async (method) => {
-    const response = await onRequest({
-      env: publicSite,
-      request: new Request('https://docs.stendar.com/.well-known/security.txt', { method }),
-      next: async () => new Response(null, { headers: { 'content-type': 'text/plain' } }),
-    });
-    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
-  });
+  it.each(['GET', 'HEAD'])(
+    'declares the charset on %s requests for security.txt',
+    async (method) => {
+      const response = await onRequest({
+        env: publicSite,
+        request: new Request('https://docs.stendar.com/.well-known/security.txt', { method }),
+        next: async () => new Response(null, { headers: { 'content-type': 'text/plain' } }),
+      });
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    },
+  );
 
   it('serves Markdown mirrors as UTF-8 text when the asset store reports binary data', async () => {
     const response = await onRequest({
