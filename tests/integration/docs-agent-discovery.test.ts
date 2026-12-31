@@ -232,6 +232,37 @@ describe('built documentation for agents', () => {
     expect(pages.toSorted()).toEqual([...new Set(pages)].toSorted());
   });
 
+  it('gives code examples keyboard focus and distinct region names on each page', () => {
+    const pages = readdirSync(outDir, { recursive: true, encoding: 'utf8' }).filter((path) =>
+      path.endsWith('.html'),
+    );
+    let multipleExamples = false;
+    for (const path of pages) {
+      const blocks = readOutput(path).match(/<pre\b[^>]*>/gu) ?? [];
+      if (blocks.length > 1) multipleExamples = true;
+      const names = blocks.map((block) => {
+        expect(block, path).toContain('tabindex="0"');
+        expect(block, path).toContain('role="region"');
+        const name = block.match(/aria-label="([^"]+)"/u)?.[1];
+        expect(name, path).toMatch(/code example/iu);
+        return name;
+      });
+      expect(new Set(names).size, path).toBe(blocks.length);
+    }
+    expect(multipleExamples).toBe(true);
+  });
+
+  it('names the search button from its visible label and platform shortcut', () => {
+    const button = readOutput('index.html').match(
+      /<button\b[^>]*data-open-modal[^>]*>[\s\S]*?<\/button>/u,
+    )?.[0];
+    expect(button).toBeDefined();
+    const ids = button?.match(/aria-labelledby="([^"]+)"/u)?.[1]?.split(' ');
+    expect(ids).toHaveLength(2);
+    expect(button).toMatch(new RegExp(`<span[^>]*id="${ids?.[0]}"[^>]*>Search</span>`, 'u'));
+    expect(button).toMatch(new RegExp(`<kbd[^>]*id="${ids?.[1]}"`, 'u'));
+  });
+
   it('keeps code, tables, and warnings in the readable Markdown without site chrome', () => {
     const guide = readOutput('guides/financial-controls.md');
     expect(guide).not.toMatch(/^(?:---\n|:{3,}|<!DOCTYPE)/imu);
