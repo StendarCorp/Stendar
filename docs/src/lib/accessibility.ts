@@ -1,4 +1,4 @@
-import { defaultTreeAdapter, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
+import { defaultTreeAdapter, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 
 type Element = DefaultTreeAdapterTypes.Element;
 
@@ -19,7 +19,7 @@ function labelSearch(button: Element) {
 }
 
 export function labelControls(html: string): string {
-  const fragment = parseFragment(html);
+  const document = parse(html);
   let heading = '';
   let example = 0;
 
@@ -39,6 +39,6 @@ export function labelControls(html: string): string {
     node.childNodes.filter(defaultTreeAdapter.isElementNode).forEach(visit);
   }
 
-  fragment.childNodes.filter(defaultTreeAdapter.isElementNode).forEach(visit);
-  return serialize(fragment);
+  document.childNodes.filter(defaultTreeAdapter.isElementNode).forEach(visit);
+  return serialize(document);
 }

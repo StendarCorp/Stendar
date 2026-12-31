@@ -42,7 +42,6 @@ export default defineConfig({
     starlight({
       title: 'Stendar Docs',
       routeMiddleware: './src/starlight-discovery.ts',
-      components: { PageFrame: './src/components/PageFrame.astro' },
       customCss: ['./src/styles/docs.css'],
       favicon: '/favicon.png',
       description: siteDescription,
