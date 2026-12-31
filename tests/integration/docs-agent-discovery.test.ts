@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   mkdirSync,
@@ -82,6 +83,43 @@ describe('built documentation for agents', () => {
 
   afterAll(() => {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it('allows only the reviewed inline scripts in the published documentation', async () => {
+    const response = await onRequest({
+      env: { DOCS_PUBLIC_LAUNCH: 'true' },
+      request: new Request('https://docs.stendar.com/'),
+      next: async () => new Response(readOutput('index.html')),
+    });
+    const policy = response.headers.get('content-security-policy') ?? '';
+    const scripts = policy.split('; ').find((rule) => rule.startsWith('script-src '));
+    const hashes = new Set<string>();
+    for (const file of readdirSync(outDir, { recursive: true, encoding: 'utf8' })) {
+      if (!file.endsWith('.html')) continue;
+      for (const [, attrs, body] of readOutput(file).matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/giu)) {
+        if (!body || attrs?.includes('src=')) continue;
+        const digest = createHash('sha256').update(body.replaceAll('\r\n', '\n')).digest('base64');
+        hashes.add(`'sha256-${digest}'`);
+      }
+    }
+    expect(new Set(scripts?.split(' '))).toEqual(
+      new Set(['script-src', "'self'", "'wasm-unsafe-eval'", 'https://static.cloudflareinsights.com', ...hashes]),
+    );
+  });
+
+  it('publishes the private reporting channels at the docs security contact address', () => {
+    const lines = readOutput('.well-known/security.txt').trim().split(/\r?\n/u);
+    expect(lines.filter((line) => line.startsWith('Contact:'))).toEqual([
+      'Contact: https://github.com/StendarCorp/Stendar/security/advisories/new',
+      'Contact: mailto:security@stendar.com',
+    ]);
+    expect(lines).toContain('Canonical: https://docs.stendar.com/.well-known/security.txt');
+    expect(lines).toContain('Policy: https://stendar.com/legal/security/');
+    const expiry = lines.filter((line) => line.startsWith('Expires: '));
+    expect(expiry).toHaveLength(1);
+    const remaining = Date.parse(expiry[0]!.slice('Expires: '.length)) - Date.now();
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThan(365 * 24 * 60 * 60 * 1000);
   });
 
   it('prerenders the documentation inside this build’s output directory', () => {
@@ -291,6 +329,20 @@ describe('documentation HTTP responses', () => {
     expect(response.headers.get('content-security-policy')).toContain("worker-src 'self' blob:");
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it.each([publicSite, {}])('denies access to sensors in production and previews with %j', async (env) => {
+    const response = await onRequest({ env, request: request('/'), next: page });
+    expect(response.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
+  });
+
+  it.each(['GET', 'HEAD'])('declares the charset on %s requests for security.txt', async (method) => {
+    const response = await onRequest({
+      env: publicSite,
+      request: new Request('https://docs.stendar.com/.well-known/security.txt', { method }),
+      next: async () => new Response(null, { headers: { 'content-type': 'text/plain' } }),
+    });
+    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
   });
 
   it('serves Markdown mirrors as UTF-8 text when the asset store reports binary data', async () => {
