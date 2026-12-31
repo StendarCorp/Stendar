@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { defaultTreeAdapter, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -22,6 +23,14 @@ import { systemNow } from '../test-clock.ts';
 
 const docs = new URL('../../docs/', import.meta.url);
 const previewOrigin = 'http://127.0.0.1:4321';
+
+function inlineScripts(node: DefaultTreeAdapterTypes.ParentNode): string[] {
+  return node.childNodes.filter(defaultTreeAdapter.isElementNode).flatMap((element) => {
+    if (element.tagName !== 'script') return inlineScripts(element);
+    if (element.attrs.some(({ name }) => name === 'src')) return [];
+    return [serialize(element)];
+  });
+}
 
 describe('built documentation for agents', () => {
   let scratch: string;
@@ -97,11 +106,8 @@ describe('built documentation for agents', () => {
     const hashes = new Set<string>();
     for (const file of readdirSync(outDir, { recursive: true, encoding: 'utf8' })) {
       if (!file.endsWith('.html')) continue;
-      for (const [, attrs, body] of readOutput(file).matchAll(
-        /<script\b([^>]*)>([\s\S]*?)<\/script>/giu,
-      )) {
-        if (!body || attrs?.includes('src=')) continue;
-        const digest = createHash('sha256').update(body.replaceAll('\r\n', '\n')).digest('base64');
+      for (const body of inlineScripts(parse(readOutput(file)))) {
+        const digest = createHash('sha256').update(body).digest('base64');
         hashes.add(`'sha256-${digest}'`);
       }
     }
