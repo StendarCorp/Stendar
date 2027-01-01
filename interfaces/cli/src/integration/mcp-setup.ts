@@ -617,7 +617,7 @@ const cardScopeText = (
 ): string =>
   cards.kind === 'card-scope'
     ? [
-        `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so while card approvals are on, a card answer from it counts as your approval. If no person watches ${command.client}, run setup again with --unattended.`,
+        `${command.client} is set up as ${command.attendance}: its credential holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, so while card approvals are on, an answer on an approval card in its app decides the proposal. If no person watches ${command.client}, run setup again with --unattended.`,
         newCredentialCardApprovalsText({
           subject: command.name,
           credentialId,
@@ -874,7 +874,7 @@ const askedAttendance = (
   if (terminal?.stdinIsTTY !== true) return Effect.succeed('unattended');
   return readChoice(
     { stdin: terminal.stdin, stderr: runtime.stderr },
-    `Does a person watch ${command.client} and answer Stendar's approval cards in it? A card answer from a watched client counts as your approval. [watched/unattended] (Enter for unattended) `,
+    `Does a person watch ${command.client} and answer Stendar's approval cards in it? Approval cards stay off until you turn them on. [watched/unattended] (Enter for unattended) `,
     attendances,
     'unattended',
   );
@@ -936,12 +936,6 @@ export const runMcpSetupCommand = (
         ),
   );
 
-const watchedDefault = {
-  kind: 'on',
-  cap: { kind: 'none' },
-  duration: { kind: 'no_end' },
-} as const;
-
 const clientConfigRefused = (
   runtime: McpSetupRuntime,
   command: ResolvedMcpSetupCommand,
@@ -976,7 +970,6 @@ const setUpWithStore = (
                   credentialId: issued.credentialId,
                   scopes: command.scopes,
                   flags: { kind: 'not-given' },
-                  firstTime: watchedDefault,
                   replacedLookup: issued.replacedLookup,
                 });
                 const offHostRoute = yield* offHostRouteOf(command, runtime);

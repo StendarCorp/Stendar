@@ -265,6 +265,10 @@ export const METHOD_CLASSES = [...SESSION_METHOD_CLASSES, 'messaging-activation'
 
 export type MethodClass = (typeof METHOD_CLASSES)[number];
 
+export const DECISION_METHOD_CLASSES = [...METHOD_CLASSES, 'agent-app-card'] as const;
+
+export type DecisionMethodClass = (typeof DECISION_METHOD_CLASSES)[number];
+
 export type SessionMethodClass = (typeof SESSION_METHOD_CLASSES)[number];
 
 export const AUTHENTICATION_STRENGTHS = [

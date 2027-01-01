@@ -4043,7 +4043,7 @@ describe('stendar_plan_propose approval card app', () => {
           not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
-          not_decided: `Nothing was decided. Decide on your paired phone or in Telegram, or run \`stendar proposals decide ${ACTION_ID}\` in a terminal.`,
+          not_decided: `Nothing was decided. To decide, use your paired phone or Telegram, or run \`stendar proposals decide ${ACTION_ID}\` in a terminal.`,
         },
       });
       expect(textOf(result)).not.toContain(card.token);
@@ -4146,7 +4146,7 @@ describe('stendar_plan_propose approval card app', () => {
     ],
     [
       'stale',
-      `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
+      `Nothing was decided. To decide, use your paired phone or Telegram, or run \`stendar proposals decide ${ACTION_ID}\` in a terminal.`,
     ],
   ] as const)('says on the card page why an answer decided nothing: %s', async (kind, text) => {
     const { client } = await connectCardClient(

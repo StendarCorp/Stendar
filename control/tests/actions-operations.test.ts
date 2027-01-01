@@ -24,6 +24,7 @@ const composition = () =>
       recover: unused,
       observeRecordVersion: unused,
     },
+    readDecisionMethod: unused,
     acceptProposal: unused,
     requestCancellation: unused,
     withdrawProposal: unused,
@@ -74,7 +75,7 @@ describe('actions operation contracts', () => {
     }
   });
 
-  it('the eight canonical operations register under control.actions with exact contracts, version 2 for restart-hold clear and version 1 for the rest, and per-operation result profiles', () => {
+  it('the eight canonical operations register under control.actions with exact contracts, version 2 for action read and restart-hold clear and version 1 for the rest, and per-operation result profiles', () => {
     const registry = composition().registry;
     const expected = [
       'action.cancel',
@@ -92,7 +93,7 @@ describe('actions operation contracts', () => {
     for (const operationId of expected) {
       expect(registry.describe(OperationIdSchema.parse(operationId))?.artifact).toMatchObject({
         owner: 'control.actions',
-        contractVersion: operationId === 'action.restart-hold.clear' ? 2 : 1,
+        contractVersion: ['action.read', 'action.restart-hold.clear'].includes(operationId) ? 2 : 1,
         capabilityFamily: 'actions',
         compatibility: { kind: 'exact' },
         access: {

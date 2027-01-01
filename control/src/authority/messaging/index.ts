@@ -201,7 +201,9 @@ export type MessagingDeliveryFailure = (typeof MESSAGING_DELIVERY_FAILURES)[numb
 
 export type MessagingProposalResult =
   | 'approved'
+  | 'approved_in_agent_app'
   | 'rejected'
+  | 'rejected_in_agent_app'
   | 'changes_requested'
   | 'expired'
   | 'cancelled'

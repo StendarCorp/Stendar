@@ -459,7 +459,21 @@ const decisionRecord = (
     : { ...approved, approvalValidUntil: deadline.approvalValidUntil, approvalNoExpiry: false };
 };
 
-const proofEvidence = (proof: ProposalDecisionProof) => {
+const decidingActorId = (
+  proof: ProposalDecisionProof,
+  parties: { readonly humanId: HumanId; readonly proposerId: string },
+): string => {
+  switch (proof.kind) {
+    case 'session':
+    case 'messaging':
+    case 'paired_device':
+      return parties.humanId;
+    case 'agent_app_card':
+      return parties.proposerId;
+  }
+};
+
+const proofEvidence = (proof: ProposalDecisionProof, assignedHumanId: HumanId) => {
   switch (proof.kind) {
     case 'session':
       return {};
@@ -473,6 +487,7 @@ const proofEvidence = (proof: ProposalDecisionProof) => {
       };
     case 'agent_app_card':
       return {
+        assignedHumanId,
         credentialId: proof.credentialId,
         hostName: proof.host.name,
         hostVersion: proof.host.version,
@@ -520,7 +535,10 @@ export const commitProposalDecision = (
     financialAuditRecord({
       scope: plan.workspaceId,
       eventType: FINANCIAL_AUDIT_EVENTS.proposalDecisionDecided,
-      actorId: input.humanId,
+      actorId: decidingActorId(decision.proof, {
+        humanId: input.humanId,
+        proposerId: action.principalId,
+      }),
       evidence: {
         actionId: decision.actionId,
         outcome: decision.outcome,
@@ -534,7 +552,7 @@ export const commitProposalDecision = (
         pinnedPolicyRevision:
           decision.outcome === 'approved_once' ? decision.pinnedPolicyRevision : null,
         methodClass: decision.proof.methodClass,
-        ...proofEvidence(decision.proof),
+        ...proofEvidence(decision.proof, assignment.assignedHumanId),
       },
       executionPosture: plan.executionPosture,
       recordedAt,

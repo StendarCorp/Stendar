@@ -12,6 +12,7 @@ const approvedId = 'act_0123456789abcdef0123456789abcdef';
 const cappedId = 'act_fedcba9876543210fedcba9876543210';
 const appId = 'act_00112233445566778899aabbccddeeff';
 const offId = 'act_99887766554433221100ffeeddccbbaa';
+const freshId = 'act_ffeeddccbbaa99887766554433221100';
 const credentialId = `ncr_${'a'.repeat(32)}`;
 const decide = (actionId: string) => `stendar proposals decide ${actionId}`;
 
@@ -56,7 +57,7 @@ const ask = (input: {
   },
 });
 
-const cappedMessage = `Stendar asks you to approve: Buy 4 BTC-USD\nThis trade is above your card approval cap, so this card can only reject it. To approve it, run \`${decide(cappedId)}\` or use your messaging channel. Only you should answer.`;
+const cappedMessage = `Stendar asks you to approve: Buy 4 BTC-USD\nThis trade is above your card approval cap, so this card can only reject it. To approve it, use your paired phone or Telegram, or run \`${decide(cappedId)}\` in a terminal. Only you should answer.`;
 
 const decidedCard = (outcome: string, actionId: string, state: string) => ({
   kind: 'decided',
@@ -72,7 +73,7 @@ const action = (id: string, state: string, terminalCause: string | null, filled:
     financialResult: filled === null ? null : { filledQuantity: filled },
   }) as unknown as NonNullable<ApprovalCardObservation['approve']['final']>;
 
-const turnedOnStderr = `Warning: card approvals turn on for Verifier card agent (${credentialId}). Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 100, for 1d. Stendar records that answer as your approval.\nCard approvals for Verifier card agent (${credentialId}): card approvals on, agent cap 100 per card, until 2026-11-16T12:00:00.000Z.\n`;
+const turnedOnStderr = `Warning: card approvals turn on for Verifier card agent (${credentialId}). Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 100, for 1d. Stendar records each answer as given in the agent's app, which does not show who answered.\nCard approvals for Verifier card agent (${credentialId}): card approvals on, agent cap 100 per card, until 2026-11-16T12:00:00.000Z.\n`;
 
 const setTo = (approvals: unknown) => ({
   kind: 'set',
@@ -80,14 +81,38 @@ const setTo = (approvals: unknown) => ({
   setting: { approvals, version: 1 },
 });
 
-const offNext = {
-  kind: 'human-step',
-  command: decide(offId),
-  guidance: `A human decides with \`${decide(offId)}\`, or in a messaging channel if one offers this decision.`,
-};
+const waitingWithoutCard = (actionId: string): CardAskObservation => ({
+  protocol: '2026-07-28',
+  elicitations: [],
+  proposal: {
+    name: 'stendar_plan_propose',
+    arguments: {},
+    isError: false,
+    structuredContent: {
+      outcome: 'succeeded',
+      result: {
+        kind: 'accepted',
+        action: { id: actionId, state: 'awaiting_approval' },
+        replayed: false,
+      },
+      next: {
+        kind: 'human-step',
+        command: decide(actionId),
+        guidance: `A human decides with \`${decide(actionId)}\`, or in a messaging channel if one offers this decision.`,
+      },
+    },
+    text: '{}',
+    textBytes: 2,
+  },
+});
 
 const passing: ApprovalCardObservation = {
   initialAuditVerified: true,
+  setUp: {
+    cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
+    proposal: waitingWithoutCard(freshId),
+    rejectedAtTerminal: { kind: 'decided', outcome: 'rejected' },
+  },
   turnedOn: {
     status: 0,
     output: setTo({
@@ -193,35 +218,13 @@ const passing: ApprovalCardObservation = {
     final: action(cappedId, 'denied', 'rejected', null),
   },
   turnedOff: { status: 0, output: setTo({ kind: 'off' }), stderr: '' },
-  off: {
-    protocol: '2026-07-28',
-    elicitations: [],
-    proposal: {
-      name: 'stendar_plan_propose',
-      arguments: {},
-      isError: false,
-      structuredContent: {
-        outcome: 'succeeded',
-        result: {
-          kind: 'accepted',
-          action: { id: offId, state: 'awaiting_approval' },
-          replayed: false,
-        },
-        next: offNext,
-      },
-      text: '{}',
-      textBytes: 2,
-    },
-  },
+  off: waitingWithoutCard(offId),
   venueRequests: [
     { kind: 'submit', correlationId: approvedId },
     { kind: 'submit', correlationId: appId },
   ],
-  eventTypes: [
-    'authority.proposal-decision.decided',
-    'authority.proposal-decision.decided',
-    'authority.proposal-decision.decided',
-  ],
+  shownMethods: { card: 'agent-app-card', terminal: 'secret-knowledge' },
+  decidedMethods: ['secret-knowledge', 'agent-app-card', 'agent-app-card', 'agent-app-card'],
   secretFound: [],
   finalAuditVerified: true,
 };
@@ -291,6 +294,42 @@ describe('approval card scenario', () => {
         turnedOn: { ...passing.turnedOn, stderr: `${result}\n${warning}\n` },
       }),
     ).toEqual(['card-approvals-turned-on-after-warning']);
+  });
+
+  it('fails only card-new-client-shows-no-card when the client of a default setup gets a card that decides', () => {
+    expect(
+      failed({
+        ...passing,
+        setUp: {
+          ...passing.setUp,
+          proposal: ask({
+            protocol: '2026-07-28',
+            choices: ['approve', 'reject'],
+            message: 'Stendar asks you to approve: Buy 4 BTC-USD',
+            actionId: freshId,
+            state: 'awaiting_approval',
+            replayed: false,
+            next: null,
+            card: decidedCard('approved_once', freshId, 'scheduled'),
+          }),
+        },
+      }),
+    ).toEqual(['card-new-client-shows-no-card']);
+  });
+
+  it('fails only the matching invariant when the audit log or the action shows a card decision like a terminal decision', () => {
+    expect(
+      failed({
+        ...passing,
+        decidedMethods: passing.decidedMethods.map(() => 'secret-knowledge'),
+      }),
+    ).toEqual(['card-audit-records-every-decision']);
+    expect(
+      failed({
+        ...passing,
+        shownMethods: { card: 'secret-knowledge', terminal: 'secret-knowledge' },
+      }),
+    ).toEqual(['card-action-shows-decision-method']);
   });
 
   it('fails only card-approvals-off-shows-no-card when a card still asks after card approvals turn off', () => {

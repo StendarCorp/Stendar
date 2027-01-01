@@ -354,7 +354,9 @@ export interface ProposalNoticeMaterial {
 
 export type ProposalNoticeResult =
   | 'approved'
+  | 'approved_in_agent_app'
   | 'rejected'
+  | 'rejected_in_agent_app'
   | 'changes_requested'
   | 'expired'
   | 'cancelled'
@@ -369,7 +371,9 @@ const proposalListCommandLine = 'Decide with: stendar proposals list';
 
 const proposalNoticeResultLines: Readonly<Record<ProposalNoticeResult, string>> = {
   approved: 'Approved',
+  approved_in_agent_app: "Approved in the agent's app",
   rejected: 'Rejected',
+  rejected_in_agent_app: "Rejected in the agent's app",
   changes_requested: 'Changes requested',
   expired: 'Expired',
   cancelled: 'Cancelled',

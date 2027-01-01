@@ -288,9 +288,9 @@ const temporaryDirectory = (): string => {
   return directory;
 };
 
-const humanReadDispatcher = (now: () => number) => {
+const humanReadDispatcher = (now: () => number, records = disclosedChain) => {
   const service = makeAuditService({
-    persistence: persistenceFor(disclosedChain),
+    persistence: persistenceFor(records),
     resource,
   });
   const registry = makeOperationRegistry([
@@ -451,6 +451,36 @@ describe('audit operation contracts', () => {
     });
     expect(whole).toMatchObject({
       output: { nextCursor: null, records: [{ ordinal: 3 }, { ordinal: 4 }], withheldRecords: 3 },
+    });
+  });
+
+  it('names the method of each decided proposal, and says so when it cannot read one', async () => {
+    const decided = (ordinal: number, evidence: AuditRecord['evidence']): AuditRecord => ({
+      ...chainRecord(ordinal, 'workspace_01', 'human_01', []),
+      eventType: 'authority.proposal-decision.decided',
+      evidence,
+    });
+    const { dispatcher, registry } = humanReadDispatcher(
+      () => Date.parse('2026-09-24T00:00:00.000Z'),
+      [
+        chainRecord(1, 'workspace_01', 'human_01', []),
+        decided(2, { methodClass: 'agent-app-card' }),
+        decided(3, {}),
+        decided(4, { methodClass: 'a-method-from-elsewhere' }),
+      ],
+    );
+    const page = await dispatchOperation(registry, dispatcher, 'audit.read', humanPrincipal, {
+      limit: 50,
+    });
+    expect(page).toMatchObject({
+      output: {
+        records: [
+          { ordinal: 1, decisionMethod: null },
+          { ordinal: 2, decisionMethod: 'agent-app-card' },
+          { ordinal: 3, decisionMethod: null },
+          { ordinal: 4, decisionMethod: 'unreadable' },
+        ],
+      },
     });
   });
 

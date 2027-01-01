@@ -53,6 +53,7 @@ import {
   type DisclosureDiagnostic,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
+import { makeProposalDecisionMethodReader } from '@stendar/control/authority/proposals/assembly';
 import { makeCancellation } from '@stendar/control/coordination/cancellation';
 import { makeCommitment } from '@stendar/control/coordination/commitment';
 import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
@@ -197,6 +198,7 @@ const compose = (
   return makeActionsOperationComposition({
     ...(grantAuthorization === 'absent' ? {} : { grantAuthorization }),
     owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
+    readDecisionMethod: makeProposalDecisionMethodReader(harness),
     acceptProposal: makeProposalAcceptance({
       ...coordination(harness),
       materialBuilders: { exchange: exchangeMaterial },
@@ -829,6 +831,7 @@ describe('actions operation composition over SQLite', () => {
       const composition = makeActionsOperationComposition({
         grantAuthorization: ownerDecidesEveryGrant,
         owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
+        readDecisionMethod: makeProposalDecisionMethodReader(harness),
         acceptProposal: (request) =>
           Effect.flatMap(acceptance.acceptProposal(request), (result) =>
             Effect.promise(async () => {
@@ -1079,6 +1082,7 @@ describe('actions operation composition over SQLite', () => {
           ownerViewOperations: () => ownerViewOperations,
         }).representation,
         owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
+        readDecisionMethod: makeProposalDecisionMethodReader(harness),
         acceptProposal: makeProposalAcceptance({
           ...coordination(harness),
           materialBuilders: { exchange: exchangeMaterial },
@@ -1104,7 +1108,7 @@ describe('actions operation composition over SQLite', () => {
       expect(await listedIds(associated)).toEqual([first.actionId, second.actionId].sort());
       expect(
         await invoke(composition, associated, actionReadContract, { actionId: second.actionId }),
-      ).toEqual({ kind: 'visible', action: second.output.action });
+      ).toEqual({ kind: 'visible', action: second.output.action, decisionMethod: null });
       expect(await listedIds(unrelated)).toEqual([]);
       expect(
         await invoke(composition, unrelated, actionReadContract, { actionId: first.actionId }),

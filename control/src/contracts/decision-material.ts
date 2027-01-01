@@ -7,6 +7,8 @@ export const PROPOSAL_DECISION_OUTCOMES = [
 ] as const;
 export type ProposalDecisionOutcome = (typeof PROPOSAL_DECISION_OUTCOMES)[number];
 
+export const PROPOSAL_DECISION_DECIDED_EVENT = 'authority.proposal-decision.decided';
+
 export const CHANNEL_DECISION_OUTCOMES = ['approve', 'reject'] as const;
 export type ChannelDecisionOutcome = (typeof CHANNEL_DECISION_OUTCOMES)[number];
 

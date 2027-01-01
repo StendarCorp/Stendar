@@ -487,6 +487,21 @@ describe('approval cards in the agent app', () => {
       const shown = await shownAction(harness.financial, action.record.id, harness.agent);
       expect(shown).toMatchObject({ kind: 'visible', action: { state: 'scheduled' } });
       expect(shown).not.toHaveProperty('decisionMethod');
+      expect(
+        await shownAction(
+          harness.financial,
+          action.record.id,
+          NonHumanCredentialPrincipalContextSchema.parse({
+            ...harness.agent,
+            representing: {
+              kind: 'owner-association',
+              associationId: 'association-1',
+              ownerId: 'owner-1',
+              version: 1,
+            },
+          }),
+        ),
+      ).toMatchObject({ decisionMethod: 'agent-app-card' });
     });
   });
 
