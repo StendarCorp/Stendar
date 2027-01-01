@@ -13,6 +13,7 @@
   "dependencies": {
     "@astrojs/starlight": "^0.41.11",
     "astro": "^7.4.7",
+    "parse5": "8.1.1",
     "remark-directive": "4.0.0",
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",

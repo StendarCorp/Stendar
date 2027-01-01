@@ -103,7 +103,7 @@ const copiedSiteFiles = [
 
 const bundledSiteFile = /^_astro\/[^/]+\.(?:css|js)$/u;
 const ownSiteFile = /^(?:[^/]+\/)*[^/]+\.(?:html|xml)$/u;
-const docsMetadataFile = /^(?:llms|robots)\.txt$/u;
+const docsMetadataFile = /^(?:llms|robots|\.well-known\/security)\.txt$/u;
 
 function recordedAssetsByName(assets: JsonRecord): Map<string, string[]> {
   const byName = new Map<string, string[]>();
