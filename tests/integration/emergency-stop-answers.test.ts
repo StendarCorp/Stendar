@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
+import { lookUntil } from '@stendar/control/resources/wait';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PhoneStopIdSchema } from '../../harness/paired-phone-protocol/src/index.ts';
@@ -28,7 +29,6 @@ import {
   authenticateHuman,
   baseVenueConfiguration,
   enrollmentPassphrase,
-  holdFor,
   invokeOperation,
   issueAgentCredential,
   loginHuman,
@@ -130,13 +130,13 @@ const pairedPhone = async (daemon: RunningDaemon, human: HumanSession): Promise<
   const started = await asHuman(daemon, human, 'relay.pairing.start', { name: 'test phone' });
   const pairingId = textField(started, 'pairingId');
   const pairingUntil = async (kind: 'awaiting_code' | 'paired') => {
-    for (;;) {
-      const read = await asHuman(daemon, human, 'relay.pairing.read', { pairingId });
-      if (read?.kind === kind) return read;
-      if (read?.kind === 'ended' || read?.kind === 'unknown')
-        throw new Error(`the pairing ended ${JSON.stringify(read)}`);
-      await holdFor(100);
-    }
+    const read = await lookUntil(
+      () => asHuman(daemon, human, 'relay.pairing.read', { pairingId }),
+      (seen) => seen?.kind === kind || seen?.kind === 'ended' || seen?.kind === 'unknown',
+      { within: 30_000, pause: 100 },
+    );
+    if (read?.kind !== kind) throw new Error(`the pairing ended ${JSON.stringify(read)}`);
+    return read;
   };
   const paired = await phoneThroughPairing({
     link: textField(started, 'link'),
