@@ -291,7 +291,7 @@ The offline check covers the records in your workspace's export. To check the fu
 
 ## Look up a disclosure failure
 
-When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show <reference>` on stderr and exit `2`. The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
+When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show <reference>` on stderr and exit `2`. For `authority.emergency.stop`, `stendar invoke` exits `6` instead and says that the stop may be in force. See [If a stop fails](/guides/financial-controls/#if-a-stop-fails). The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
 
 - `stendar diagnostics show <reference>`
 - `stendar diagnostics clear`

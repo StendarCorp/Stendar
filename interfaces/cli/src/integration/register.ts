@@ -31,6 +31,8 @@ import {
   processSecretInput,
   processStdinIsTerminal,
   rejectsSecretChannel,
+  requiredCommandOptions,
+  requiredOptionValues,
 } from './secret-input.js';
 
 interface DiagnosticCommand extends Command {
@@ -470,27 +472,19 @@ export const registerIntegrationCommands = (
     (args) => {
       const operation = textArgument(args[0]);
       const options = commandOptions(args[1]);
-      if (
-        operation === undefined ||
-        options.input === undefined ||
-        options.contractVersion === undefined ||
-        options.inputDigest === undefined ||
-        options.outputDigest === undefined ||
-        options.contractDigest === undefined
-      ) {
+      const required = requiredOptionValues(options, requiredCommandOptions.invoke);
+      if (operation === undefined || required === undefined) {
         return {
           message: 'Invoke requires an operation, input, contract version, and the three digests.',
         };
       }
+      const { input, ...contract } = required;
       return prepare(
         {
           kind: 'invoke',
           operationId: operation,
-          inputText: options.input,
-          contractVersion: options.contractVersion,
-          inputDigest: options.inputDigest,
-          outputDigest: options.outputDigest,
-          contractDigest: options.contractDigest,
+          inputText: input,
+          ...contract,
           idempotencyKey: options.idempotencyKey,
         },
         options,
@@ -510,19 +504,15 @@ export const registerIntegrationCommands = (
     (args) => {
       const kind = textArgument(args[0]);
       const options = commandOptions(args[1]);
-      if (
-        kind === undefined ||
-        options.contractVersion === undefined ||
-        options.contractDigest === undefined
-      ) {
+      const contract = requiredOptionValues(options, requiredCommandOptions.query);
+      if (kind === undefined || contract === undefined) {
         return { message: 'Query requires a kind, contract version, and contract digest.' };
       }
       return prepare(
         {
           kind: 'query',
           queryKind: kind,
-          contractVersion: options.contractVersion,
-          contractDigest: options.contractDigest,
+          ...contract,
           argumentsText: options.arguments,
         },
         options,

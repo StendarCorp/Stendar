@@ -7,6 +7,7 @@ import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import { lookUntil } from '@stendar/control/resources/wait';
@@ -29,11 +30,14 @@ import {
   authenticateHuman,
   baseVenueConfiguration,
   enrollmentPassphrase,
+  exchangeAgentScopes,
   invokeOperation,
+  invokeSecret,
   issueAgentCredential,
   loginHuman,
   outputOf,
   pinnedClient,
+  proposeBuy,
   recordOf,
   removeTemporaryLayouts,
   repositoryRoot,
@@ -42,6 +46,7 @@ import {
   stopDaemon,
   temporaryLayout,
   textField,
+  waitForAction,
   type HumanSession,
   type RunningDaemon,
 } from './exchange-lifecycle-harness.ts';
@@ -81,9 +86,13 @@ const inDatabase = <Value>(use: (database: Database.Database) => Value): Value =
   }
 };
 
-const storedEvents = () =>
+const storedStops = (): readonly unknown[] =>
   inDatabase((database) =>
-    database.prepare('SELECT COUNT(*) FROM stendar_authority_emergency_restrictions').pluck().get(),
+    database
+      .prepare(
+        "SELECT id AS restrictionId, scope_key AS scopeKey FROM stendar_authority_emergency_restrictions WHERE event = 'stop' ORDER BY sequence",
+      )
+      .all(),
   );
 
 const withDaemon = async <Value>(use: (daemon: RunningDaemon) => Promise<Value>) => {
@@ -119,7 +128,7 @@ const asHuman = async (
   );
 
 const newAgent = async (daemon: RunningDaemon, human: HumanSession): Promise<Agent> => {
-  const secret = await issueAgentCredential({ daemon, human, scopes: ['actions:read'] });
+  const secret = await issueAgentCredential({ daemon, human, scopes: exchangeAgentScopes });
   return { secret, principalId: await agentPrincipalId({ daemon, secret }) };
 };
 
@@ -158,26 +167,67 @@ const stopsInForce = async (daemon: RunningDaemon): Promise<readonly unknown[]> 
   return listed.restrictions as readonly unknown[];
 };
 
-const stopAtTerminal = async (
+interface WaitingAction {
+  readonly agent: Agent;
+  readonly actionId: string;
+}
+
+const waitingWork = async (daemon: RunningDaemon): Promise<readonly WaitingAction[]> => {
+  const waiting: WaitingAction[] = [];
+  for (const agent of [installation.terminalAgent, installation.toolAgent]) {
+    const proposed = await proposeBuy({ daemon, secret: agent.secret, quantity: '1' });
+    waiting.push({ agent, actionId: textField(proposed.action, 'id') });
+  }
+  return waiting;
+};
+
+const statesOf = (daemon: RunningDaemon, waiting: readonly WaitingAction[]) =>
+  Promise.all(
+    waiting.map(async ({ agent, actionId }) => {
+      const read = await invokeSecret(daemon, agent.secret, 'action.read', { actionId });
+      const action = recordOf(outputOf(read)?.action);
+      return {
+        id: action?.id,
+        state: action?.state,
+        version: action?.version,
+        terminalCause: action?.terminalCause,
+      };
+    }),
+  );
+
+const stillWaiting = (waiting: readonly WaitingAction[]) =>
+  waiting.map(({ actionId }) => ({
+    id: actionId,
+    state: 'awaiting_approval',
+    terminalCause: null,
+  }));
+
+interface Terminal {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const atTerminal = async (
   env: NodeJS.ProcessEnv,
   argv: readonly string[],
   secret: string,
-): Promise<Said> => {
+): Promise<Terminal> => {
   const child = spawn(
     process.execPath,
-    [path.join(repositoryRoot, 'interfaces/cli/dist/bin/stendar.js'), ...argv],
-    { cwd: repositoryRoot, env, stdio: ['ignore', 'ignore', 'pipe', 'pipe'] },
+    [path.join(repositoryRoot, 'interfaces/cli/dist/bin/stendar.js'), ...argv, '--secret-fd', '3'],
+    { cwd: repositoryRoot, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] },
   );
-  let stderr = '';
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString('utf8');
-  });
-  const input = child.stdio[3];
-  if (!(input instanceof Writable)) throw new Error('the command has no secret descriptor');
+  const [, output, errors, input] = child.stdio;
+  if (output === null || errors === null || !(input instanceof Writable))
+    throw new Error('the command has no output or no secret descriptor');
   input.on('error', () => undefined);
   input.end(`${secret}\n`);
-  await once(child, 'close');
-  const code = child.exitCode;
+  const [stdout, stderr] = await Promise.all([text(output), text(errors), once(child, 'close')]);
+  return { code: child.exitCode, stdout, stderr };
+};
+
+const saidAtTerminal = ({ code, stderr }: Terminal): Said => {
   if (code === 0) return 'recorded';
   if (code === 2 && stderr.includes('Stendar could not record this stop'))
     return 'nothing recorded';
@@ -191,38 +241,46 @@ const selfScope = ({ principalId }: Agent) => ({
   principalId,
 });
 
+const invokeStop = async (
+  daemon: RunningDaemon,
+  env: NodeJS.ProcessEnv,
+  agent: Agent,
+): Promise<Terminal> => {
+  const described = await pinnedClient(daemon, {
+    kind: 'non-human-credential',
+    secret: agent.secret,
+  }).describe(OperationIdSchema.parse(stopOperation));
+  if (described.kind !== 'operation-described') throw new Error('the stop is not described');
+  const { contractVersion, inputDigest, outputDigest, contractDigest } = described.contract;
+  const key = `stop-${randomUUID()}`;
+  const input = { idempotencyKey: key, callerRequestId: key, scope: selfScope(agent) };
+  return atTerminal(
+    env,
+    [
+      'invoke',
+      stopOperation,
+      ...['--input', JSON.stringify(input)],
+      ...['--contract-version', String(contractVersion), '--input-digest', inputDigest],
+      ...['--output-digest', outputDigest, '--contract-digest', contractDigest],
+      ...['--idempotency-key', key, '--request-id', key],
+    ],
+    agent.secret,
+  );
+};
+
 type Surface = (daemon: RunningDaemon, env: NodeJS.ProcessEnv) => Promise<Said>;
 
 const surfaces = {
-  'stendar emergency stop': (_daemon, env) =>
-    stopAtTerminal(
-      env,
-      ['emergency', 'stop', '--scope', 'global', '--secret-fd', '3', '--automation'],
-      enrollmentPassphrase,
+  'stendar emergency stop': async (_daemon, env) =>
+    saidAtTerminal(
+      await atTerminal(
+        env,
+        ['emergency', 'stop', '--scope', 'global', '--automation'],
+        enrollmentPassphrase,
+      ),
     ),
-  'stendar invoke': async (daemon, env) => {
-    const { terminalAgent } = installation;
-    const described = await pinnedClient(daemon, {
-      kind: 'non-human-credential',
-      secret: terminalAgent.secret,
-    }).describe(OperationIdSchema.parse(stopOperation));
-    if (described.kind !== 'operation-described') throw new Error('the stop is not described');
-    const { contractVersion, inputDigest, outputDigest, contractDigest } = described.contract;
-    const key = `stop-${randomUUID()}`;
-    const input = { idempotencyKey: key, callerRequestId: key, scope: selfScope(terminalAgent) };
-    return stopAtTerminal(
-      env,
-      [
-        'invoke',
-        stopOperation,
-        ...['--secret-fd', '3', '--input', JSON.stringify(input)],
-        ...['--contract-version', String(contractVersion), '--input-digest', inputDigest],
-        ...['--output-digest', outputDigest, '--contract-digest', contractDigest],
-        ...['--idempotency-key', key, '--request-id', key],
-      ],
-      terminalAgent.secret,
-    );
-  },
+  'stendar invoke': async (daemon, env) =>
+    saidAtTerminal(await invokeStop(daemon, env, installation.terminalAgent)),
   stendar_emergency_stop: async (_daemon, env) => {
     const session = await openMcpStdioSession({
       command: process.execPath,
@@ -346,15 +404,15 @@ const whileRecordsFail = async <Value>(
   }
 };
 
-const losingTheAnswerToAStop = async (
+const losingTheAnswerToAStop = async <Answer>(
   daemon: RunningDaemon,
-  use: (env: NodeJS.ProcessEnv) => Promise<Said>,
-): Promise<Said> => {
+  use: (env: NodeJS.ProcessEnv) => Promise<Answer>,
+): Promise<Answer> => {
   const stateDirectory = mkdtempSync(path.join(tmpdir(), 'stop-answers-'));
   const env = environment(stateDirectory);
   const endpoint = locateInstallationEndpoint({ platform: process.platform, env });
   if (endpoint.kind !== 'located') throw new Error('the route has no socket path');
-  const before = storedEvents();
+  const before = storedStops().length;
   let lost = false;
   const route = createServer((client) => {
     const runtime = connect(daemon.runtimeSocket);
@@ -365,7 +423,7 @@ const losingTheAnswerToAStop = async (
     client.on('error', cut).on('close', cut).pipe(runtime);
     runtime.on('error', cut).on('close', cut);
     runtime.on('data', (chunk: Buffer) => {
-      if (lost || storedEvents() === before) {
+      if (lost || storedStops().length === before) {
         client.write(chunk);
         return;
       }
@@ -387,81 +445,175 @@ const losingTheAnswerToAStop = async (
   }
 };
 
-const stopsSince = (before: readonly unknown[], after: readonly unknown[]) => {
+const stoppedScopes = () => [...new Set(Object.keys(surfaces).map(scopeStoppedBy))].toSorted();
+
+const scopesSince = (before: readonly unknown[], after: readonly unknown[]) => {
   const known = before.map((stop) => textField(stop, 'restrictionId'));
   return after
     .filter((stop) => !known.includes(textField(stop, 'restrictionId')))
-    .map((stop) => textField(stop, 'scopeKey'))
-    .toSorted();
+    .map((stop) => textField(stop, 'scopeKey'));
 };
 
-const stoppedScopes = () =>
-  [
-    'global',
-    ...[installation.terminalAgent, installation.toolAgent].map(
-      ({ principalId }) => `self:agent:${principalId}`,
-    ),
-  ].toSorted();
+const scopesInThePrintedCheck = async ({ stderr }: Terminal, { secret }: Agent) => {
+  const describing = /stendar (describe \S+)/u.exec(stderr)?.[1];
+  const querying = /stendar (query \S+(?: --\S+ <[^>]+>)*)/u.exec(stderr)?.[1];
+  if (describing === undefined || querying === undefined)
+    throw new Error(`no check was printed in ${stderr}`);
+  const described = await atTerminal(environment(), describing.split(' '), secret);
+  const contract = recordOf(recordOf(recordOf(JSON.parse(described.stdout))?.result)?.contract);
+  const listed = await atTerminal(
+    environment(),
+    querying
+      .replace('<version>', String(contract?.contractVersion))
+      .replace('<contract-digest>', String(contract?.contractDigest))
+      .split(' '),
+    secret,
+  );
+  if (listed.code !== 0) throw new Error(`the check exited ${listed.code} ${listed.stderr}`);
+  const restrictions = outputOf(recordOf(JSON.parse(listed.stdout))?.result)?.restrictions;
+  return (restrictions as readonly unknown[]).map((stop) => textField(stop, 'scopeKey'));
+};
+
+const scopeStoppedBy = (surface: string): string => {
+  switch (surface) {
+    case 'stendar invoke':
+      return `self:agent:${installation.terminalAgent.principalId}`;
+    case 'stendar_emergency_stop':
+      return `self:agent:${installation.toolAgent.principalId}`;
+    default:
+      return 'global';
+  }
+};
+
+const sendingEach = async (
+  through: Readonly<Record<string, Surface>>,
+  send: (surface: Surface) => Promise<Said>,
+) => {
+  const sent: { readonly surface: string; readonly said: Said; readonly stored: string[] }[] = [];
+  for (const [surface, stop] of Object.entries(through)) {
+    const before = storedStops();
+    const said = await send(stop);
+    sent.push({ surface, said, stored: scopesSince(before, storedStops()) });
+  }
+  return sent;
+};
+
+const eachStoringItsOwnStop = (through: Readonly<Record<string, Surface>>, said: Said) =>
+  Object.keys(through).map((surface) => ({ surface, said, stored: [scopeStoppedBy(surface)] }));
 
 describe('integration: what a user reads after a stop agrees with what is in force after a restart', () => {
-  it(
-    'says that nothing was recorded, and only the earlier stop is in force',
-    async () => {
-      const { before, said } = await withDaemon(async (daemon) => ({
+  const unrecorded = async (
+    ending: Parameters<typeof whileRecordsFail>[0],
+    through: Readonly<Record<string, Surface>>,
+  ) => {
+    const { before, waiting, states, sent } = await withDaemon(async (daemon) => {
+      const work = await waitingWork(daemon);
+      return {
         before: await stopsInForce(daemon),
-        said: await whileRecordsFail('ABORT', async () => {
-          const answers: Said[] = [];
-          for (const send of Object.values<Surface>(surfaces))
-            answers.push(await send(daemon, environment()));
-          return answers;
-        }),
-      }));
+        waiting: work,
+        states: await statesOf(daemon, work),
+        sent: await whileRecordsFail(ending, () =>
+          sendingEach(through, (stop) => stop(daemon, environment())),
+        ),
+      };
+    });
+    const restarted = await withDaemon(async (daemon) => ({
+      after: await stopsInForce(daemon),
+      statesAfter: await statesOf(daemon, waiting),
+    }));
+    return { before, waiting, states, sent, ...restarted };
+  };
 
-      expect(said).toEqual(Object.keys(surfaces).map(() => 'nothing recorded'));
-      expect(before).toMatchObject([{ scopeKey: 'connector:binding-earlier' }]);
-      expect(await withDaemon(stopsInForce)).toEqual(before);
+  it(
+    'says that nothing was recorded, and after the restart only the earlier stop is in force and every action still waits',
+    async () => {
+      const seen = await unrecorded('ABORT', surfaces);
+
+      expect(seen.sent).toEqual(
+        Object.keys(surfaces).map((surface) => ({
+          surface,
+          said: 'nothing recorded',
+          stored: [],
+        })),
+      );
+      expect(seen.before).toMatchObject([{ scopeKey: 'connector:binding-earlier' }]);
+      expect(seen.after).toEqual(seen.before);
+      expect(seen.states).toMatchObject(stillWaiting(seen.waiting));
+      expect(seen.statesAfter).toEqual(seen.states);
     },
     caseMilliseconds,
   );
 
   it.each(Object.entries<Surface>(surfaces))(
-    '%s says that the stop may be in force when the database ended the write, and the restart shows that it is not',
-    async (_name, send) => {
-      const { before, said } = await withDaemon(async (daemon) => ({
-        before: await stopsInForce(daemon),
-        said: await whileRecordsFail('ROLLBACK', () => send(daemon, environment())),
-      }));
+    '%s says that the stop may be in force when the database ended the write, and the restart shows that it is not and that every action still waits',
+    async (surface, send) => {
+      const seen = await unrecorded('ROLLBACK', { [surface]: send });
 
-      expect(said).toBe('may be in force');
-      expect(before).toMatchObject([{ scopeKey: 'connector:binding-earlier' }]);
-      expect(await withDaemon(stopsInForce)).toEqual(before);
+      expect(seen.sent).toEqual([{ surface, said: 'may be in force', stored: [] }]);
+      expect(seen.before).toMatchObject([{ scopeKey: 'connector:binding-earlier' }]);
+      expect(seen.after).toEqual(seen.before);
+      expect(seen.states).toMatchObject(stillWaiting(seen.waiting));
+      expect(seen.statesAfter).toEqual(seen.states);
     },
     caseMilliseconds,
   );
 
   it(
-    'says that a stop may be in force when its answer is lost, and that a recorded stop is recorded, and the restart shows both in force',
+    'says that a stop may be in force when its answer is lost, and that a recorded stop is recorded, and the restart shows both in force and the waiting actions cancelled',
     async () => {
       const { 'paired phone': _phone, ...throughTheRoute } = surfaces;
-      const first = await withDaemon(async (daemon) => {
-        const before = await stopsInForce(daemon);
-        const said: Said[] = [];
-        for (const send of Object.values<Surface>(throughTheRoute))
-          said.push(await losingTheAnswerToAStop(daemon, (env) => send(daemon, env)));
-        return { before, said };
-      });
-      const second = await withDaemon(async (daemon) => {
-        const before = await stopsInForce(daemon);
-        const said: Said[] = [];
-        for (const send of Object.values<Surface>(surfaces))
-          said.push(await send(daemon, environment()));
-        return { before, said };
+      const first = await withDaemon(async (daemon) => ({
+        waiting: await waitingWork(daemon),
+        before: await stopsInForce(daemon),
+        sent: await sendingEach(throughTheRoute, (stop) =>
+          losingTheAnswerToAStop(daemon, (env) => stop(daemon, env)),
+        ),
+      }));
+      const second = await withDaemon(async (daemon) => ({
+        before: await stopsInForce(daemon),
+        cancelled: await Promise.all(
+          first.waiting.map(({ agent, actionId }) =>
+            waitForAction({ daemon, secret: agent.secret, actionId, states: ['cancelled'] }),
+          ),
+        ),
+        sent: await sendingEach(surfaces, (stop) => stop(daemon, environment())),
+        stored: storedStops(),
+      }));
+      const after = await withDaemon(stopsInForce);
+
+      expect(first.sent).toEqual(eachStoringItsOwnStop(throughTheRoute, 'may be in force'));
+      expect(scopesSince(first.before, second.before).toSorted()).toEqual(stoppedScopes());
+      expect(second.cancelled).toMatchObject(
+        first.waiting.map(({ actionId }) => ({ id: actionId, terminalCause: 'emergency_stop' })),
+      );
+      expect(second.sent).toEqual(eachStoringItsOwnStop(surfaces, 'recorded'));
+      expect(scopesSince(second.before, after).toSorted()).toEqual(stoppedScopes());
+      expect(storedStops()).toEqual(second.stored);
+    },
+    caseMilliseconds,
+  );
+
+  it(
+    'prints a check that an agent can run with its own credential, and the check lists its stop only when one was recorded',
+    async () => {
+      const seen = await withDaemon(async (daemon) => {
+        const agent = await newAgent(daemon, await loginHuman(daemon, installation.humanId));
+        const unrecorded = await whileRecordsFail('ABORT', () =>
+          invokeStop(daemon, environment(), agent),
+        );
+        const withoutIt = await scopesInThePrintedCheck(unrecorded, agent);
+        const lost = await losingTheAnswerToAStop(daemon, (env) => invokeStop(daemon, env, agent));
+        return {
+          said: [unrecorded, lost].map(saidAtTerminal),
+          withoutIt,
+          withIt: await scopesInThePrintedCheck(lost, agent),
+          scopeKey: `self:agent:${agent.principalId}`,
+        };
       });
 
-      expect(first.said).toEqual(['may be in force', 'may be in force', 'may be in force']);
-      expect(stopsSince(first.before, second.before)).toEqual(stoppedScopes());
-      expect(second.said).toEqual(Object.keys(surfaces).map(() => 'recorded'));
-      expect(stopsSince(second.before, await withDaemon(stopsInForce))).toEqual(stoppedScopes());
+      expect(seen.said).toEqual(['nothing recorded', 'may be in force']);
+      expect(seen.withoutIt).not.toContain(seen.scopeKey);
+      expect(seen.withIt).toContain(seen.scopeKey);
     },
     caseMilliseconds,
   );

@@ -484,7 +484,8 @@ export type StopRoute = 'command' | 'invoke';
 
 export const stopListCheck = {
   command: 'stendar emergency list',
-  invoke: 'stendar query authority.emergency.list, or log in with stendar emergency list',
+  invoke:
+    'stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list',
 } as const satisfies Record<StopRoute, string>;
 
 export const uncertainStopStatement = (route: StopRoute): string =>

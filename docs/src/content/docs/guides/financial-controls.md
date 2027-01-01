@@ -278,7 +278,14 @@ Check the stop with `stendar emergency list`. Review [orders that can still sett
 - **Stendar could not record the stop.** This stop stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run `stendar daemon stop` to keep everything from starting, and cancel open orders at your exchange.
 - **Stendar does not know whether it recorded the stop.** It may be in force. Check with `stendar emergency list`. If that fails too, run `stendar daemon stop`, then `stendar daemon start`, and check again. If the stop is not listed, send the stop again. Approved work can start before that.
 
-`stendar invoke authority.emergency.stop` tells you the same. It exits `2` when it stopped nothing and `6` when the stop may be in force. An earlier call with the same idempotency key can have recorded a stop, so check the list with `stendar query authority.emergency.list` or `stendar emergency list`.
+`stendar invoke authority.emergency.stop` tells you the same. It exits `2` when it stopped nothing and `6` when the stop may be in force. An earlier call with the same idempotency key can have recorded a stop, so check the list. Log in and run `stendar emergency list`, or use the agent's credential:
+
+```text
+stendar describe authority.emergency.list --secret-fd 3
+stendar query authority.emergency.list --secret-fd 3 --contract-version <version> --contract-digest <contract-digest>
+```
+
+`stendar describe` prints the version and the contract digest that `stendar query` needs.
 
 ### Resume trading
 

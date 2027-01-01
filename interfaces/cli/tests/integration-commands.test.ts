@@ -2613,7 +2613,7 @@ describe('client protocol integration commands', () => {
 
   const stopOperation = 'authority.emergency.stop';
   const stopList =
-    'Check with stendar query authority.emergency.list, or log in with stendar emergency list.';
+    'Check with stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list.';
   const mayBeInForce = `Stendar does not know whether it recorded this stop, so it may be in force. ${stopList} If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again. Approved work can start before that.\n`;
   const recordedStop = {
     kind: 'stopped',

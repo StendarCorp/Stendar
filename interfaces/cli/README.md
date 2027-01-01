@@ -201,7 +201,7 @@ stendar diagnostics show <reference>
 stendar diagnostics clear
 ```
 
-A `DISCLOSURE_FAILED` result from `stendar invoke` or `stendar query` exits `2` and names its reference on stderr. `diagnostics show` prints the local entry for that reference, which names the operation, the output schema, the failure phase, and the output field paths without any refused value. `diagnostics clear` deletes the local diagnostics file and the daemon's stderr logs. The daemon keeps the newest 1,000 entries in `diagnostics.v1.jsonl` in the state directory, readable only by your OS account, and also writes each entry to its stderr log. See the [CLI guide](https://docs.stendar.com/guides/cli/) for exit codes and redaction.
+A `DISCLOSURE_FAILED` result from `stendar invoke` or `stendar query` exits `2` and names its reference on stderr. For `authority.emergency.stop` it exits `6`, because the stop may be in force. `diagnostics show` prints the local entry for that reference, which names the operation, the output schema, the failure phase, and the output field paths without any refused value. `diagnostics clear` deletes the local diagnostics file and the daemon's stderr logs. The daemon keeps the newest 1,000 entries in `diagnostics.v1.jsonl` in the state directory, readable only by your OS account, and also writes each entry to its stderr log. See the [CLI guide](https://docs.stendar.com/guides/cli/) for exit codes and redaction.
 
 ## Actions and the restart hold
 

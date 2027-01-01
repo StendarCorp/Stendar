@@ -206,7 +206,7 @@ Choose **Emergency stop** and confirm to stop trading globally. Even in notify m
 
 If Stendar could not record the stop, the page says that this stop stopped nothing. If the page does not know whether Stendar recorded it, the page says that the stop may be in force. Send the stop again, or check at the terminal with `stendar emergency list`. Approved work can start before that.
 
-**Try again** sends a new stop. If Stendar records it, trading is stopped, also when someone resumed in the meantime. If it fails too, the page says so again. Check the audit log for cancellations. A revoked phone cannot stop trading, and no phone can while the relay is off.
+**Try again** asks you to confirm, and **Stop everything** then sends a new stop. If Stendar records it, trading is stopped, also when someone resumed in the meantime. If it fails too, the page says so again. Check the audit log for cancellations. A revoked phone cannot stop trading, and no phone can while the relay is off.
 
 To [resume from the terminal](/guides/financial-controls/#resume-trading), log in as the installation owner. You also need global resume authority.
 
