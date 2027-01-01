@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
-import { RELAY_PATH } from '@stendar/relay-protocol';
+import { RELAY_PATH, relayConnectionUrl } from '@stendar/relay-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -147,7 +147,9 @@ describe('stendar-relay executable', () => {
     const relay = launch({ STENDAR_RELAY_PORT: '0' });
     const port = await relay.started;
     const { runtime } = await pairing();
-    const peer = await openPeer(`ws://127.0.0.1:${String(port)}${RELAY_PATH}`);
+    const peer = await openPeer(
+      relayConnectionUrl(`ws://127.0.0.1:${String(port)}${RELAY_PATH}`, runtime),
+    );
     expect(await peer.register(runtime)).toEqual({ type: 'registered', peer: 'offline' });
 
     relay.child.kill('SIGTERM');

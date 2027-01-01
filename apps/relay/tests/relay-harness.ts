@@ -8,6 +8,7 @@ import {
   createRelayToken,
   hashRelayToken,
   parseRelayNotice,
+  relayConnectionUrl,
   type RelayNotice,
   type RelayRegistration,
 } from '@stendar/relay-protocol';
@@ -329,7 +330,11 @@ export interface TestRelay {
   readonly clock: ManualClock;
   readonly logLines: string[];
   readonly url: string;
-  readonly connect: (headers?: Record<string, string>) => Promise<TestPeer>;
+  readonly connect: (headers?: Record<string, string>, query?: string) => Promise<TestPeer>;
+  readonly connectFor: (
+    registration: Pick<RelayRegistration, 'mailboxId'>,
+    headers?: Record<string, string>,
+  ) => Promise<TestPeer>;
 }
 
 export const startTestRelay = async (
@@ -355,15 +360,17 @@ export const startTestRelay = async (
   });
   running.add(relay);
   const url = `ws://127.0.0.1:${String(relay.port)}${RELAY_PATH}`;
+  const open = async (address: string, headers?: Record<string, string>): Promise<TestPeer> => {
+    const peer = await openPeer(address, headers);
+    peers.add(peer.socket);
+    return peer;
+  };
   return {
     relay,
     clock,
     logLines,
     url,
-    connect: async (headers) => {
-      const peer = await openPeer(url, headers);
-      peers.add(peer.socket);
-      return peer;
-    },
+    connect: (headers, query = '') => open(`${url}${query}`, headers),
+    connectFor: (registration, headers) => open(relayConnectionUrl(url, registration), headers),
   };
 };

@@ -2,14 +2,17 @@ import { createECDH, randomBytes } from 'node:crypto';
 import type { ProviderHttpRequest } from '@stendar/control/resources';
 import { Effect, type Clock } from 'effect';
 import { TestClock } from 'effect/testing';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ConsoleLogger } from '@stendar/core';
 import { ExchangeQuoteSchema } from '@stendar/feature-exchange';
 import {
   PHONE_STOP_ID_BYTES,
   PAIRING_LINK_MAXIMUM_LENGTH,
   PhoneStopIdSchema,
   RELAY_URL_MAXIMUM_LENGTH,
+  TerminalCodeSchema,
   parsePairingLink,
+  type PairingCode,
 } from '@stendar/paired-phone-protocol';
 import {
   StaticKey,
@@ -18,7 +21,13 @@ import {
   offerCode,
   type ChannelBinding,
 } from '@stendar/relay-channel';
-import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
+import {
+  RELAY_REFUSAL_CLOSE_CODES,
+  createRelayRegistration,
+  deriveMailboxId,
+  hashRelayToken,
+  relayConnectionUrl,
+} from '@stendar/relay-protocol';
 import { pairLatePhone } from '../fixtures/redesign/late-phone.js';
 import type { ExchangeLifecycleInput } from '../../src/exchange-lifecycle/assembly.js';
 import { testExecutionBinding } from './exchange-lifecycle-binding.js';
@@ -56,7 +65,11 @@ import {
   type PairingPhone,
   type TestRelay,
 } from './paired-phone-harness.js';
+import { webSocketRelayTransport } from '../../src/adapters/relay-websocket.js';
 import { matching } from '../../../../tests/matchers.js';
+import { startRelayEdgeFixture } from '../../../../tooling/verify-stendar/src/relay-edge-fixture.js';
+import { openPairedLink, type LinkStatus } from '../../../phone-page/src/paired-link.js';
+import { pairWithCode, type PairingProgress } from '../../../phone-page/src/pairing.js';
 
 afterEach(async () => {
   await cleanupCompositionHarness();
@@ -247,6 +260,133 @@ const startDaemon = (
   options: Partial<Parameters<typeof startInProcessDaemon>[0]> = {},
 ): Promise<InProcessDaemon> => startInProcessDaemon({ layout, ...options });
 
+const recordPageAddresses = (): readonly string[] => {
+  const addresses: string[] = [];
+  vi.stubGlobal(
+    'WebSocket',
+    class extends WebSocket {
+      constructor(url: string) {
+        super(url);
+        addresses.push(url);
+      }
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  return addresses;
+};
+
+const firstHexDigitOf = async (
+  tokens: Pick<PairingCode, 'deviceToken' | 'runtimeTokenHash'>,
+): Promise<string> => {
+  const mailboxId = await deriveMailboxId({
+    runtimeTokenHash: tokens.runtimeTokenHash,
+    deviceTokenHash: await hashRelayToken(tokens.deviceToken),
+  });
+  return Buffer.from(mailboxId, 'base64url').toString('hex').slice(0, 1);
+};
+
+describe('the routing key both ends put in the relay address', () => {
+  it('is the same for the daemon and the phone page while they pair, exchange a message and reconnect', async () => {
+    const quiet = new ConsoleLogger({}, { write: () => {} });
+    let relay = await startRelayEdgeFixture({ logger: quiet });
+    onTestFinished(() => relay.stop());
+    const { port } = relay;
+    const relayUrl = `ws://127.0.0.1:${String(port)}/relay`;
+    const daemonAddresses: string[] = [];
+    const pageAddresses = recordPageAddresses();
+    const daemon = await startDaemon(temporaryLayout(), {
+      relayTransport: {
+        connect: (url, events) => {
+          daemonAddresses.push(url);
+          return webSocketRelayTransport.connect(url, events);
+        },
+      },
+    });
+    const human = await authenticateHuman(daemon);
+    await invoke(daemon, human, 'relay.enable', {
+      relay: { kind: 'user-operated', url: relayUrl },
+    });
+    const { pairingId, link } = await startPairing(daemon, human);
+    const code = pairingCodeOf(link);
+    await vi.waitFor(async () => {
+      await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
+        relay: { connection: 'connected' },
+      });
+    }, relayWait);
+
+    const staticKey = await StaticKey.generate();
+    const progress: PairingProgress[] = [];
+    const pairing = pairWithCode({
+      code,
+      staticKey,
+      onProgress: (step) => {
+        progress.push(step);
+      },
+    });
+    await vi.waitFor(() => {
+      expect(progress.at(-1)).toMatchObject({ kind: 'enter-code', entry: 'ready' });
+    }, relayWait);
+    const shown = await awaitPairingState(daemon, human, pairingId, 'awaiting_code');
+    pairing.enterCode(TerminalCodeSchema.parse(textField(shown, 'code')));
+    const paired = await pairing.outcome;
+    if (paired.kind !== 'paired') throw new Error(`the page did not pair: ${paired.kind}`);
+
+    let status: LinkStatus = 'connecting';
+    const phone = openPairedLink({
+      target: {
+        relayUrl,
+        responderKey: code.responderKey,
+        deviceToken: paired.deviceToken,
+        runtimeTokenHash: paired.runtimeTokenHash,
+      },
+      staticKey,
+      timing: {
+        answerMilliseconds: 10_000,
+        handshakeMilliseconds: 10_000,
+        reconnectBaseMilliseconds: 50,
+        reconnectCapMilliseconds: 200,
+      },
+      onStatus: (next) => {
+        status = next;
+      },
+      onFailure: (error) => {
+        throw error;
+      },
+    });
+    onTestFinished(() => {
+      phone.stop();
+    });
+    const answersTheProposals = async () => {
+      await vi.waitFor(() => {
+        expect(status).toBe('connected');
+      }, relayWait);
+      expect(await phone.ask({ type: 'list-waiting-proposals' })).toMatchObject({
+        kind: 'answered',
+        message: { type: 'waiting-proposals' },
+      });
+    };
+    await answersTheProposals();
+
+    const beforeRestart = { daemon: daemonAddresses.length, page: pageAddresses.length };
+    await relay.stop();
+    await vi.waitFor(() => {
+      expect(status).not.toBe('connected');
+    }, relayWait);
+    relay = await startRelayEdgeFixture({ port, logger: quiet });
+    await answersTheProposals();
+
+    const pairingAddress = `${relayUrl}?r=${await firstHexDigitOf(code)}`;
+    const phoneAddress = `${relayUrl}?r=${await firstHexDigitOf(paired)}`;
+    expect(pageAddresses[0]).toBe(pairingAddress);
+    expect(daemonAddresses[0]).toBe(pairingAddress);
+    expect(new Set(pageAddresses.slice(1))).toEqual(new Set([phoneAddress]));
+    expect(new Set(pageAddresses.slice(beforeRestart.page))).toEqual(new Set([phoneAddress]));
+    expect(new Set(daemonAddresses.slice(beforeRestart.daemon))).toEqual(new Set([phoneAddress]));
+  }, 120_000);
+});
+
 describe('the relay connection', () => {
   it('opens no connection before relay enable, and connects only to the configured relay after', async () => {
     const relay = await startTestRelay();
@@ -346,10 +486,16 @@ describe('the relay connection', () => {
       kind: 'enabled',
       relay: { kind: 'stendar-operated', url: 'wss://relay.stendar.com/relay' },
     });
-    await startPairing(daemon, human);
+    const { link } = await startPairing(daemon, human);
+    const { deviceToken, runtimeTokenHash } = pairingCodeOf(link);
+    const pairingMailbox = await createRelayRegistration({
+      role: 'device',
+      token: deviceToken,
+      peerTokenHash: runtimeTokenHash,
+    });
 
     await vi.waitFor(() => {
-      expect(urls).toEqual(['wss://relay.stendar.com/relay']);
+      expect(urls).toEqual([relayConnectionUrl('wss://relay.stendar.com/relay', pairingMailbox)]);
     }, relayWait);
     await expect(invoke(daemon, human, 'relay.status.read')).resolves.toMatchObject({
       relay: {

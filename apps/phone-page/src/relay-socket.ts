@@ -1,5 +1,6 @@
 import {
   parseRelayNotice,
+  relayConnectionUrl,
   type RelayRefusalCode,
   type RelayRegistration,
 } from '@stendar/relay-protocol';
@@ -15,11 +16,11 @@ export interface RelaySocket {
 }
 
 export const openRelaySocket = (input: {
-  readonly url: string;
+  readonly relayUrl: string;
   readonly registration: RelayRegistration;
   readonly onEvent: (event: RelayEvent) => void;
 }): RelaySocket => {
-  const socket = new WebSocket(input.url);
+  const socket = new WebSocket(relayConnectionUrl(input.relayUrl, input.registration));
   socket.binaryType = 'arraybuffer';
   let registered = false;
   let refusal: RelayRefusalCode | null = null;

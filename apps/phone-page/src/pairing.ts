@@ -264,7 +264,7 @@ export const pairWithCode = (input: {
     })
       .then((registration) => {
         channel = openChannelSocket({
-          url: code.relayUrl,
+          relayUrl: code.relayUrl,
           registration,
           initiate: () =>
             initiatePairingHandshake({

@@ -6,6 +6,8 @@
 
 A runtime opens a mailbox when it registers for it. A device can join a mailbox only while a runtime holds it. Each connection belongs to one mailbox. A newer registration for the same role and mailbox closes the older connection with `REPLACED`.
 
+The address of each connection carries a routing key that both sides derive from the mailbox ID, such as `/relay?r=7`. The relay refuses a registration with `MAILBOX_MISMATCH` when the key is missing or belongs to another mailbox. A daemon from before the routing key sends none, so when you run your own relay, update the daemon first and the relay after it. A relay from before the routing key ignores it. [The protocol README](https://github.com/StendarCorp/Stendar/blob/main/harness/relay-protocol/README.md#routing-key) defines the key.
+
 The relay forwards each binary frame to the other side when it arrives. When the other side is not connected, the relay drops the frame and answers `PEER_OFFLINE`. When the runtime disconnects, its device receives a `peer offline` notice and stays connected until its idle timeout. When the runtime registers again, the device receives a `peer online` notice.
 
 The relay holds mailbox IDs and connection counts in memory only. It keeps no token and no token hash after it checks a registration. A restart forgets every mailbox, so each runtime registers again before its devices can join.
@@ -50,6 +52,8 @@ The relay refuses an upgrade on any path other than `/relay` with HTTP 404, and 
 
 Set `RELAY_EDGE_SECRET` to a randomly generated value. Configure the reverse proxy to replace any incoming `x-relay-edge-secret` header with that value on each forwarded HTTP request and WebSocket upgrade. The relay requires exactly one matching header and returns HTTP 403 if the check fails. This check runs before the relay reads a forwarded client address.
 
+The reverse proxy must forward the query of each request unchanged. Without the routing key in it, the relay refuses every registration with `MAILBOX_MISMATCH`.
+
 A plain GET or HEAD request whose target is exactly `/health` skips the edge check, so a hosting platform's health check can reach the relay directly. A plain request has no `Content-Length`, `Transfer-Encoding`, `Expect` or `Upgrade` header. The relay answers it with HTTP 200 and the body `ok` followed by a newline, sends no version, configuration or state, and closes the connection. It answers before it reads a forwarded client address, so a health check through a listed proxy is not counted against its forwarded client address. A health check that connects directly still counts toward the per-address limits by its peer address. Any other `/health` request, including one with a query or a WebSocket upgrade, still needs the edge header, as does every other target.
 
 The relay speaks plain HTTP and WebSocket. Run it behind a reverse proxy that terminates TLS, so clients connect with `wss://`. Every page answer and every refusal the relay writes itself carries `Strict-Transport-Security: max-age=63072000`, so a browser that has reached the relay over HTTPS once uses HTTPS for its host for two years, even when a person types the address without `https://`. Handshake errors that the WebSocket library or Node's HTTP parser write do not carry it, and a browser ignores the header on a plain HTTP answer. The proxy must answer plain HTTP with a redirect to HTTPS, because the relay never sees that request when the proxy owns the HTTP port. The relay listens on loopback unless `STENDAR_RELAY_HOST` names another address. The container image sets `STENDAR_RELAY_HOST=0.0.0.0` because the proxy reaches it over the container network, so the container must sit behind that proxy. See [Container image](#container-image).
@@ -85,6 +89,7 @@ The relay writes JSON lines to stderr through the shared redacting logger in `@s
 - `relay stopped`, or `relay could not stop cleanly` with the error code.
 - `relay could not start`, with the invalid variable's name or the error code, such as `EADDRINUSE`.
 - `relay admission check failed`, `relay registration failed`, `relay page read failed`, and `relay server error`.
+- `relay refused routing keys`, with how many registrations it refused for each key, or for a `missing` or `invalid` one. It writes this line at most once a minute, and once more when it stops.
 - `relay dropped log lines that did not fit in its log queue`, with how many.
 
 No line holds an address, a token, a token hash, a mailbox ID, an admission value, or frame content.
