@@ -31,7 +31,7 @@ import {
   timedOutAnswer,
   transportLostAfterWrite,
 } from './outcome-unknown.js';
-import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { matching } from '../../../tests/matchers.js';
 
 const watchedDigests = vi.hoisted(() => ({
@@ -569,7 +569,10 @@ const stoppedAfterRefusedSetup = async (paths: {
 };
 
 const wallClockAheadStates = new Set<string>();
-launchDaemonsWithWallClockAhead(wallClockAheadStates);
+launchDaemonsWithWallClockAhead(
+  wallClockAheadStates,
+  join(inject('isolatedHome').root, 'setup-daemon-compile-cache'),
+);
 
 const startDaemon = (env: NodeJS.ProcessEnv, stdin: SecretInputStream = new UnreadInput()) =>
   run(['daemon', 'start', '--unlock-secret-fd', unlockFd(), '--automation'], { env, stdin });
