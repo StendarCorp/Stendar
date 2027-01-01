@@ -42,6 +42,7 @@ import {
   type MCPServerConfig,
 } from '../src/server.js';
 import { connectStdio } from '../src/transports/stdio.js';
+import { HOW_TO_STOP, lineCodexShows } from './fixtures/shown-instructions.js';
 import { matching } from '../../../tests/matchers.js';
 
 const MODERN = { versionNegotiation: { mode: { pin: '2026-07-28' } } } as const;
@@ -79,6 +80,7 @@ const LINUX_KERNEL = '6.8.0-45-generic';
 const WSL_KERNEL = '5.15.153.1-microsoft-standard-WSL2';
 
 const INSTRUCTIONS = [
+  'To stop trading or everything, call stendar_emergency_stop for your own work (self). Say stopped only for the scope it answers stopped. To stop more, a user with emergency stop authority at global scope runs stendar emergency stop --scope global.',
   'Plan before proposing.',
   'Plans are inert.',
   'A proposal may execute at once.',
@@ -843,6 +845,18 @@ describe('stendar MCP server tool list', () => {
       const { client } = await connect(readyServer().config, clientOptions);
 
       expect(client.getInstructions()).toBe(INSTRUCTIONS);
+    },
+  );
+
+  it.each([
+    ['2026-07-28', MODERN],
+    ['2025-06-18', LEGACY],
+  ] as const)(
+    'tells a model that Codex shows only the first line how to stop, when to say stopped, and who stops more, on %s',
+    async (_revision, clientOptions) => {
+      const { client } = await connect(readyServer().config, clientOptions);
+
+      expect(lineCodexShows(client.getInstructions())).toMatch(HOW_TO_STOP);
     },
   );
 
@@ -3027,6 +3041,18 @@ const actionDto = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const heldAction = (overrides: Record<string, unknown> = {}) =>
+  actionDto({
+    state: 'awaiting_approval',
+    coverage: { kind: 'human_approval', standingAuthorizationId: null },
+    blocker: {
+      code: 'EMERGENCY_STOP',
+      message: 'an emergency stop at global holds this action, so it will not start',
+      details: { restrictionId: `emr_${'4'.repeat(32)}`, scopeKey: 'global' },
+    },
+    ...overrides,
+  });
+
 const acceptedProposal = (action: ReturnType<typeof actionDto>, replayed: boolean) => ({
   kind: 'accepted',
   record: {
@@ -3155,6 +3181,36 @@ describe('stendar_plan_propose decision guidance', () => {
     },
   );
 
+  it.each([null, 'approval_destination_unavailable', 'approval_route_conflict'])(
+    'names no step for a proposal that a stop holds, with the pending reason %s, however often it is proposed',
+    async (pendingReason) => {
+      const held = heldAction({ pendingReason });
+      const { client } = await connect(proposingServer(held).config);
+
+      for (const replayed of [false, true]) {
+        expect((await callPropose(client)).structuredContent).toEqual({
+          tool: 'stendar_plan_propose',
+          operation: 'action.propose',
+          outcome: 'succeeded',
+          result: acceptedProposal(held, replayed),
+          next: null,
+        });
+      }
+    },
+  );
+
+  it('names no step for a proposal when Stendar cannot tell whether a stop holds it', async () => {
+    const unknown = heldAction({
+      blocker: { code: 'EMERGENCY_STOP_UNKNOWN', message: 'cannot tell', details: {} },
+    });
+    const { client } = await connect(proposingServer(unknown).config);
+
+    expect((await callPropose(client)).structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      next: null,
+    });
+  });
+
   it.each([
     ['scheduled', actionDto()],
     [
@@ -3271,14 +3327,20 @@ const cardServer = (
     readonly approve?: 'offered' | 'above_cap';
     readonly answered?: unknown;
     readonly answerResponse?: ClientProtocolTransportResponse;
+    readonly proposed?: ReturnType<typeof actionDto>;
+    readonly read?: unknown;
+    readonly now?: unknown;
   } = {},
 ) =>
   queryServer((request) => {
     if (request.kind !== 'invoke') return undefined;
     switch (request.invocation.operation.operationId) {
       case 'action.propose':
-        return normalized(acceptedProposal(awaitingCardAction, false));
+        return normalized(acceptedProposal(options.proposed ?? awaitingCardAction, false));
+      case 'action.read':
+        return normalized(options.now ?? { kind: 'visible', action: awaitingCardAction });
       case 'authority.proposal-card.read':
+        if (options.read !== undefined) return normalized(options.read);
         return normalized({
           kind: 'asking',
           action: cardAction('awaiting_approval'),
@@ -3310,6 +3372,8 @@ type CardReply = {
   readonly action: 'accept' | 'decline' | 'cancel';
   readonly content?: Readonly<Record<string, string>>;
 };
+
+const APPROVES = { action: 'accept', content: { decision: 'approve' } } as const;
 
 const appExtension = () => ({
   'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] },
@@ -3448,6 +3512,44 @@ describe('stendar_plan_propose approval card', () => {
     },
   );
 
+  describe.each([
+    ['dismissed', { action: 'cancel' }, {}],
+    ['unknown', APPROVES, { answered: { kind: 'unknown' } }],
+    ['stale', APPROVES, { answered: { kind: 'stale', action: cardAction('awaiting_approval') } }],
+    ['above_cap', APPROVES, { approve: 'above_cap' }],
+  ] as const)('after a card answer of %s', (reason, reply, options) => {
+    it.each([
+      ['still waits', awaitingCardAction, reason, DECIDE_STEP],
+      ['is held by a stop', heldAction(), 'emergency_stop', null],
+      [
+        'may be held by a stop that cannot be read',
+        heldAction({
+          blocker: { code: 'EMERGENCY_STOP_UNKNOWN', message: 'unknown', details: {} },
+        }),
+        reason,
+        null,
+      ],
+      ['ended', actionDto({ state: 'cancelled', terminalCause: 'approval_expired' }), reason, null],
+      ['cannot be read', null, reason, null],
+    ] as const)(
+      'takes the reason and the next step from the action when it %s',
+      async (_case, action, expected, next) => {
+        const ready = cardServer({
+          ...options,
+          now: action === null ? { kind: 'unknown' } : { kind: 'visible', action },
+        });
+        const { client } = await connectCardClient(ready.config, reply);
+
+        const result = await callPropose(client);
+
+        expect(result.structuredContent).toMatchObject({
+          next,
+          card: { kind: 'not_decided', reason: expected },
+        });
+      },
+    );
+  });
+
   it('names where the human decides when the runtime finds the card stale', async () => {
     const ready = cardServer({
       answered: { kind: 'stale', action: cardAction('awaiting_approval') },
@@ -3490,6 +3592,70 @@ describe('stendar_plan_propose approval card', () => {
       card: { kind: 'decided', outcome: 'rejected' },
     });
   });
+
+  it('asks on no card and sends nobody to decide a proposal that a stop holds', async () => {
+    const ready = cardServer({ proposed: heldAction() });
+    const { client, asked } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', next: null });
+    expect(asked).toEqual([]);
+    expect(operationIdsOf(ready.daemon.requests)).toEqual(['action.propose']);
+  });
+
+  it('sends nobody to decide a proposal that a stop takes before its card is read', async () => {
+    const ready = cardServer({
+      read: { kind: 'not_asking', action: cardAction('awaiting_approval') },
+    });
+    const { client, asked } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', next: null });
+    expect(asked).toEqual([]);
+  });
+
+  it.each(['emergency_stop', 'not_asking'] as const)(
+    'sends nobody to decide an action whose card answer is %s, on the form and in the app',
+    async (kind) => {
+      const answered = { kind, action: cardAction('awaiting_approval') };
+      const now = {
+        kind: 'visible',
+        action:
+          kind === 'emergency_stop'
+            ? heldAction()
+            : actionDto({ state: 'cancelled', terminalCause: 'approval_expired' }),
+      };
+      const form = await connectCardClient(cardServer({ answered, now }).config, {
+        action: 'accept',
+        content: { decision: 'approve' },
+      });
+      const app = await connectCardClient(
+        cardServer({ answered, now }).config,
+        { action: 'cancel' },
+        MODERN,
+        APPS_ONLY,
+      );
+      const card = appCardOf(await callPropose(app.client));
+
+      for (const result of [
+        await callPropose(form.client),
+        await answerAppCard(app.client, card, 'approve'),
+      ]) {
+        expect(result.structuredContent).toMatchObject({
+          next: null,
+          card: { kind: 'not_decided', reason: kind },
+        });
+      }
+    },
+  );
 
   it('relays nothing when the app returns Approve on a card above the cap', async () => {
     const ready = cardServer({ approve: 'above_cap' });
@@ -3870,6 +4036,9 @@ describe('stendar_plan_propose approval card app', () => {
           rejected: 'Rejected. Stendar will not run this action.',
           outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${ACTION_ID}\` to see whether it decided the action.`,
           above_cap: `This trade is above your card approval cap. To approve it, run \`stendar proposals decide ${ACTION_ID}\` or use your messaging channel.`,
+          emergency_stop:
+            'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+          not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
           not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
@@ -3963,6 +4132,58 @@ describe('stendar_plan_propose approval card app', () => {
       });
     },
   );
+
+  it.each([
+    [
+      'emergency_stop',
+      'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+    ],
+    [
+      'not_asking',
+      `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
+    ],
+    [
+      'stale',
+      `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
+    ],
+  ] as const)('says on the card page why an answer decided nothing: %s', async (kind, text) => {
+    const { client } = await connectCardClient(
+      cardServer({
+        answered: { kind, action: cardAction('awaiting_approval') },
+      }).config,
+      { action: 'cancel' },
+      MODERN,
+      APPS_ONLY,
+    );
+    const page = openCardPage(client, await callPropose(client));
+    await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+    page.button('approve').click();
+
+    await vi.waitFor(() => expect(page.statusText()).toBe(text));
+    expect(page.button('approve').disabled).toBe(true);
+  });
+
+  it('names the stop on the card page instead of offering another answer when card approvals are off and a stop holds the action', async () => {
+    const { client } = await connectCardClient(
+      cardServer({ answered: { kind: 'unknown' }, now: { kind: 'visible', action: heldAction() } })
+        .config,
+      { action: 'cancel' },
+      MODERN,
+      APPS_ONLY,
+    );
+    const page = openCardPage(client, await callPropose(client));
+    await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+    page.button('reject').click();
+
+    await vi.waitFor(() =>
+      expect(page.statusText()).toBe(
+        'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+      ),
+    );
+    expect(page.button('reject').disabled).toBe(true);
+  });
 
   it('lets the human answer again on the card page when the answer never reached the runtime', async () => {
     const ready = cardServer({
@@ -4558,8 +4779,8 @@ describe('operation tool output schemas', () => {
       'stendar_emergency_stop',
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
-      ['stopped'],
-      ['forbidden', 'rejected', 'unknown'],
+      ['stopped', 'stopped'],
+      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
     ],
     [
       'stendar_owner_association_accept',
@@ -4950,9 +5171,18 @@ const recordedStop = (overrides: Record<string, unknown> = {}) => ({
   restrictionId: RESTRICTION_ID,
   scopeKey: SELF_SCOPE_KEY,
   cancelledActionIds: [ACTION_ID],
+  coversUnlistedActions: false,
   replayed: false,
   ...overrides,
 });
+
+const replayedStop = (overrides: Record<string, unknown> = {}) =>
+  recordedStop({
+    cancelledActionIds: null,
+    coversUnlistedActions: null,
+    replayed: true,
+    ...overrides,
+  });
 
 const resumeSteps = (scopeKey: string) => ({
   kind: 'human-steps',
@@ -5239,7 +5469,7 @@ describe('stendar_emergency_stop resume guidance', () => {
 
   it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ scopeKey: 'workspace:default', cancelledActionIds: null })),
+      normalized(recordedStop({ scopeKey: 'workspace:default' })),
     );
     const { client } = await connect(ready.config);
 
@@ -5252,18 +5482,70 @@ describe('stendar_emergency_stop resume guidance', () => {
   });
 
   it('names the commands for a replayed stop that the runtime returns for the same idempotencyKey', async () => {
-    const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ replayed: true })),
-    );
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(replayedStop()));
     const { client } = await connect(ready.config);
 
     const result = await callStop(client);
 
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      result: { kind: 'stopped', replayed: true },
+      result: replayedStop(),
       next: resumeSteps(SELF_SCOPE_KEY),
     });
+  });
+
+  const hundredActionIds = Array.from(
+    { length: 100 },
+    (_, index) => `act_${String(index).padStart(32, '0')}`,
+  );
+
+  it('passes on a stop that names 100 of the actions it cancelled and says that there are more', async () => {
+    const stopped = recordedStop({
+      cancelledActionIds: hundredActionIds,
+      coversUnlistedActions: true,
+    });
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(stopped));
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      result: stopped,
+    });
+    expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
+  });
+
+  it('passes on a stop that lists fewer than 100 actions and says that there are more', async () => {
+    const stopped = recordedStop({ coversUnlistedActions: true });
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(stopped));
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', result: stopped });
+  });
+
+  it.each([
+    ['a new stop without a list', { cancelledActionIds: null, coversUnlistedActions: null }],
+    ['a replay with a list', { replayed: true }],
+  ])('does not pass on %s as a stop that succeeded', async (_case, overrides) => {
+    const ready = invokedOperation('authority.emergency.stop', () =>
+      normalized(recordedStop(overrides)),
+    );
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual(
+      keyedLost(
+        'stendar_emergency_stop',
+        'authority.emergency.stop',
+        STOP_KEY,
+        sentRequestId(ready.daemon.requests),
+      ),
+    );
   });
 
   it('returns both commands for a recorded scope key at the contract maximum length', async () => {
@@ -5314,81 +5596,92 @@ const STOP_CALL = [
   GLOBAL_STOP_INPUT,
 ] as const;
 
+const REFUSED_ANSWERS = [
+  [
+    'a blocked plan',
+    ...PLAN_CALL,
+    {
+      kind: 'blocked',
+      blocker: { code: 'EXECUTION_BINDING_UNKNOWN', message: 'no execution binding' },
+    },
+  ],
+  [
+    'a plan under an uncertain clock',
+    ...PLAN_CALL,
+    { kind: 'clock_uncertain', clock: CLOCK_STABILIZING },
+  ],
+  ['a proposal of an unknown plan', ...PROPOSE_CALL, { kind: 'rejected', reason: 'unknown-plan' }],
+  ['a proposal with a reused idempotencyKey', ...PROPOSE_CALL, IDEMPOTENCY_MISMATCH],
+  ['a proposal of an expired plan', ...PROPOSE_CALL, { kind: 'rejected', reason: 'plan-expired' }],
+  [
+    'a proposal under an uncertain clock',
+    ...PROPOSE_CALL,
+    { kind: 'rejected', reason: 'clock-uncertain', clock: CLOCK_STABILIZING },
+  ],
+  ['an invalid control request', ...CONTROL_CALL, { kind: 'rejected', reason: 'invalid-request' }],
+  [
+    'a control request with field issues',
+    ...CONTROL_CALL,
+    {
+      kind: 'rejected',
+      reason: 'invalid-request',
+      fieldIssues: [
+        {
+          revision: 'field-issue.v1',
+          kind: 'field-issue',
+          path: ['proposal', 'document', 'accounts'],
+          code: 'SECRET_MATERIAL_SHAPED',
+          message: 'value looks like secret material',
+        },
+      ],
+    },
+  ],
+  ['a control request with a reused idempotencyKey', ...CONTROL_CALL, IDEMPOTENCY_MISMATCH],
+  [
+    'a control request under an uncertain clock',
+    ...CONTROL_CALL,
+    { kind: 'rejected', reason: 'clock-uncertain' },
+  ],
+  [
+    'a control request over the pending limit',
+    ...CONTROL_CALL,
+    { kind: 'rejected', reason: 'admission-limited', limit: 'principal' },
+  ],
+  [
+    'a cancellation of an action that already ended',
+    ...CANCEL_CALL,
+    { kind: 'terminal', action: cancelledAction },
+  ],
+  ['a cancellation of an action the agent cannot see', ...CANCEL_CALL, { kind: 'unknown' }],
+  ['a cancellation with a reused idempotencyKey', ...CANCEL_CALL, IDEMPOTENCY_MISMATCH],
+  ['a stop at a scope a human may not stop', ...STOP_CALL, { kind: 'forbidden' }],
+  ['a stop at a scope the agent may not stop', ...STOP_CALL, { kind: 'unknown' }],
+  ['a stop with a reused idempotencyKey', ...STOP_CALL, IDEMPOTENCY_MISMATCH],
+  [
+    'a repeated stop whose scope a human resumed since',
+    ...STOP_CALL,
+    { kind: 'needs_new_stop', scopeKey: 'global' },
+  ],
+] as const;
+
 describe('operation tool refusals', () => {
   it.each([
-    [
-      'a blocked plan',
-      ...PLAN_CALL,
-      {
-        kind: 'blocked',
-        blocker: { code: 'EXECUTION_BINDING_UNKNOWN', message: 'no execution binding' },
-      },
-    ],
-    [
-      'a plan under an uncertain clock',
-      ...PLAN_CALL,
-      { kind: 'clock_uncertain', clock: CLOCK_STABILIZING },
-    ],
-    [
-      'a proposal of an unknown plan',
-      ...PROPOSE_CALL,
-      { kind: 'rejected', reason: 'unknown-plan' },
-    ],
-    ['a proposal with a reused idempotencyKey', ...PROPOSE_CALL, IDEMPOTENCY_MISMATCH],
-    [
-      'a proposal of an expired plan',
-      ...PROPOSE_CALL,
-      { kind: 'rejected', reason: 'plan-expired' },
-    ],
-    [
-      'a proposal under an uncertain clock',
-      ...PROPOSE_CALL,
-      { kind: 'rejected', reason: 'clock-uncertain', clock: CLOCK_STABILIZING },
-    ],
-    [
-      'an invalid control request',
-      ...CONTROL_CALL,
-      { kind: 'rejected', reason: 'invalid-request' },
-    ],
-    [
-      'a control request with field issues',
-      ...CONTROL_CALL,
-      {
-        kind: 'rejected',
-        reason: 'invalid-request',
-        fieldIssues: [
-          {
-            revision: 'field-issue.v1',
-            kind: 'field-issue',
-            path: ['proposal', 'document', 'accounts'],
-            code: 'SECRET_MATERIAL_SHAPED',
-            message: 'value looks like secret material',
-          },
-        ],
-      },
-    ],
-    ['a control request with a reused idempotencyKey', ...CONTROL_CALL, IDEMPOTENCY_MISMATCH],
-    [
-      'a control request under an uncertain clock',
-      ...CONTROL_CALL,
-      { kind: 'rejected', reason: 'clock-uncertain' },
-    ],
-    [
-      'a control request over the pending limit',
-      ...CONTROL_CALL,
-      { kind: 'rejected', reason: 'admission-limited', limit: 'principal' },
-    ],
-    [
-      'a cancellation of an action that already ended',
-      ...CANCEL_CALL,
-      { kind: 'terminal', action: cancelledAction },
-    ],
-    ['a cancellation of an action the agent cannot see', ...CANCEL_CALL, { kind: 'unknown' }],
-    ['a cancellation with a reused idempotencyKey', ...CANCEL_CALL, IDEMPOTENCY_MISMATCH],
-    ['a stop at a scope a human may not stop', ...STOP_CALL, { kind: 'forbidden' }],
-    ['a stop at a scope the agent may not stop', ...STOP_CALL, { kind: 'unknown' }],
-    ['a stop with a reused idempotencyKey', ...STOP_CALL, IDEMPOTENCY_MISMATCH],
-  ])(
+    exchangePlanContract,
+    actionProposeContract,
+    controlChangeCreateContract,
+    actionCancelContract,
+    emergencyStopContract,
+  ])('sends every refused kind of $operationId through its tool', (contract) => {
+    const refused = Object.entries(contract.resultOutcomes.outcomes).flatMap(([kind, outcome]) =>
+      outcome === 'refused' ? [kind] : [],
+    );
+    const sent = REFUSED_ANSWERS.flatMap(([, , operation, , output]) =>
+      operation === contract.operationId ? [output.kind] : [],
+    );
+    expect(new Set(sent)).toEqual(new Set(refused));
+  });
+
+  it.each(REFUSED_ANSWERS)(
     'returns the runtime answer for %s from %s, which records nothing, as an isError refused result with the full answer and no next step',
     async (_case, name, operation, input, output) => {
       const ready = invokedOperation(operation, () => normalized(output));
@@ -5835,8 +6128,8 @@ const SAME_KEY_REPEAT = [
 ] as const;
 
 const STOP_SAME_KEY_REPEAT = [
-  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+  'Once a stop is recorded, a repeat with the same arguments and the same idempotencyKey changes nothing and returns the stop in force now.',
+  'If a human lifted it and no newer stop is in force at that scope, a repeat with the same idempotencyKey returns needs_new_stop, and only a new key stops the scope again.',
 ] as const;
 
 const NEW_KEY_NEW_CALL = 'A repeat under a new idempotencyKey starts a new call.';

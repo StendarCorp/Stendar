@@ -443,7 +443,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it("builds native modules behind Socket Firewall with the job's own Node headers", () => {
-    const install = jobSteps('supply-chain-firewall').find((step) => step.run?.includes('sfw '));
+    const installs = jobSteps('supply-chain-firewall').filter((step) => step.run?.includes('sfw '));
+    expect(installs).toHaveLength(1);
+    const [install] = installs;
     assert(install?.run);
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-firewall-step-'));
     try {
@@ -454,7 +456,7 @@ describe('workflow security and required CI contracts', () => {
       writeFileSync(join(node, 'bin/node'), '#!/bin/sh\n', { mode: 0o755 });
       writeFileSync(
         join(firewall, 'sfw'),
-        '#!/bin/sh\nprintf "%s\\n" "$npm_config_nodedir" "$*"\nexit 7\n',
+        '#!/bin/sh\nprintf "%s\\000" "$npm_config_nodedir" "$#" "$@"\nexit 7\n',
         { mode: 0o755 },
       );
       const result = spawnSync('bash', ['-e', '-c', install.run], {
@@ -465,7 +467,14 @@ describe('workflow security and required CI contracts', () => {
         },
         encoding: 'utf8',
       });
-      expect(result.stdout).toBe(`${node}\npnpm install --frozen-lockfile\n`);
+      expect(result.stdout.split('\0')).toEqual([
+        node,
+        '3',
+        'pnpm',
+        'install',
+        '--frozen-lockfile',
+        '',
+      ]);
       expect(result.status).toBe(7);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
@@ -482,6 +491,7 @@ describe('workflow security and required CI contracts', () => {
 
   const compilerCacheJobs = [
     'pull-request-unit-tests',
+    'cli-mutation-dry-run',
     'static-analysis',
     'build-test',
     'verify-stendar',
@@ -856,15 +866,27 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('splits the fast-lane unit tests of the affected packages and their readers into three shards', () => {
-    const unitTests = job(workflow('ci.yml'), 'pull-request-unit-tests');
-    const steps = jobSteps('pull-request-unit-tests');
-    const tests = steps.find((step) => step.name === 'Run unit tests');
-
-    expect(unitTests).toMatch(/^      fail-fast: false$/m);
-    expect(unitTests).toMatch(/^        shard: \[1, 2, 3\]$/m);
+  it('runs every root and package shard on separate runners and waits for failures in both suites', () => {
+    const unitTests = parsedWorkflow('ci.yml').jobs['pull-request-unit-tests'];
+    expect(unitTests?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { suite: ['packages', 'root'], shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
+    });
+    expect(unitTests?.['continue-on-error'] ?? false).toBe(false);
+    const commands = jobSteps('pull-request-unit-tests').filter((step) =>
+      step.run?.includes('scripts/ci/select-scope.ts'),
+    );
+    expect(commands).toHaveLength(3);
+    for (const step of commands) expect(step['continue-on-error'] ?? false).toBe(false);
+    const [scope, rootTests, tests] = commands;
+    expect(scope?.id).toBe('scope');
+    expect(scope?.run).toBe('node scripts/ci/select-scope.ts');
+    expect(scope?.if).toBe("matrix.suite == 'packages'");
+    expect(rootTests?.if).toBe("matrix.suite == 'root'");
+    expect(rootTests?.run).toBe('node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}');
+    expect(tests?.if).toBe("matrix.suite == 'packages'");
     expect(tests?.run).toBe(
-      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests',
+      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }} --passWithNoTests',
     );
     expect(tests?.env).toEqual({
       CI_AFFECTED: '${{ steps.scope.outputs.affected }}',
@@ -1338,6 +1360,7 @@ describe('workflow security and required CI contracts', () => {
         'pull-request-model',
         'review-plan',
         'integration-test',
+        'cli-mutation-dry-run',
         'verify-stendar',
         'release-installed',
       ]),
@@ -1346,7 +1369,7 @@ describe('workflow security and required CI contracts', () => {
     expect(job(workflow('ci.yml'), 'pull-request-checks')).toContain('name: Pull request checks');
   });
 
-  it('requires explicit success from every fast job and both merge-group jobs', () => {
+  it('requires explicit success from every fast job and every merge-group job', () => {
     const [step] = jobSteps('pull-request-checks');
     const fast = {
       STATIC_RESULT: 'success',
@@ -1363,6 +1386,7 @@ describe('workflow security and required CI contracts', () => {
       MODEL_RESULT: '${{ needs.pull-request-model.result }}',
       BOOTSTRAP: '${{ needs.review-plan.outputs.bootstrap }}',
       INTEGRATION_RESULT: '${{ needs.integration-test.result }}',
+      MUTATION_DRY_RUN_RESULT: '${{ needs.cli-mutation-dry-run.result }}',
       SOURCE_VERIFIER_RESULT: '${{ needs.verify-stendar.result }}',
       PLAN_RESULT: '${{ needs.review-plan.result }}',
       INSTALLED_REQUIRED: '${{ needs.review-plan.outputs.installed_release }}',
@@ -1377,6 +1401,7 @@ describe('workflow security and required CI contracts', () => {
           GITHUB_EVENT_NAME: event,
           GITHUB_STEP_SUMMARY: '/dev/null',
           INTEGRATION_RESULT: 'success',
+          MUTATION_DRY_RUN_RESULT: 'success',
           SOURCE_VERIFIER_RESULT: 'success',
           INSTALLED_REQUIRED: 'false',
           MODEL_RESULT: 'skipped',
@@ -1388,7 +1413,11 @@ describe('workflow security and required CI contracts', () => {
       }).status;
 
     expect(
-      status('pull_request', { INTEGRATION_RESULT: 'skipped', SOURCE_VERIFIER_RESULT: 'skipped' }),
+      status('pull_request', {
+        INTEGRATION_RESULT: 'skipped',
+        MUTATION_DRY_RUN_RESULT: 'skipped',
+        SOURCE_VERIFIER_RESULT: 'skipped',
+      }),
     ).toBe(0);
     expect(status('merge_group')).toBe(0);
     for (const event of ['pull_request', 'merge_group']) {
@@ -1423,7 +1452,11 @@ describe('workflow security and required CI contracts', () => {
       expect(status('merge_group', { INSTALLED_REQUIRED: 'true', INSTALLED_RESULT: result })).toBe(
         1,
       );
-      for (const name of ['INTEGRATION_RESULT', 'SOURCE_VERIFIER_RESULT']) {
+      for (const name of [
+        'INTEGRATION_RESULT',
+        'MUTATION_DRY_RUN_RESULT',
+        'SOURCE_VERIFIER_RESULT',
+      ]) {
         expect(
           status('merge_group', { [name]: result }),
           `${name} = ${JSON.stringify(result)}`,
@@ -1501,6 +1534,30 @@ describe('workflow security and required CI contracts', () => {
     expect(run?.env?.[sliceSetting]).toBe('${{ matrix.slice }}');
     expect(run?.['timeout-minutes']).toBe('${{ matrix.run-minutes }}');
     expect(workflow('ci.yml')).not.toContain('mutation:baseline');
+  });
+
+  it('runs the CLI tests in the mutation setup in every merge group, in shards that cover the whole set and can neither be skipped nor ignored', () => {
+    const definition = parsedWorkflow('ci.yml').jobs['cli-mutation-dry-run'];
+    const steps = jobSteps('cli-mutation-dry-run');
+    const command =
+      'node scripts/ci/mutation/dry-run-cli-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}';
+    const run = steps.find((step) => step.run === command);
+    const { shard } = Schema.decodeUnknownSync(
+      Schema.Struct({ matrix: Schema.Struct({ shard: Schema.Array(Schema.String) }) }),
+    )(definition?.strategy).matrix;
+
+    expect(definition?.if).toBe("github.event_name == 'merge_group'");
+    expect(definition?.needs).toBeUndefined();
+    expect(definition?.env?.STENDAR_TEST_LANE).toBe('ubuntu-latest');
+    expect(shard).toEqual(shard.map((_, index) => `${String(index + 1)}/${String(shard.length)}`));
+    expect(shard.length).toBeGreaterThan(0);
+    expect(run).toBeDefined();
+    expect(run?.if).toBeUndefined();
+    expect(run?.['continue-on-error'] ?? false).toBe(false);
+    expect(definition?.['continue-on-error'] ?? false).toBe(false);
+    expect(mutationSlices.get(String(run?.env?.[sliceSetting]))?.tests).toEqual([
+      'interfaces/cli/tests/*.test.ts',
+    ]);
   });
 
   it('splits a mutated file across slices into line ranges that cover it once, from its first line to its last, and never also mutates it whole', () => {
@@ -1627,6 +1684,41 @@ describe('workflow security and required CI contracts', () => {
         "github.event_name == 'workflow_dispatch' && inputs.extended_checks",
       );
     }
+  });
+
+  it('shards full unit tests while keeping exactly two coverage maps and one build cache writer', () => {
+    const build = parsedWorkflow('ci.yml').jobs['build-test'];
+    const steps = jobSteps('build-test');
+    const unit = steps.find((step) => step.name === 'Run unit tests');
+    const coverage = steps.find((step) => step.id === 'coverage');
+    const reports = jobSteps('coverage-baseline').filter((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+
+    expect(build?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        os: ['ubuntu-latest'],
+        packages: ['@stendar/cli', '!@stendar/cli'],
+        shard:
+          "${{ fromJSON((github.event_name == 'schedule' || inputs.coverage) && '[1]' || '[1,2]') }}",
+      },
+    });
+    expect(unit?.if).toBe("github.event_name != 'schedule' && !inputs.coverage");
+    expect(unit?.run).toBe(
+      'corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }} -- --shard=${{ matrix.shard }}/2',
+    );
+    expect(coverage?.if).toBe("github.event_name == 'schedule' || inputs.coverage");
+    expect(coverage?.run).toContain('--collect --concurrency=2 --filter=${{ matrix.packages }}');
+    expect(coverage?.run).not.toContain('--shard');
+    expect(reports.map((step) => step.with?.name)).toEqual(['coverage-maps-0', 'coverage-maps-1']);
+    const writers = steps.filter(
+      (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === '.turbo/cache',
+    );
+    expect(writers).toHaveLength(1);
+    expect(writers[0]?.if).toBe(
+      "github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1",
+    );
   });
 
   it('runs property tests with a random seed only on the nightly schedule', () => {

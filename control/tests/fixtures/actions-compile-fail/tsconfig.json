@@ -7,6 +7,7 @@
   "include": [
     "action-access-literal.ts",
     "action-access-rescoped.ts",
+    "not-stopped-literal.ts",
     "proven-absence-literal.ts",
     "read-only-access-rebound.ts",
     "read-only-access-to-action-access.ts",

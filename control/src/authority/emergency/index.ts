@@ -17,6 +17,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
+export const MAXIMUM_LISTED_CANCELLED_ACTIONS = 100;
 
 const selfScopeSchema = z
   .object({
@@ -86,16 +87,26 @@ const EmergencySelfStopSettingSchema = z
   })
   .strict();
 
+const stoppedSchema = z
+  .object({
+    kind: z.literal('stopped'),
+    restrictionId: EmergencyRestrictionIdSchema,
+    scopeKey: EmergencyScopeKeySchema,
+  })
+  .strict();
+
 export const EmergencyStopOutputSchema = z.union([
-  z
-    .object({
-      kind: z.literal('stopped'),
-      restrictionId: EmergencyRestrictionIdSchema,
-      scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z.array(cancelledActionIdSchema).nullable(),
-      replayed: z.boolean(),
-    })
-    .strict(),
+  stoppedSchema.extend({
+    cancelledActionIds: z.array(cancelledActionIdSchema).max(MAXIMUM_LISTED_CANCELLED_ACTIONS),
+    coversUnlistedActions: z.boolean(),
+    replayed: z.literal(false),
+  }),
+  stoppedSchema.extend({
+    cancelledActionIds: z.null(),
+    coversUnlistedActions: z.null(),
+    replayed: z.literal(true),
+  }),
+  z.object({ kind: z.literal('needs_new_stop'), scopeKey: EmergencyScopeKeySchema }).strict(),
   bareResult(['forbidden', 'unknown']),
   reusedKeySchema,
 ]);

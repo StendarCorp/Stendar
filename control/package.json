@@ -386,6 +386,10 @@
       "types": "./dist/coordination/restart-classification.d.ts",
       "import": "./dist/coordination/restart-classification.js"
     },
+    "./coordination/stopped-work": {
+      "types": "./dist/coordination/stopped-work.d.ts",
+      "import": "./dist/coordination/stopped-work.js"
+    },
     "./doctor": {
       "types": "./dist/doctor/index.d.ts",
       "import": "./dist/doctor/index.js"

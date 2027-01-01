@@ -27,10 +27,10 @@ const operationIds = [
 ].map((operationId) => OperationIdSchema.parse(operationId));
 
 const CONTRACT_VERSIONS: Readonly<Record<string, number>> = {
-  'authority.proposal-decision.begin': 1,
+  'authority.proposal-decision.begin': 2,
   'authority.proposal-decision.approve': 2,
   'authority.proposal-decision.decline': 2,
-  'authority.proposal-routing.retry': 1,
+  'authority.proposal-routing.retry': 2,
   'authority.proposal-assignments.list': 1,
 };
 

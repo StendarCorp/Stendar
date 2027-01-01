@@ -31,7 +31,13 @@ const socialCard = new URL('/social-card.png', address.site).href;
 export default defineConfig({
   ...address,
   redirects: { '/concepts/principles': '/guides/security/' },
-  vite: { build: { license: { fileName: viteLicenseFile } } },
+  vite: {
+    build: {
+      assetsInlineLimit: (file) => (file.endsWith('.js') ? false : undefined),
+      license: { fileName: viteLicenseFile },
+    },
+    environments: { prerender: { resolve: { noExternal: ['cookie'] } } },
+  },
   integrations: [
     starlight({
       title: 'Stendar Docs',
@@ -71,10 +77,11 @@ export default defineConfig({
             { label: 'GitHub', link: repository },
             { label: 'Releases', link: `${repository}/releases` },
             { label: 'Discussions', link: `${repository}/discussions` },
-            { label: 'Changelog', link: `${website}/changelog` },
-            { label: 'Terms', link: `${website}/legal/terms` },
-            { label: 'Privacy policy', link: `${website}/legal/privacy` },
-            { label: 'Risk disclosure', link: `${website}/legal/risk` },
+            { label: 'Changelog', link: `${website}/changelog/` },
+            { label: 'Terms', link: `${website}/legal/terms/` },
+            { label: 'Privacy policy', link: `${website}/legal/privacy-policy/` },
+            { label: 'Risk disclosure', link: `${website}/legal/risk/` },
+            { label: 'Report a vulnerability', link: `${website}/legal/security/` },
           ],
         },
       ],

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
   mainMergeProblem,
@@ -274,7 +274,7 @@ export function compareReviewPlans(
   return { status: 'plans-match' };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
     const result = compareReviewPlans(args);

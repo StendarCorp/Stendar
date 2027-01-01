@@ -54,6 +54,7 @@ const admissionObservationMilliseconds = 2_000;
 const admissionProbePollMilliseconds = 100;
 const admissionProbeSettleMilliseconds = 10_000;
 const agentScopes = ['connections:request', 'connections:read'];
+const launchEventType = 'lifecycle.execution-binding.assembled';
 const publicationEventType = 'books.connection-observation.published';
 const recoveryEventType = 'connections.secret-effect.recovered';
 const removalEventType = 'connections.secret-effect.removed';
@@ -144,7 +145,6 @@ const expectRequestsInOrder = (input: {
 
 interface AuditEntry {
   readonly eventType: unknown;
-  readonly recordedAt: unknown;
 }
 
 const requiredRecord = (value: unknown, what: string): Readonly<Record<string, unknown>> => {
@@ -168,7 +168,7 @@ const auditEntries = async (daemon: FixtureDaemon, human: HumanSession) => {
       throw new Error(`expected an audit page ${JSON.stringify(page)}`);
     }
     for (const record of page.records.map((entry) => requiredRecord(entry, 'an audit record'))) {
-      collected.push({ eventType: record.eventType, recordedAt: record.recordedAt });
+      collected.push({ eventType: record.eventType });
     }
     cursor = typeof page.nextCursor === 'string' ? page.nextCursor : null;
   } while (cursor !== null);
@@ -682,10 +682,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
       const balancesAfterRun = await lookAfter(fiberSettleMilliseconds, () =>
         balanceRows(second, humanAtSecond),
       );
-      const publications = eventsOf(
-        await auditEntries(second, humanAtSecond),
-        publicationEventType,
-      );
+      const launchesAndPublications = (await auditEntries(second, humanAtSecond))
+        .map((entry) => entry.eventType)
+        .filter((eventType) => eventType === launchEventType || eventType === publicationEventType);
 
       expect(fulfilled.code).toBe(0);
       expect(balancesWhileHeld).toEqual([]);
@@ -712,10 +711,11 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         ]),
       );
       expect(balancesAfterRun).toHaveLength(2);
-      expect(publications).toHaveLength(1);
-      expect(Date.parse(String(publications[0]?.recordedAt))).toBeGreaterThan(
-        second.readyAtMilliseconds,
-      );
+      expect(launchesAndPublications).toEqual([
+        launchEventType,
+        launchEventType,
+        publicationEventType,
+      ]);
       expectRequestsInOrder({
         requests: (await fixtureRequests(second)).slice(requestsBeforeRestart.length),
         expected: [signedRequest(key, 'key_permissions'), signedRequest(key, 'accounts')],

@@ -9,7 +9,7 @@ Connect a Telegram bot you own to your Stendar daemon. The bot sends you a priva
 
 You need Stendar set up with the daemon running, and a Telegram account on a phone or another device you control.
 
-Anyone with access to your Telegram account can tap a decision button. Read [what a Telegram decision trusts](#the-weakness) before you enable buttons.
+Even in `notify` mode, Telegram can read the [proposal terms in the message](#what-a-message-shows). Anyone with access to your Telegram account can tap a decision button. Read [what a Telegram decision trusts](#the-weakness) before you enable buttons.
 
 On a [headless Linux server](/guides/headless-server/#approve-for-unattended-agents-with-telegram), Telegram is the place to decide proposals from agents that nobody watches.
 
@@ -29,7 +29,7 @@ Telegram's [bot features page](https://core.telegram.org/bots/features#botfather
 
 Use this bot only for Stendar. Do not set a webhook on it or give its token to another integration. Stendar refuses a bot that has a webhook set, and it pauses decisions when it finds that someone else polls the bot.
 
-Enter the token only at Stendar's prompt or on an inherited file descriptor. Never paste it into an AI chat or give it to an agent.
+Enter the token only at Stendar's prompt or on an inherited file descriptor. Never paste the token into a chat or share it with an agent.
 
 ## Connect the bot
 
@@ -67,7 +67,7 @@ If the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` after it
 
 After `stendar messaging status` shows the channel as active, choose what its proposal messages can do. Keep `notify` if you want to read the messages and decide at the terminal.
 
-```bash
+```text
 stendar messaging telegram decisions --mode <notify|reject|approve-and-reject> [--cap <usd|no-limit>] [--accept-weakness] [--confirm-no-per-action-limit]
 ```
 
@@ -76,6 +76,8 @@ stendar messaging telegram decisions --mode <notify|reject|approve-and-reject> [
 | `notify`             | No buttons. The message names `stendar proposals list`.                      |
 | `reject`             | A Reject button.                                                             |
 | `approve-and-reject` | Approve and Reject buttons. Approve appears only for a plan inside your cap. |
+
+The Telegram cap applies to each approval. It does not limit how many proposals someone can approve. Review [rolling limits](/guides/live-controls/#capability-controls) for the connection before enabling approvals.
 
 `approve-and-reject` needs `--cap`. It takes a positive USD amount of worst-case notional per action, or `no-limit`. The other modes refuse `--cap`. A plan above the cap gets no Approve button, and its message says that Approve is above your Telegram approval cap. Choose a cap you would accept losing to someone who controls your Telegram account. Stendar sets no default. `--cap no-limit` stores an unbounded cap. With it, every plan whose message shows all its terms gets an Approve button, and the weakness statement adds that approvals from Telegram have no per-action limit. After you confirm the weakness statement, type `no per-action limit`. Without a terminal, pass `--confirm-no-per-action-limit`. Moving from no limit to a cap is a reduction.
 
@@ -89,7 +91,7 @@ Your agent cannot see or change these settings. An agent that proposes a plan ge
 
 `stendar messaging telegram decisions` prints this statement before it turns a decision on. The last sentence, with your cap, appears only for `approve-and-reject` mode:
 
-> Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection. Approvals from Telegram are limited to {cap} USD worst-case notional per action.
+> Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an agent on that computer can tap Approve for you, so Telegram adds no protection. Approvals from Telegram are limited to {cap} USD worst-case notional per action.
 
 A CLI decision needs your login passphrase. A tap needs only your Telegram account. Stendar records each tap decision in audit with the method class `messaging-activation`, the channel kind, and the messaging channel ID, so a Telegram decision never looks like a CLI decision.
 
@@ -120,7 +122,7 @@ Stendar sends these messages:
 | Paused notice                                                        | A conflict holds. The message has no buttons and names the token replace step and `stendar proposals list`. |
 | `Stendar: Telegram was disconnected, so this message has no buttons` | Stendar edits each open message when you disconnect.                                                        |
 
-A result shows one of: approved, rejected, changes requested, expired, cancelled, stopped by an emergency stop, or no longer waits on you. You see the same result whether the proposal ended by your tap, in the CLI, by expiry, or by the agent's cancel.
+A result shows one of: approved, rejected, changes requested, expired, cancelled, stopped by an emergency stop, held by an emergency stop, or no longer waits on you. A held proposal cannot start, also after a resume. You see the same result whether the proposal ended by your tap, in the CLI, by expiry, or by the agent's cancel.
 
 ## Decide from Telegram
 
@@ -128,16 +130,17 @@ Tap a button on the newest message. Telegram shows the answer, and Stendar edits
 
 Stendar runs every check that a CLI decision runs, including expiry, emergency stops, current policy, and the plan's exact terms. A tap decides exactly the plan that its message showed. If the plan changes, the old buttons stop working and a fresh message arrives.
 
-| Answer                                                                           | Meaning                                                                                                                                                      |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Approved.` or `Rejected.`                                                       | The decision landed.                                                                                                                                         |
-| `This proposal was already decided. Nothing changed.`                            | Someone decided it first, in Telegram or in the CLI.                                                                                                         |
-| `This button no longer works. Use the newest message or stendar proposals list.` | The button retired. Use the newest message.                                                                                                                  |
-| `This proposal changed or ended. Nothing was decided.`                           | The proposal moved on after the message was sent.                                                                                                            |
-| `This proposal expired. Nothing was decided.`                                    | The plan's expiry passed.                                                                                                                                    |
-| `Your Telegram decision settings do not allow this. Nothing was decided.`        | Your mode or cap no longer allows this button's outcome, decisions are paused by a conflict, an emergency stop covers the plan, or current policy denies it. |
-| `Stendar cannot trust its clock right now. Try again in a minute.`               | Stendar has not confirmed its clock, such as after a wake.                                                                                                   |
-| `This button cannot decide anything.`                                            | Stendar refused the tap and gives no detail.                                                                                                                 |
+| Answer                                                                                                                    | Meaning                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `Approved.` or `Rejected.`                                                                                                | The decision landed.                                                                                                      |
+| `This proposal was already decided. Nothing changed.`                                                                     | Someone decided it first, in Telegram or in the CLI.                                                                      |
+| `This button no longer works. Use the newest message or stendar proposals list.`                                          | The button retired. Use the newest message.                                                                               |
+| `This proposal changed or ended. Nothing was decided.`                                                                    | The proposal moved on after the message was sent.                                                                         |
+| `This proposal expired. Nothing was decided.`                                                                             | The plan's expiry passed.                                                                                                 |
+| `Your Telegram decision settings do not allow this. Nothing was decided.`                                                 | Your mode or cap no longer allows this button's outcome, decisions are paused by a conflict, or current policy denies it. |
+| `An emergency stop holds this proposal, so it cannot start. Nothing was decided. After a resume, ask for a new proposal.` | A stop holds the proposal or cancelled it. Resuming does not change that.                                                 |
+| `Stendar cannot trust its clock right now. Try again in a minute.`                                                        | Stendar has not confirmed its clock, such as after a wake.                                                                |
+| `This button cannot decide anything.`                                                                                     | Stendar refused the tap and gives no detail.                                                                              |
 
 A tap from any Telegram account other than yours gets `This button cannot decide anything.`, and Stendar records it in a bounded `messaging.tap.refused` audit record.
 

@@ -33,6 +33,7 @@
     "check:advised-commands": "turbo run build --filter=@stendar/cli... && pnpm --filter @stendar/cli exec vitest run tests/advised-commands.test.ts",
     "check:open-source-readiness": "node scripts/open-source/check-readiness-classifications.ts",
     "check:docs-style": "node scripts/open-source/check-docs-style.ts",
+    "check:publication": "turbo run build --filter=@stendar/docs --filter=@stendar/phone-page... && node scripts/open-source/check-publication.ts",
     "check:skill-references": "node scripts/skills/check-skill-references.ts",
     "skills:refresh-pstack": "node scripts/skills/refresh-pstack.ts",
     "skills:check-pstack": "node scripts/skills/refresh-pstack.ts --check",
@@ -70,7 +71,7 @@
     "esbuild": "^0.28.1",
     "github-slugger": "2.0.0",
     "istanbul-lib-coverage": "^3.2.2",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "knip": "catalog:",
     "local-runtime": "workspace:*",
     "mdast-util-from-markdown": "2.0.3",
@@ -104,6 +105,8 @@
       ".": {
         "entry": [
           "formal/conformance/generate.ts",
+          "scripts/ci/mutation/dry-run-reporter.ts",
+          "scripts/ci/mutation/dry-run.config.ts",
           "scripts/ci/mutation/vitest.config.ts",
           "scripts/ci/review-delivery.ts",
           "scripts/ci/sea-addon-probe-program.ts"

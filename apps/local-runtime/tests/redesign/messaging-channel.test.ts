@@ -2,6 +2,17 @@ import {
   ownerGrant,
   recordFixtureOwnerWithMember,
 } from '../../../../control/tests/support/owner-decision.js';
+import {
+  makeOperationDispatcher,
+  type OperationRegistry,
+} from '@stendar/control/contracts/assembly';
+import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
+import {
+  makeMessagingOperationComposition,
+  makeRelayOperationRegistry,
+} from '@stendar/control/authority/messaging/operations';
+import { makePairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
+import { makeRelayLinks } from '../../src/composition/relay-links.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +27,8 @@ import {
 } from '@stendar/control/audit/assembly';
 import type { AuditRecord } from '@stendar/control/audit';
 import {
+  OperationReferenceSchema,
+  TraceCorrelationSchema,
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
   type VerifiedPrincipalContext,
@@ -24,6 +37,8 @@ import { humanId } from '@stendar/control/identity';
 import { readTrustedTime, trustedWallClockMilliseconds } from '@stendar/control/lifecycle';
 import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
+  listUnfinishedRelaySecretEffects,
+  RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
   MESSAGING_AUDIT_EVENTS,
   MESSAGING_PERSISTENCE_DEFINITIONS,
   changeMessagingDecisionSettings,
@@ -36,6 +51,7 @@ import {
   recordMessagingSecretEffectIntent,
 } from '@stendar/control/authority/messaging/assembly';
 import {
+  RELAY_ENABLE_OPERATION,
   MESSAGING_CHANNEL_CANCEL_OPERATION,
   MESSAGING_CHANNEL_CONFIRM_OPERATION,
   MESSAGING_CHANNEL_CONNECT_OPERATION,
@@ -79,6 +95,7 @@ import {
   installationCustodyScope,
 } from '../../src/adapters/configured-protected-secret-custody.js';
 import {
+  relayCredentialCustody,
   messagingCredentialCustody,
   type ProtectedSecretCustodyAdapter,
 } from '@stendar/control/resources/protected-secret-custody';
@@ -118,6 +135,7 @@ import {
 import { M3_AGENT_SCOPES, agentClient, issueAgent, type Human } from './exchange-lifecycle-flow.js';
 import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
 import { matching } from '../../../../tests/matchers.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const waitForCustody = { timeout: 10_000 };
 
@@ -394,6 +412,7 @@ const withOwner = async <A>(
               ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
               ...MESSAGING_PERSISTENCE_DEFINITIONS,
+              ...RELAY_SETTINGS_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
@@ -504,11 +523,11 @@ const listedHandles = (owner: Owner) =>
 
 const productText = (owner: Owner): Promise<string> =>
   read(owner, (context) => {
-    const tables = owner.access
-      .queryRows(context, "SELECT name FROM sqlite_master WHERE type = 'table'")
-      .map((row) => String(row.name));
+    const tables = columnsOf(
+      owner.access.queryRows(context, "SELECT name FROM sqlite_master WHERE type = 'table'"),
+    ).map((row) => String(row.name));
     return JSON.stringify(
-      tables.map((table) => owner.access.queryRows(context, `SELECT * FROM "${table}"`)),
+      tables.map((table) => columnsOf(owner.access.queryRows(context, `SELECT * FROM "${table}"`))),
     );
   });
 
@@ -691,7 +710,7 @@ describe('messaging channel connect', () => {
       expect(await listedHandles(owner)).toEqual([]);
       expect(
         await read(owner, (context) =>
-          owner.access.queryRows(context, `SELECT * FROM ${secretEffectsTable}`),
+          columnsOf(owner.access.queryRows(context, `SELECT * FROM ${secretEffectsTable}`)),
         ),
       ).toEqual([]);
     });
@@ -1941,6 +1960,279 @@ describe('messaging channel read by channel ID', () => {
       expect(channel).not.toHaveProperty('end');
     });
   });
+});
+
+const unusedLink = (): never => {
+  throw new Error('a refused operation cannot open a relay link');
+};
+
+const dispatchCredentialWrite = async (
+  owner: Owner,
+  registry: OperationRegistry,
+  operationId: string,
+  input: unknown,
+) => {
+  const contract = registry.describe(operationId);
+  if (!contract) throw new Error('missing credential operation');
+  const dispatcher = makeOperationDispatcher({
+    registry,
+    grantAuthorization: (request) =>
+      read(owner, (context) => decideAsOwner(context, { access: owner.access, ...request })),
+    disclosureProfiles: Object.fromEntries(
+      registry.snapshot.operations.map((entry) => {
+        const definition = registry.resolve(entry.operationId);
+        if (!definition) throw new Error('missing credential operation definition');
+        return [definition.contract.access.disclosureProfile, (output: unknown) => output] as const;
+      }),
+    ),
+  });
+  const logs = daemonLogs();
+  const result = await run(
+    dispatcher
+      .dispatch({
+        principal: ownerGrant(human, operationId).principal,
+        operation: OperationReferenceSchema.parse({
+          revision: 'operation-reference.v1',
+          kind: 'operation-reference',
+          operationId,
+          contractVersion: contract.contractVersion,
+          inputDigest: contract.inputDigest,
+          outputDigest: contract.outputDigest,
+          contractDigest: contract.contractDigest,
+        }),
+        input,
+        trace: TraceCorrelationSchema.parse({
+          revision: 'trace-correlation.v1',
+          kind: 'trace-correlation',
+          traceId: 'trace-credential',
+          requestId: 'request-credential',
+        }),
+      })
+      .pipe(Effect.provide(logs.layer)),
+  );
+  return { result, diagnostics: logs.diagnostics, lines: logs.lines };
+};
+
+const withdrawAuthority = (owner: Owner) =>
+  Effect.orDie(
+    owner.resource.write((context) =>
+      Effect.sync(() => {
+        owner.access.execute(
+          context,
+          "UPDATE stendar_identity_humans SET authority_epoch = 2 WHERE id = 'human-1'",
+        );
+      }),
+    ),
+  );
+
+const expectWithdrawal = (
+  outcome: Awaited<ReturnType<typeof dispatchCredentialWrite>>,
+  operationId: string,
+  clean: boolean,
+  secret: string,
+) => {
+  if (clean) {
+    expect(outcome.result).toMatchObject({
+      kind: 'invocation-rejected',
+      code: 'OPERATION_UNAVAILABLE',
+      fieldIssues: [{ path: ['operation'], message: matching.stringContaining('authority-stale') }],
+    });
+    expect(outcome.diagnostics).toEqual([]);
+  } else {
+    expect(outcome.diagnostics).toMatchObject([{ operationId, phase: 'handler' }]);
+    expect(outcome.result).toMatchObject({
+      kind: 'disclosure-failure',
+      code: 'DISCLOSURE_FAILED',
+      diagnosticReference: outcome.diagnostics[0]?.diagnosticReference,
+    });
+  }
+  expect(JSON.stringify(outcome)).not.toContain(secret);
+  expect(JSON.stringify(outcome)).not.toMatch(/injected|[mr]cr_[0-9a-f]{32}/u);
+};
+
+describe('owner withdrawal after credential import', () => {
+  it.each([
+    ['connect', 'clean'],
+    ['connect', 'abandonment'],
+    ['connect', 'deletion'],
+    ['connect', 'recording'],
+    ['replace', 'clean'],
+    ['replace', 'deletion'],
+  ] as const)('reports the %s cleanup outcome for %s', waitForCustody, async (operation, fault) => {
+    const world = newTelegramWorld();
+    const failing = new Set<CustodyCall>();
+    await withOwner(await createInstallation(), { world, failing }, async (owner) => {
+      const active = operation === 'replace' ? await activeChannel(owner, world) : null;
+      const before = await channelsOf(owner);
+      const handles = await listedHandles(owner);
+      if (fault === 'deletion') failing.add('deleteHandle');
+      if (fault === 'abandonment' || fault === 'recording') {
+        const state = fault === 'abandonment' ? 'abandoned' : 'removed';
+        await executeInOwnWrite(
+          owner,
+          `CREATE TRIGGER fail_cleanup BEFORE UPDATE ON ${secretEffectsTable} WHEN NEW.state = '${state}' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
+        );
+      }
+      world.onRequest = (method) => (method === 'getMe' ? withdrawAuthority(owner) : Effect.void);
+      const recoveryLogs: DaemonLogEntry[] = [];
+      const record = Effect.provide(recordingLogs(recoveryLogs));
+      const { registry } = makeMessagingOperationComposition(
+        {
+          ...owner.programs,
+          connect: (input) => owner.programs.connect(input).pipe(record),
+          replaceCredential: (input) => owner.programs.replaceCredential(input).pipe(record),
+        },
+        { decidingHumanOf: unusedLink },
+      );
+      const operationId =
+        active === null
+          ? MESSAGING_CHANNEL_CONNECT_OPERATION
+          : MESSAGING_CHANNEL_CREDENTIAL_REPLACE_OPERATION;
+      const outcome = await dispatchCredentialWrite(
+        owner,
+        registry,
+        operationId,
+        active === null
+          ? { botToken: otherToken }
+          : {
+              channelId: active.channelId,
+              botToken: otherToken,
+              replaceRequestId: replaceRequestId('a'),
+            },
+      );
+      expectWithdrawal(outcome, operationId, fault === 'clean', otherToken);
+      expect(await channelsOf(owner)).toEqual(before);
+      if (active !== null) expect(await tokenOfChannel(owner, active.channelId)).toBe(botToken);
+      if (fault === 'clean') {
+        expect(recoveryLogs).toEqual([]);
+      } else {
+        const unfinished = await unfinishedEffects(owner);
+        expect(unfinished).toMatchObject([
+          { kind: 'import', state: fault === 'abandonment' ? 'intended' : 'abandoned' },
+        ]);
+        expect(recoveryLogs).toEqual([
+          {
+            level: fault === 'deletion' ? 'error' : 'warn',
+            message:
+              operation === 'connect'
+                ? 'messaging channel connect handle removal failed'
+                : 'messaging credential replace handle removal failed',
+            context: {
+              channelId: unfinished[0]?.channelId,
+              secretEffectId: unfinished[0]?.secretEffectId,
+              error: fault === 'deletion' ? 'ResourceUnavailable' : 'StorageTransactionError',
+            },
+          },
+        ]);
+        expectNoSecretMaterialIn(recoveryLogs, {
+          handle: String(unfinished[0]?.credentialHandle),
+          token: otherToken,
+        });
+        if (fault === 'recording') expect(await listedHandles(owner)).toEqual(handles);
+        else expect(await listedHandles(owner)).toContain(unfinished[0]?.credentialHandle);
+        failing.clear();
+        await executeInOwnWrite(owner, 'DROP TRIGGER IF EXISTS fail_cleanup');
+        expect(await run(owner.programs.recoverAtStartup())).toEqual({
+          applied: 0,
+          removed: 1,
+          failed: 0,
+        });
+      }
+      expect(await unfinishedEffects(owner)).toEqual([]);
+      expect(await listedHandles(owner)).toEqual(handles);
+    });
+  });
+
+  it.each(['clean', 'deletion'])(
+    'reports the relay enable cleanup outcome for %s',
+    waitForCustody,
+    async (fault) => {
+      await withOwner(await createInstallation(), {}, async (owner) => {
+        const custody = relayCredentialCustody(owner.custody);
+        let unavailable = fault === 'deletion';
+        const phones = makePairedPhonePrograms({
+          resource: owner.resource,
+          access: owner.access,
+          clock: clockAt({ wallClockMilliseconds: start }),
+          custody: {
+            ...custody,
+            importBearer: (input) =>
+              Effect.tap(custody.importBearer(input), () => withdrawAuthority(owner)),
+            deleteHandle: (input) =>
+              unavailable
+                ? Effect.fail(
+                    new ResourceUnavailable({
+                      resource: 'protected-secret-custody',
+                      cause: new Error('injected custody fault'),
+                    }),
+                  )
+                : custody.deleteHandle(input),
+          },
+        });
+        const recoveryLogs: DaemonLogEntry[] = [];
+        const links = makeRelayLinks({
+          programs: {
+            ...phones,
+            enableRelay: (input) =>
+              phones.enableRelay(input).pipe(Effect.provide(recordingLogs(recoveryLogs))),
+            beginPasskeyRegistration: unusedLink,
+            registerPasskey: unusedLink,
+            beginDecision: unusedLink,
+            decide: unusedLink,
+            stopFromPhone: unusedLink,
+          },
+          loadStaticKey: () => owner.custody.relayStaticKey(),
+          loadPushServerKey: unusedLink,
+          transport: { connect: unusedLink },
+          now: () => start,
+          monotonicNow: () => start,
+          logWarning: unusedLink,
+        });
+        const registry = makeRelayOperationRegistry(links, { decidingHumanOf: unusedLink });
+        const before = await run(phones.readRelaySettings());
+        const admission = 'test-relay-admission';
+        const outcome = await dispatchCredentialWrite(owner, registry, RELAY_ENABLE_OPERATION, {
+          relay: { kind: 'user-operated', url: 'wss://relay.example.test/relay' },
+          admission,
+        });
+        expectWithdrawal(outcome, RELAY_ENABLE_OPERATION, fault === 'clean', admission);
+        expect(await run(phones.readRelaySettings())).toEqual(before);
+        const pending = () =>
+          read(owner, (context) =>
+            listUnfinishedRelaySecretEffects(context, { access: owner.access }),
+          );
+        if (fault === 'clean') {
+          expect(recoveryLogs).toEqual([]);
+        } else {
+          const unfinished = await pending();
+          expect(unfinished).toMatchObject([{ kind: 'import', state: 'abandoned' }]);
+          expect(recoveryLogs).toEqual([
+            {
+              level: 'error',
+              message: 'relay credential removal failed; startup recovery will retry it',
+              context: {
+                secretEffectId: unfinished[0]?.secretEffectId,
+                error: 'ResourceUnavailable',
+              },
+            },
+          ]);
+          expectNoSecretMaterialIn(recoveryLogs, {
+            handle: String(unfinished[0]?.credentialHandle),
+            token: admission,
+          });
+          expect(await run(custody.listHandles())).toEqual([unfinished[0]?.credentialHandle]);
+          unavailable = false;
+          expect(await run(phones.recoverAtStartup())).toEqual({
+            applied: 0,
+            removed: 1,
+            failed: 0,
+          });
+        }
+        expect(await pending()).toEqual([]);
+        expect(await run(custody.listHandles())).toEqual([]);
+      });
+    },
+  );
 });
 
 describe('messaging credential replace', () => {

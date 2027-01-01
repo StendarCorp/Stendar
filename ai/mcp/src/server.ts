@@ -92,7 +92,10 @@ import {
   type CardShown,
   type CardState,
   createCardVerifier,
+  canBeDecided,
+  currentProposal,
   decideCommand,
+  isHeld,
   readCard,
   relayCardAnswer,
   returnedCard,
@@ -107,6 +110,7 @@ import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js'
 import {
   EMERGENCY_STOP_EFFECT,
   EMERGENCY_STOP_TOOL,
+  GLOBAL_STOP_FROM_A_TERMINAL,
   SENT_WORK_MAY_FINISH,
   serverIdentity,
   serverOptions,
@@ -140,6 +144,7 @@ export interface MCPServerConfig {
 }
 
 const SERVER_INSTRUCTIONS = [
+  `To stop trading or everything, call ${EMERGENCY_STOP_TOOL} for your own work (self). Say stopped only for the scope it answers stopped. To stop more, ${GLOBAL_STOP_FROM_A_TERMINAL}.`,
   'Plan before proposing.',
   'Plans are inert.',
   'A proposal may execute at once.',
@@ -416,8 +421,8 @@ const KEYED_CALLS = {
     emergencyStopContract,
     {
       sameKey: [
-        'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-        'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+        'Once a stop is recorded, a repeat with the same arguments and the same idempotencyKey changes nothing and returns the stop in force now.',
+        'If a human lifted it and no newer stop is in force at that scope, a repeat with the same idempotencyKey returns needs_new_stop, and only a new key stops the scope again.',
       ],
       newKey: { kind: 'can-record-second', record: 'stop' },
     },
@@ -1436,7 +1441,7 @@ const proposalNext = (
   proposal: z.infer<typeof actionProposeContract.output>,
   shownInApp = false,
 ): NextStep | null => {
-  if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  if (!canBeDecided(proposal)) return null;
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {
@@ -1769,25 +1774,29 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     state: CardState,
     choice: CardChoice,
     signal: AbortSignal,
-  ): Promise<CardOutcome> => {
-    const relayed = await withRuntime(config, signal, async (client) =>
-      relayCardAnswer({ relay: await cardSession(client), state, choice }),
-    );
-    return 'kind' in relayed ? relayed : { kind: 'not_decided', reason: 'not_sent' };
+    shownInApp = false,
+  ): Promise<{ readonly card: CardOutcome; readonly next: NextStep | null }> => {
+    const relayed = await withRuntime(config, signal, async (client) => {
+      const relay = await cardSession(client);
+      const card = await relayCardAnswer({ relay, state, choice });
+      if (card.kind === 'decided') return { card, next: null };
+      const current = await currentProposal(relay, state.proposal);
+      if (current.kind === 'unreadable') return { card, next: null };
+      const held = card.kind === 'not_decided' && isHeld(current.proposal);
+      return {
+        card: held ? { ...card, reason: 'emergency_stop' as const } : card,
+        next: proposalNext(current.proposal, shownInApp),
+      };
+    });
+    return 'card' in relayed
+      ? relayed
+      : { card: { kind: 'not_decided', reason: 'not_sent' }, next: null };
   };
-  const answeredCard = async (state: CardState, context: ServerContext) => {
-    const card = await relayedCard(
-      state,
-      cardChoice(context.mcpReq.inputResponses),
-      context.mcpReq.signal,
-    );
-    return {
-      outcome: 'succeeded' as const,
-      result: state.proposal,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
-      card,
-    };
-  };
+  const answeredCard = async (state: CardState, context: ServerContext) => ({
+    outcome: 'succeeded' as const,
+    result: state.proposal,
+    ...(await relayedCard(state, cardChoice(context.mcpReq.inputResponses), context.mcpReq.signal)),
+  });
   const answeredAppCard = async (answer: AppCardAnswer, context: ServerContext) => {
     const identity = {
       tool: APP_CARD_ANSWER_TOOL,
@@ -1804,16 +1813,10 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         next: null,
       };
     }
-    const { state } = read;
-    const card = await relayedCard(
-      state,
-      { kind: 'answer', answer: answer.decision },
-      context.mcpReq.signal,
-    );
+    const choice = { kind: 'answer', answer: answer.decision } as const;
     return {
       ...identity,
-      card,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+      ...(await relayedCard(read.state, choice, context.mcpReq.signal, true)),
     };
   };
   const tools: readonly ToolDefinition[] = [
@@ -1936,7 +1939,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
             host: shown.host,
           });
           if (card.kind === 'ask') asked.card = card.card;
-          return proposed;
+          return card.kind === 'no-longer-asking' ? { ...proposed, next: null } : proposed;
         });
         if (asked.card !== null && shown?.surface === 'form') {
           return inputRequired({

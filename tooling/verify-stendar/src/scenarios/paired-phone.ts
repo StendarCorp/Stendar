@@ -637,7 +637,7 @@ const phoneErrorCode = (answer: PhoneMessage): string =>
     ? answer.message.code
     : `${answer.kind}:${answer.kind === 'message' ? answer.message.type : 'none'}`;
 
-const stoppedCancelled = (answer: PhoneMessage): number | undefined =>
+const stoppedCancelled = (answer: PhoneMessage): number | null | undefined =>
   answer.kind === 'message' && answer.message.type === 'stopped'
     ? answer.message.cancelled
     : undefined;

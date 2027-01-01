@@ -23,7 +23,7 @@ import type {
   RecordedOutcomeEvidence,
   StoredPlan,
 } from '../src/actions/index.js';
-import type { TransactionContext } from '../src/resources/index.js';
+import { StoredRows, type TransactionContext } from '../src/resources/index.js';
 import {
   mintSubmissionAuthorization,
   proveAbsence,
@@ -32,6 +32,7 @@ import {
   type ProvenAbsence,
   type SubmissionAuthorization,
 } from '../src/actions/submission-proofs.js';
+import { stopHolding, type NotStopped } from '../src/authority/emergency/assembly.js';
 import { compareEvidenceSource, compareObservationInstants } from '@stendar/control/contracts';
 
 const terminalStates: readonly ActionState[] = [
@@ -432,6 +433,9 @@ describe('execution access type contract', () => {
   });
 });
 
+const MISSING_NOT_STOPPED_BRAND =
+  /Property '\[NotStoppedTypeId\]' is missing in type '[^']*' but required in type 'NotStopped'/u;
+
 const MISSING_SUBMISSION_AUTHORIZATION_BRAND =
   /Property '\[SubmissionAuthorizationTypeId\]' is missing in type '[^']*' but required in type 'SubmissionAuthorization'/u;
 
@@ -447,6 +451,15 @@ describe('submission proof type contract', () => {
         lineText: 'export const literal: SubmissionAuthorization =',
       }),
     ).toMatch(MISSING_SUBMISSION_AUTHORIZATION_BRAND);
+  });
+
+  it('rejects a literal that claims no stop holds an action, so only the check can say so', () => {
+    expect(
+      compilerErrorOn({
+        fixture: 'not-stopped-literal.ts',
+        lineText: 'export const literal: NotStopped =',
+      }),
+    ).toMatch(MISSING_NOT_STOPPED_BRAND);
   });
 
   it('rejects a proven absence literal, so only a conclusive not-found lookup can prove the venue holds no order', () => {
@@ -490,17 +503,41 @@ const notFound = (acceptanceClosed: boolean): LookupResult => ({
   acceptanceClosed,
 });
 
+const acceptedAction = {
+  workspaceId: 'default',
+  principalKind: 'agent',
+  principalId: 'agent-1',
+  effectFacts: '{"bindingId":"venue-a"}',
+  acceptedAfter: 0,
+};
+
+const checkedNotStopped = (context: TransactionContext, actionId: ActionId): NotStopped => {
+  const hold = stopHolding(context, {
+    access: {
+      queryRows: (_, __, parameters) =>
+        new StoredRows(parameters?.[0] === actionId ? [acceptedAction] : []),
+      execute: () => undefined,
+    },
+    actionId,
+  });
+  if (hold.kind === 'held') throw new Error('expected no stop to hold the action');
+  return hold.notStopped;
+};
+
+const authorizationIn = (context: TransactionContext): SubmissionAuthorization =>
+  mintSubmissionAuthorization(context, checkedNotStopped(context, someAction), someAction);
+
 describe('submission proofs at run time', () => {
   it('spends an authorization once, only in the transaction and for the action it was minted for', () => {
     const context = transaction();
-    const reused = mintSubmissionAuthorization(context, someAction);
+    const reused = authorizationIn(context);
     spendSubmissionAuthorization(context, reused, someAction);
     expect(() => spendSubmissionAuthorization(context, reused, someAction)).toThrow(TypeError);
 
-    const elsewhere = mintSubmissionAuthorization(transaction(), someAction);
+    const elsewhere = authorizationIn(transaction());
     expect(() => spendSubmissionAuthorization(context, elsewhere, someAction)).toThrow(TypeError);
 
-    const misdirected = mintSubmissionAuthorization(context, someAction);
+    const misdirected = authorizationIn(context);
     expect(() => spendSubmissionAuthorization(context, misdirected, otherAction)).toThrow(
       TypeError,
     );

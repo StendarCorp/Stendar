@@ -3,6 +3,7 @@ import {
   EmergencyAuthorityProposalSchema,
   EmergencyCapabilitySchema,
   EmergencyScopeSchema,
+  EmergencyStopOutputSchema,
   derivedSelfStopAllowed,
   emergencyGrantId,
   emergencyRestrictionId,
@@ -313,5 +314,45 @@ describe('emergency authority proposal', () => {
         false,
       );
     }
+  });
+});
+
+describe('emergency stop answers', () => {
+  const answer = (
+    count: number | null,
+    coversUnlistedActions: boolean | null,
+    replayed: boolean,
+  ) => ({
+    kind: 'stopped',
+    restrictionId: `emr_${'1'.repeat(32)}`,
+    scopeKey: 'global',
+    cancelledActionIds:
+      count === null
+        ? null
+        : Array.from({ length: count }, (_, index) => `act_${String(index).padStart(32, '0')}`),
+    coversUnlistedActions,
+    replayed,
+  });
+
+  it.each([
+    ['a new stop that cancelled nothing', answer(0, false, false)],
+    ['a new stop that names all 100 actions it cancelled', answer(100, false, false)],
+    ['a new stop that names 100 of the actions it cancelled', answer(100, true, false)],
+    ['a new stop that has more to cancel after a short list', answer(99, true, false)],
+    ['a replay', answer(null, null, true)],
+  ])('accept %s', (_case, output) => {
+    expect(EmergencyStopOutputSchema.parse(output)).toStrictEqual(output);
+  });
+
+  it.each([
+    ['a new stop without a list', answer(null, null, false)],
+    ['a new stop that does not say whether its list is complete', answer(1, null, false)],
+    ['a new stop that calls a missing list complete', answer(null, false, false)],
+    ['a new stop that names more than 100 actions', answer(101, true, false)],
+    ['a replay with a list', answer(1, false, true)],
+    ['a replay with a list alone', answer(1, null, true)],
+    ['a replay that says whether a missing list is complete', answer(null, true, true)],
+  ])('refuse %s', (_case, output) => {
+    expect(EmergencyStopOutputSchema.safeParse(output).success).toBe(false);
   });
 });

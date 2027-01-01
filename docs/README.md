@@ -30,8 +30,23 @@ Each page shows the date of its last commit, which the build reads from git. Bui
 
 `docs/wrangler.toml` sets `DOCS_PUBLIC_LAUNCH` to `"true"` for production. Deploy from the `docs` directory so Wrangler reads that setting. Pages previews keep the launch gate and return `403` with `X-Robots-Tag: noindex, nofollow`. Astro's local dev and preview commands serve the docs without this middleware.
 
+Review `public/.well-known/security.txt` with the main site's security contact file before they expire. Keep the docs URL as the canonical address here.
+
+The production script policy allows five inline Starlight scripts for theme selection, the search shortcut and sidebar position. If the built-site test reports a changed hash, review the script in `dist` before updating `starlightScriptHashes` in `functions/_middleware.ts`. Test the new policy in report-only mode and check search, navigation and theme selection before enforcing it.
+
 ## Writing rules
 
 - Describe what the beta does today. A feature that has not shipped gets no page.
 - Check every command, flag, tool name, environment variable, and path against the build.
 - Describe provenance as fact. Do not call a connector or control safe, trusted, verified, or guaranteed.
+- Link to the installer in GitHub Releases. Keep versions, checksums and commands specific to one release on its release page.
+- Keep the agent tool list in the MCP guide and emergency permissions in Financial controls. Link to those sections from setup and the FAQ. Preserve published section links when headings change.
+- Give opposite actions separate copy buttons. Put a prerequisite or warning before the command that depends on it.
+
+## Check a publication
+
+Run `pnpm test:docs-contracts` and `pnpm check:advised-commands` from the repository root before publishing. Check the rendered pages and links with `pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/docs-agent-discovery.test.ts`.
+
+From the commit intended for publication, run `pnpm check:publication`. This read-only check builds the docs and phone page, then compares the public Markdown files, media types, agent index and hosted phone page with that build. It contacts the public sites without pairing a phone or opening an account. Differences are expected before an update. Repeat after publication and investigate every mismatch.
+
+If the hosted page differs, direct people to the terminal for decisions. Coordinate a page change with the release owner. Older installations may then report a different page. Verify the chosen build before recommending phone approvals.

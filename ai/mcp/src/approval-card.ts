@@ -11,7 +11,7 @@ import {
   type McpServer,
   type ServerContext,
 } from '@modelcontextprotocol/server';
-import { actionProposeContract } from '@stendar/control/actions/operations';
+import { actionProposeContract, actionReadContract } from '@stendar/control/actions/operations';
 import {
   proposalCardActionSchema,
   proposalCardAnswerContract,
@@ -123,7 +123,11 @@ export type CardHostRead =
 
 export type CardRead =
   | { readonly kind: 'ask'; readonly card: CardShown }
-  | { readonly kind: 'not-asking' }
+  | { readonly kind: 'not-asking' | 'no-longer-asking' }
+  | { readonly kind: 'unreadable' };
+
+export type CurrentProposal =
+  | { readonly kind: 'read'; readonly proposal: Proposal }
   | { readonly kind: 'unreadable' };
 
 export type ReturnedCard =
@@ -202,6 +206,9 @@ const appOutcomeTexts = (actionId: string) => ({
   rejected: 'Rejected. Stendar will not run this action.',
   outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${posixWord(actionId)}\` to see whether it decided the action.`,
   above_cap: `This trade is above your card approval cap. To approve it, run \`${decideCommand(actionId)}\` or use your messaging channel.`,
+  emergency_stop:
+    'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
+  not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${posixWord(actionId)}\` to see where it stands.`,
   retry: 'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
   not_decided: `Nothing was decided. Decide with \`${decideCommand(actionId)}\` or in your messaging channel.`,
 });
@@ -268,12 +275,30 @@ export const showsApps = (server: McpServer, context: ServerContext): boolean =>
   return read.kind === 'facts' && declaresApps(read.facts.capabilities);
 };
 
-const awaitingHuman = (
+const stopCodes: ReadonlySet<string> = new Set(['EMERGENCY_STOP', 'EMERGENCY_STOP_UNKNOWN']);
+
+export const canBeDecided = (
   proposal: Proposal,
 ): proposal is Extract<Proposal, { readonly kind: 'accepted' }> =>
   proposal.kind === 'accepted' &&
   proposal.action.state === 'awaiting_approval' &&
-  proposal.action.pendingReason === null;
+  !stopCodes.has(proposal.action.blocker?.code ?? '');
+
+export const isHeld = (proposal: Proposal): boolean =>
+  proposal.kind === 'accepted' && proposal.action.blocker?.code === 'EMERGENCY_STOP';
+
+export const currentProposal = async (
+  relay: CardRelay,
+  proposal: Proposal,
+): Promise<CurrentProposal> => {
+  if (proposal.kind !== 'accepted') return { kind: 'unreadable' };
+  const read = await relay(actionReadContract, { actionId: proposal.action.id });
+  if (read.kind !== 'answered') return { kind: 'unreadable' };
+  const current = actionReadContract.output.safeParse(read.output);
+  return current.success && current.data.kind === 'visible'
+    ? { kind: 'read', proposal: { ...proposal, action: current.data.action } }
+    : { kind: 'unreadable' };
+};
 
 export const readCard = async (request: {
   readonly relay: CardRelay;
@@ -282,12 +307,15 @@ export const readCard = async (request: {
   readonly host: AgentAppHost;
 }): Promise<CardRead> => {
   const { proposal } = request;
-  if (!awaitingHuman(proposal)) return { kind: 'not-asking' };
+  if (!canBeDecided(proposal) || proposal.action.pendingReason !== null) {
+    return { kind: 'not-asking' };
+  }
   const actionId = proposal.action.id;
   const read = await request.relay(proposalCardReadContract, { actionId });
   if (read.kind !== 'answered') return { kind: 'not-asking' };
   const card = proposalCardReadContract.output.safeParse(read.output);
   if (!card.success) return { kind: 'unreadable' };
+  if (card.data.kind === 'not_asking') return { kind: 'no-longer-asking' };
   if (card.data.kind !== 'asking') return { kind: 'not-asking' };
   const { planDigest, materialDigest, assignmentVersion, material, approve } = card.data.card;
   return {

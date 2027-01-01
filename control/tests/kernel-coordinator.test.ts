@@ -23,6 +23,7 @@ import {
   writeCoordinatorFixtureFirst,
   writeCoordinatorFixtureSecond,
 } from './support/coordinator-participant.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const tempDirectories: string[] = [];
 let migrationResource: SqliteTestDatabase;
@@ -96,12 +97,18 @@ const prepareFixture = async (databasePath: string): Promise<void> => {
 const readFixtureValues = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() => ({
-      first: resource
-        .readTransaction(context)
-        .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records ORDER BY id'),
-      second: resource
-        .readTransaction(context)
-        .queryRows('SELECT id, value FROM stendar_coordinator_fixture_second_records ORDER BY id'),
+      first: columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records ORDER BY id'),
+      ),
+      second: columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows(
+            'SELECT id, value FROM stendar_coordinator_fixture_second_records ORDER BY id',
+          ),
+      ),
     })),
   );
 

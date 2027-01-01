@@ -38,6 +38,7 @@ import {
 import {
   ResourceUnavailable,
   StorageTransactionError,
+  countIs,
   type ProductDatabaseResource,
   type TrustedClockSource,
 } from '@stendar/control/resources';
@@ -200,12 +201,13 @@ const lineagePostureTablePresent = (
 ): Effect.Effect<boolean, StorageTransactionError> =>
   resource.read((context) =>
     Effect.sync(() => {
-      const count = resource
+      const tables = resource
         .readTransaction(context)
-        .queryValue("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = ?", [
-          lineagePostureTableName,
-        ]);
-      return count === 1;
+        .queryValue(
+          "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
+          [lineagePostureTableName],
+        );
+      return countIs(tables, 1);
     }),
   );
 

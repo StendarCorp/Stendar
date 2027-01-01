@@ -1157,7 +1157,7 @@
   "jose@6.2.3": {
     "license": "MIT"
   },
-  "js-yaml@4.3.2": {
+  "js-yaml@4.3.3": {
     "license": "MIT"
   },
   "jsonc-parser@3.3.1": {
@@ -1888,7 +1888,7 @@
   "wrappy@1.0.2": {
     "license": "ISC"
   },
-  "ws@8.23.1": {
+  "ws@8.23.4": {
     "license": "MIT"
   },
   "xxhash-wasm@1.1.0": {

@@ -8,7 +8,7 @@ import { forEachChild, parse, type SyntaxNode } from 'unbash';
 import { parseCLI } from 'vitest/node';
 import { posixWord } from '../../control/src/contracts/shell-words.ts';
 import { deriveCiWorkflows, workspaceManifests } from '../ci/repository-facts.ts';
-import { isDirectInvocation, reportViolations } from './yaml-config.ts';
+import { reportViolations } from './yaml-config.ts';
 
 function trackedWorkflowFiles(root: string) {
   const index = execFileSync('git', ['ls-files', '--stage', '-z'], { cwd: root, encoding: 'utf8' });
@@ -420,5 +420,4 @@ export function workflowScriptInventoryIssues(root: string): string[] {
     .concat(unresolved);
 }
 
-if (isDirectInvocation(import.meta.url))
-  reportViolations(workflowScriptInventoryIssues(process.cwd()));
+if (import.meta.main) reportViolations(workflowScriptInventoryIssues(process.cwd()));

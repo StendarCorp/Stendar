@@ -1,4 +1,4 @@
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
+import { readActionRow, readStoredPlan, showingStop } from '../actions/assembly.js';
 import {
   consumeMessagingReference,
   listMessagingReferencesOnMessage,
@@ -31,14 +31,14 @@ import {
 } from '../lifecycle/assembly.js';
 import { TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS } from '../lifecycle/index.js';
 import type { TransactionContext } from '../resources/index.js';
-import type { AppendAudit } from './execution-start.js';
+import { hasBlockerCode, type AppendAudit } from './execution-start.js';
 import { expireActionWhenDue } from './expiry.js';
 import type {
   FinancialCoordinationAccess,
   FinancialCoordinationDependencies,
   TrustedFinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import { commitProposalDecision, deviceDecisionPreconditions } from './proposal-decision.js';
 
 export type MessagingTap =
   | {
@@ -61,6 +61,7 @@ type MessagingTapEnd =
   | 'action_stale'
   | 'approval_expired'
   | 'not_allowed'
+  | 'emergency_stop'
   | 'clock_uncertain';
 
 export type MessagingDecisionResult =
@@ -163,16 +164,20 @@ export const decideMessagingTap = (
     now,
   });
   if (reference.state === 'consumed') return decidedNothing('already_decided');
+  const action = readActionRow(context, access, reference.actionId);
   if (
     reference.state === 'retired' ||
     reference.runtimeInstanceId !== input.runtimeInstanceId ||
     reference.discontinuityCount !== discontinuityCount
   ) {
-    return decidedNothing('reference_retired');
+    const stopped =
+      action?.record.terminalCause === 'emergency_stop' ||
+      (action !== null &&
+        hasBlockerCode(showingStop(context, access)(action).blocker, ['EMERGENCY_STOP']));
+    return decidedNothing(stopped ? 'emergency_stop' : 'reference_retired');
   }
   if (messagingChannelPaused(channel)) return decidedNothing('not_allowed');
   if (Date.parse(reference.expiresAt) <= nowMilliseconds) return decidedNothing('approval_expired');
-  const action = readActionRow(context, access, reference.actionId);
   if (action === null) return decidedNothing('action_stale');
   if (action.record.state !== 'awaiting_approval') {
     const decision = readProposalDecision(context, { access, actionId: reference.actionId });
@@ -180,6 +185,7 @@ export const decideMessagingTap = (
       return decidedNothing('already_decided');
     }
     const cause = action.record.terminalCause;
+    if (cause === 'emergency_stop') return decidedNothing('emergency_stop');
     return decidedNothing(
       cause === 'plan_expired' || cause === 'approval_expired'
         ? 'approval_expired'
@@ -215,7 +221,7 @@ export const decideMessagingTap = (
   }
   const outcome = reference.outcome === 'approve' ? 'approved_once' : 'rejected';
   const proposal = { action, assignment };
-  const precondition = proposalDecisionPreconditions(context, {
+  const precondition = deviceDecisionPreconditions(context, {
     dependencies,
     proposal,
     humanId: reference.humanId,
@@ -236,6 +242,8 @@ export const decideMessagingTap = (
     case 'assignment_stale':
       return refused('binding_mismatch');
     case 'emergency_stop':
+      return decidedNothing('emergency_stop');
+    case 'stop_unreadable':
     case 'policy_denied':
       return decidedNothing('not_allowed');
   }
@@ -244,9 +252,8 @@ export const decideMessagingTap = (
     appendAudit: input.appendAudit,
     proposal,
     plan: precondition.plan,
-    outcome,
+    verdict: precondition.verdict,
     approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
     humanId: reference.humanId,
     proof: {
       kind: 'messaging',

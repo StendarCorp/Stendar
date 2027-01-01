@@ -35,7 +35,8 @@
     {
       "name": "packaged-program-policy",
       "specifier": "./scripts/lint/packaged-program-policy.ts"
-    }
+    },
+    { "name": "entry-point-policy", "specifier": "./scripts/lint/entry-point-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -297,7 +298,7 @@
                 "from": "interfaces/cli/src/integration/secret-input.ts",
                 "names": ["typedAheadRuling"],
                 "importers": ["interfaces/cli/src/integration/login-passphrase.ts"],
-                "instead": "Take the type-ahead ruling for a terminal secret prompt from the marker rule in interfaces/cli/src/integration/login-passphrase.ts, through readRuledCommandSecret or a markerGate's terminalSecret, which writes the AI agent notice and discards typed-ahead input when an AI client marker is set"
+                "instead": "Take the type-ahead ruling for a terminal secret prompt from the marker rule in interfaces/cli/src/integration/login-passphrase.ts, through readRuledCommandSecret or a markerGate's terminalSecret, which writes the agent notice and discards typed-ahead input when a client marker is set"
               },
               {
                 "from": "interfaces/cli/src/integration/secret-input.ts",
@@ -489,7 +490,7 @@
               },
               {
                 "path": "interfaces/cli/src/integration/mcp-client-host.ts",
-                "reason": "bounds each AI client command, and the output pipes its background processes hold, with a deadline"
+                "reason": "bounds each client command, and the output pipes its background processes hold, with a deadline"
               },
               {
                 "path": "interfaces/cli/src/integration/process-lock.ts",
@@ -659,6 +660,18 @@
       ],
       "rules": {
         "release-entry-policy/no-module-await": "error"
+      }
+    },
+    {
+      "files": ["scripts/**/*.{js,mjs,cjs,ts,mts,cts}", "formal/**/*.{js,mjs,cjs,ts,mts,cts}"],
+      "rules": {
+        "entry-point-policy/import-meta-main": "error"
+      }
+    },
+    {
+      "files": ["scripts/lint/entry-point-policy.ts"],
+      "rules": {
+        "entry-point-policy/import-meta-main": "off"
       }
     },
     {

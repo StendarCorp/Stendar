@@ -1238,7 +1238,7 @@ describe('client protocol integration commands', () => {
     await rm(paths.root, { recursive: true, force: true });
   });
 
-  it('with an AI client marker set and stderr not a terminal, refuses the credential prompt before it reads the terminal', async () => {
+  it('with a client marker set and stderr not a terminal, refuses the credential prompt before it reads the terminal', async () => {
     const paths = await layout();
     const terminal = new FakeTerminal();
     const local = await run(['capabilities'], {
@@ -3234,6 +3234,7 @@ describe('a secret descriptor number the caller did not open', () => {
       PATH: process.env.PATH,
       HOME: paths.env.HOME,
       TMPDIR: paths.env.TMPDIR,
+      NODE_COMPILE_CACHE: join(paths.root, 'cli-compile-cache'),
       XDG_CONFIG_HOME: paths.env.XDG_CONFIG_HOME,
       XDG_STATE_HOME: paths.env.XDG_STATE_HOME,
       XDG_CACHE_HOME: paths.env.XDG_CACHE_HOME,
@@ -3878,7 +3879,7 @@ describe('mcp setup and messaging telegram commands whose answer fails after the
       });
       try {
         const observed = await run([...(await argv(paths.root)), '--automation'], {
-          env: paths.env,
+          env: { ...paths.env, WSL_DISTRO_NAME: 'Ubuntu' },
           stdin: secretStdin('human-passphrase\n'),
         });
         const last = observed.out.trimEnd().split('\n').at(-1) ?? '';
@@ -5258,7 +5259,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     listening.proxy = proxy;
     try {
       const observed = await run([...(await input.argv(paths.root, descriptors)), '--automation'], {
-        env: paths.env,
+        env: { ...paths.env, WSL_DISTRO_NAME: 'Ubuntu' },
         stdin: secretStdin('human-passphrase\n'),
       });
       const checked =

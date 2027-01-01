@@ -98,6 +98,7 @@ const stopRecordedProcess = (recordPath: string): void => {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const recordPath of recordPaths.splice(0)) stopRecordedProcess(recordPath);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -318,7 +319,13 @@ const childThatNeverExits = (): ChildProcess => {
     signalCode: null,
     stdio: [],
     unref: () => undefined,
-    kill: () => true,
+    kill: () => {
+      if (!vi.isFakeTimers()) {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.setTimerTickMode('nextTimerAsync');
+      }
+      return true;
+    },
   });
   return child as unknown as ChildProcess;
 };
