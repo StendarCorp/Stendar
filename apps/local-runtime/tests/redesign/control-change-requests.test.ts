@@ -20,7 +20,10 @@ import {
 } from '@stendar/control/authority/control-changes/assembly';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
-import { CREDENTIAL_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/credentials/assembly';
+import {
+  CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
+} from '@stendar/control/identity/credentials/assembly';
 import { AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION } from '@stendar/control/identity/sessions/assembly';
 import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import {
@@ -100,6 +103,7 @@ const withControlChanges = async <A>(run: (harness: Harness) => Promise<A>): Pro
             for (const definition of [
               ...IDENTITY_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
+              CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
               AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,

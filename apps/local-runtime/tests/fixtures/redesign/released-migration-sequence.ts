@@ -802,4 +802,9 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.emergency-action-numbers',
     definitionChecksum: 'baa9e593552543bc808c7239e6485d43c04312f0623c663ccf38a17f06342fe0',
   },
+  {
+    unitId: 'production-composition-136',
+    factId: 'identity.credentials',
+    definitionChecksum: '2ac4a3cc24a6fd179104069f1892ad38dc6b74b7fb09af5bb220d12b5e1fddfd',
+  },
 ];

@@ -709,7 +709,7 @@ describe('stendar mcp setup credential file', () => {
 
     expect(exitCode).toBe(0);
     expect(readFileSync(credentialPath('codex'), 'utf8')).toBe(`${newSecret}\n`);
-    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
     expect(result).toMatchObject({ previousCredential: { kind: 'revoked', credentialId: oldId } });
   });
 
@@ -722,7 +722,7 @@ describe('stendar mcp setup credential file', () => {
     expect(result).toMatchObject({ previousCredential: { kind: 'none' } });
   });
 
-  it('keeps the new file and names the revoke command when revoking the previous credential fails', async () => {
+  it('keeps the new file and says to run setup again when revoking the previous credential fails', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
     writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
     const daemon = listing('codex', {
@@ -736,7 +736,33 @@ describe('stendar mcp setup credential file', () => {
     expect(result).toMatchObject({
       previousCredential: { kind: 'revoke-failed', credentialId: oldId },
     });
-    expect(stderr).toContain(`stendar credential revoke ${oldId}`);
+    expect(stderr).toContain(
+      `The credential that ${credentialPath('codex')} held before could not be revoked. To replace it, run stendar mcp setup codex again.`,
+    );
+    expect(stderr).not.toContain('stendar credential revoke');
+  });
+
+  it('exits 3 and says to check the new credential when the daemon revoked the previous one without recording what replaced it', async () => {
+    mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
+    writeFileSync(credentialPath('codex'), `${oldSecret}\n`, { mode: 0o600 });
+    const daemon = listing('codex', {
+      revoke: (id) => ({
+        kind: 'revoked',
+        credentialId: id,
+        revocationVersion: 2,
+        replacedBy: null,
+      }),
+    });
+
+    const { exitCode, result, stderr } = await setUp(commandFor('codex'), daemon);
+
+    expect(exitCode).toBe(3);
+    expect(result).toMatchObject({
+      previousCredential: { kind: 'revoked', credentialId: oldId, replacedBy: null },
+    });
+    expect(stderr).toContain(
+      `The credential that ${credentialPath('codex')} held before is revoked, but Stendar did not record ${newId} as its replacement, because one of the two was revoked before. Check the new credential with: stendar credential list. If it is revoked, run stendar mcp setup codex again.`,
+    );
   });
 
   it.each(lostAnswers)(
@@ -759,7 +785,7 @@ describe('stendar mcp setup credential file', () => {
         previousCredential: { kind: 'revoke-unknown', credentialId: oldId },
       });
       expect(stderr).toContain(
-        `The credential that ${credentialPath('codex')} held before may not be revoked yet. ${lostAnswerStatement(answer, 'identity.credential.revoke')} If stendar credential list still lists ${oldId}, revoke it with: stendar credential revoke ${oldId}.`,
+        `The credential that ${credentialPath('codex')} held before may not be revoked yet. ${lostAnswerStatement(answer, 'identity.credential.revoke')} If stendar credential list still lists ${oldId}, run stendar mcp setup codex again.`,
       );
       expect(stderr).not.toContain('could not be revoked');
     },
@@ -805,7 +831,7 @@ describe('stendar mcp setup credential file', () => {
 
     expect(exitCode).toBe(0);
     expect(readFileSync(credentialPath('codex'), 'utf8')).toBe(`${newSecret}\n`);
-    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
   });
 
   it.each([
@@ -883,7 +909,7 @@ describe('stendar mcp setup credential file', () => {
     });
     expect(first.stderr).toContain(`run stendar mcp setup codex again`);
     expect(first.stderr).toContain(
-      `If the system restarts before the disk catches up, revoke the new credential with: stendar credential revoke ${newId}, then run stendar mcp setup codex again.`,
+      `If the system restarts before the disk catches up, run stendar mcp setup codex again.`,
     );
 
     const retry = await setUp(commandFor('codex'), daemon);
@@ -898,7 +924,10 @@ describe('stendar mcp setup credential file', () => {
       daemon.invoked
         .filter(({ operationId }) => operationId === 'identity.credential.revoke')
         .map(({ input }) => input),
-    ).toEqual([{ credentialId: oldId }, { credentialId: newId }]);
+    ).toEqual([
+      { credentialId: oldId, replacedBy: newId },
+      { credentialId: newId, replacedBy: laterId },
+    ]);
   });
 
   it('refuses a second setup for the same name while the first runs, so no superseded credential stays active', async () => {
@@ -1062,7 +1091,7 @@ describe('stendar mcp setup credential file', () => {
     const { exitCode, result, stderr, daemon } = await setUp(commandFor('codex'), listing('codex'));
 
     expect(exitCode).toBe(0);
-    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
     expect(result).toMatchObject({
       previousCredential: { kind: 'unreadable', reason: 'unrecognized' },
       replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
@@ -1113,7 +1142,7 @@ describe('stendar mcp setup credential file', () => {
 
     expect(exitCode).toBe(0);
     expect(statSync(credentialPath('cursor')).mode & 0o777).toBe(0o600);
-    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
   });
 
   it('writes no file and exits 2 when issuance waits for a route, naming the route command', async () => {
@@ -1360,7 +1389,7 @@ describe('stendar mcp setup card approvals', () => {
 
     expect(setup.exitCode, setup.stderr).toBe(0);
     expect(cardSets(setup.daemon)).toEqual([]);
-    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
     expect(setup.result).toMatchObject({
       previousCredential: { kind: 'none' },
       replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
@@ -1371,7 +1400,7 @@ describe('stendar mcp setup card approvals', () => {
     );
   });
 
-  it('exits 3 and names the revoke command when a credential the daemon lists under the name cannot be revoked', async () => {
+  it('exits 3 and says to run setup again when a credential the daemon lists under the name cannot be revoked', async () => {
     const setup = await setUp(
       commandFor('codex'),
       fakeDaemon({
@@ -1386,7 +1415,7 @@ describe('stendar mcp setup card approvals', () => {
       replacedCredentials: [{ kind: 'revoke-failed', credentialId: oldId }],
     });
     expect(setup.stderr).toContain(
-      `The credential ${oldId}, which the daemon lists for codex, could not be revoked. Revoke it with: stendar credential revoke ${oldId}`,
+      `The credential ${oldId}, which the daemon lists for codex, could not be revoked. To replace it, run stendar mcp setup codex again.`,
     );
   });
 
@@ -1441,7 +1470,7 @@ describe('stendar mcp setup card approvals', () => {
         carriedFrom: [{ credentialId: oldId, version: 3 }],
       },
     ]);
-    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
   });
 
   const carriedOn = (endsAt: string) => ({
@@ -1491,7 +1520,7 @@ describe('stendar mcp setup card approvals', () => {
     );
 
     expect(setup.exitCode, setup.stderr).toBe(0);
-    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId, replacedBy: newId }]);
     expect(cardSets(setup.daemon)).toEqual([carriedOn(endsAt)]);
   });
 
@@ -1561,8 +1590,8 @@ describe('stendar mcp setup card approvals', () => {
       },
     ]);
     expect(revokeInputs(setup.daemon)).toEqual([
-      { credentialId: oldId },
-      { credentialId: laterId },
+      { credentialId: oldId, replacedBy: newId },
+      { credentialId: laterId, replacedBy: newId },
     ]);
     expect(setup.result).toMatchObject({
       previousCredential: { kind: 'revoked', credentialId: oldId },
@@ -1810,7 +1839,7 @@ describe('stendar mcp setup replaced credentials', () => {
     );
 
     expect(setup.exitCode).toBe(3);
-    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: laterId }]);
+    expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: laterId, replacedBy: newId }]);
     expect(setup.result).toMatchObject({
       previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'unread' },
     });
@@ -1845,7 +1874,7 @@ describe('stendar mcp setup replaced credentials', () => {
       expect(cardSets(setup.daemon)).toEqual([]);
       expect(revokeInputs(setup.daemon)).toEqual([]);
       expect(setup.stderr).toContain(
-        `Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked, and it did not revoke ${oldId}, which ${path} held. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>`,
+        `Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked, and it did not revoke ${oldId}, which ${path} held. Check them with: stendar credential list. If it lists one that this credential replaces, run stendar mcp setup codex again.`,
       );
       expect(setup.stderr).toContain(
         `Card approvals stay off for codex, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
@@ -1861,7 +1890,7 @@ describe('stendar mcp setup replaced credentials', () => {
       expect(setup.exitCode).toBe(3);
       expect(revokeInputs(setup.daemon)).toEqual([]);
       expect(setup.stderr).toContain(
-        'Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>',
+        'Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked. Check them with: stendar credential list. If it lists one that this credential replaces, run stendar mcp setup codex --unattended again.',
       );
     },
   );
@@ -2119,17 +2148,9 @@ describe('stendar mcp setup options', () => {
     });
 
     const first = await setUp(command, daemon, directorySyncFails);
-    const revokeAdvice =
-      /revoke the new credential with: stendar credential revoke (\S+), then run/u.exec(
-        first.stderr,
-      );
     const [, retryAdvice] = advisedSetups(first.stderr);
 
     expect(first.exitCode).toBe(3);
-    expect(revokeAdvice?.[1]).toBe(newId);
-    await daemon.connection.invoke('identity.credential.revoke', {
-      credentialId: revokeAdvice?.[1],
-    });
     const retried = await parse(retryAdvice ?? [], options);
     if (retried.command === undefined) throw new Error(`advice did not parse: ${retried.error}`);
 
@@ -2158,7 +2179,7 @@ describe('stendar mcp setup options', () => {
       credentialId: laterId,
       name: 'codex-work',
       scopes: ['actions:read'],
-      previousCredential: { kind: 'already-revoked', credentialId: newId },
+      previousCredential: { kind: 'revoked', credentialId: newId, replacedBy: laterId },
     });
   });
 
@@ -2338,7 +2359,12 @@ describe('stendar mcp setup for an agent account on a system install', () => {
       setup.daemon.invoked.filter(
         ({ operationId }) => operationId === 'identity.credential.revoke',
       ),
-    ).toEqual([{ operationId: 'identity.credential.revoke', input: { credentialId: oldId } }]);
+    ).toEqual([
+      {
+        operationId: 'identity.credential.revoke',
+        input: { credentialId: oldId, replacedBy: newId },
+      },
+    ]);
   });
 
   it.each([

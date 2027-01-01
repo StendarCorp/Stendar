@@ -108,19 +108,31 @@ export const requestedLifetime = (value: unknown): number => {
 };
 
 export type RevokeOutcome =
-  | { readonly kind: 'revoked' | 'not-found' | 'revoke-failed' }
+  | { readonly kind: 'revoked'; readonly replacedBy: string | null }
+  | { readonly kind: 'not-found' | 'revoke-failed' }
   | { readonly kind: 'revoke-unknown'; readonly unknown: InvocationOutcomeUnknown };
 
-export const revoke = (
+interface CredentialReplacement {
+  readonly by: string;
+  readonly rerun: string;
+}
+
+const revokeRequest = (
   connection: CuratedConnection,
-  credentialId: string,
+  input: { readonly credentialId: string; readonly replacedBy?: string },
+  advice: LostAnswerAdvice,
 ): Effect.Effect<RevokeOutcome> =>
   changeState(
     connection,
     {
       succeeded: (result: unknown) => {
         const revoked = record(result);
-        if (revoked?.kind === 'revoked') return Effect.succeed<RevokeOutcome>({ kind: 'revoked' });
+        if (revoked?.kind === 'revoked') {
+          return Effect.succeed<RevokeOutcome>({
+            kind: 'revoked',
+            replacedBy: text(revoked.replacedBy) ?? null,
+          });
+        }
         return Effect.succeed<RevokeOutcome>({
           kind:
             revoked?.kind === 'rejected' && revoked.reason === 'missing'
@@ -133,7 +145,7 @@ export const revoke = (
         Effect.succeed<RevokeOutcome>({ kind: 'revoke-unknown', unknown }),
     },
     IDENTITY_CREDENTIAL_REVOKE_OPERATION,
-    { credentialId },
+    input,
   ).pipe(
     Effect.catch((cause) => {
       const unknown = lostAnswerOf(cause);
@@ -141,12 +153,35 @@ export const revoke = (
         unknown === undefined ? { kind: 'revoke-failed' } : { kind: 'revoke-unknown', unknown },
       );
     }),
-    advising({ advise: () => revokeAdvice(credentialId) }),
+    advising({ advise: () => advice }),
+  );
+
+export const revoke = (
+  connection: CuratedConnection,
+  credentialId: string,
+): Effect.Effect<RevokeOutcome> =>
+  revokeRequest(connection, { credentialId }, revokeAdvice(credentialId));
+
+const revokeReplaced = (
+  connection: CuratedConnection,
+  credentialId: string,
+  replacement: CredentialReplacement,
+): Effect.Effect<RevokeOutcome> =>
+  revokeRequest(
+    connection,
+    { credentialId, replacedBy: replacement.by },
+    replaceAdvice(credentialId, replacement.rerun),
   );
 
 const revokeAdvice = (credentialId: string): LostAnswerAdvice => ({
   kind: 'revoke-if-listed',
   credentialId,
+});
+
+const replaceAdvice = (credentialId: string, rerun: string): LostAnswerAdvice => ({
+  kind: 'replace-if-listed',
+  credentialId,
+  rerun,
 });
 
 export const revokeMayStillComplete = (
@@ -332,7 +367,10 @@ const replaceCredentials = (
     const replacedLookup = yield* replacedLookupOf(connection, issuance, listing);
     const revocations = yield* Effect.forEach(replacedCredentials(replacedLookup), (credential) =>
       Effect.map(
-        revoke(connection, credential.credentialId),
+        revokeReplaced(connection, credential.credentialId, {
+          by: input.issued,
+          rerun: issuance.rerun,
+        }),
         (revocation): Revocation => ({ ...revocation, credentialId: credential.credentialId }),
       ),
     );
@@ -432,13 +470,20 @@ const fileCredentialNotice = (
   }
 };
 
-const revocationNotice = (subject: string, revocation: Revocation): string | undefined => {
+const revocationNotice = (
+  subject: string,
+  revocation: Revocation,
+  replacement: CredentialReplacement,
+): string | undefined => {
   switch (revocation.kind) {
     case 'revoke-failed':
-      return `${subject} could not be revoked. Revoke it with: stendar credential revoke ${posixWord(revocation.credentialId)}`;
+      return `${subject} could not be revoked. To replace it, run ${replacement.rerun} again.`;
     case 'revoke-unknown':
-      return `${subject} may not be revoked yet. ${revokeMayStillComplete(revocation, revocation.credentialId)}`;
+      return `${subject} may not be revoked yet. ${outcomeUnknownStatement(revocation.unknown, { advice: replaceAdvice(revocation.credentialId, replacement.rerun) })}`;
     case 'revoked':
+      return revocation.replacedBy === null
+        ? `${subject} is revoked, but Stendar did not record ${replacement.by} as its replacement, because one of the two was revoked before. Check the new credential with: stendar credential list. If it is revoked, run ${replacement.rerun} again.`
+        : undefined;
     case 'not-found':
       return undefined;
   }
@@ -450,7 +495,7 @@ const lookupFailedNotice = (issuance: AgentIssuance, issued: IssuedAgentCredenti
     file.kind === 'not-bound'
       ? `, and it did not revoke ${file.credentialId}, which ${issuance.credentialFile.path} held`
       : '';
-  return `Stendar could not list the credentials under ${nameText(issuance)}, so it may have left some of them unrevoked${fileLeft}. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>`;
+  return `Stendar could not list the credentials under ${nameText(issuance)}, so it may have left some of them unrevoked${fileLeft}. Check them with: stendar credential list. If it lists one that this credential replaces, run ${issuance.rerun} again.`;
 };
 
 type LookupOutcome =
@@ -483,6 +528,7 @@ export const issuedExitCode = (
           ? `The credential that ${issuance.credentialFile.path} held before`
           : `The credential ${revocation.credentialId}, which the daemon lists for ${issuance.name},`,
         revocation,
+        { by: input.credentialId, rerun: issuance.rerun },
       ),
     ),
   ];
@@ -491,14 +537,18 @@ export const issuedExitCode = (
   }
   if (input.directorySync.kind === 'failed') {
     runtime.stderr.write(
-      `The new credential file is in place, but its directory could not be synced to disk (${input.directorySync.code}). If the system restarts before the disk catches up, revoke the new credential with: stendar credential revoke ${posixWord(input.credentialId)}, then run ${issuance.rerun} again.\n`,
+      `The new credential file is in place, but its directory could not be synced to disk (${input.directorySync.code}). If the system restarts before the disk catches up, run ${issuance.rerun} again.\n`,
     );
   }
   const outcomes = input.revocations.map((revocation) => revocation.kind);
+  const cutOff = input.revocations.some(
+    (revocation) => revocation.kind === 'revoked' && revocation.replacedBy === null,
+  );
   if (
     lookup.kind === 'failed' ||
     input.fileCredential.kind === 'not-bound' ||
     outcomes.includes('revoke-failed') ||
+    cutOff ||
     input.directorySync.kind === 'failed'
   ) {
     return integrationExitCodes.protocolError;

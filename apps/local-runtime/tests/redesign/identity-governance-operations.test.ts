@@ -654,6 +654,7 @@ describe('identity and governance operations', () => {
           evidence: {
             credentialId: first.credential.id,
             revocationVersion: 2,
+            replacedBy: null,
             stendarAttribution: {
               actorId: 'human-1',
               subjectCredentialIds: [first.credential.id],

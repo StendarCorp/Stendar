@@ -15,6 +15,7 @@
   ],
   "fastLane": {
     "needsBuild": [
+      "tests/integration/agent-credential-renewal.test.ts",
       "tests/integration/built-process-lifecycle.test.ts",
       "tests/integration/decision-material-renderers.test.ts",
       "tests/integration/docs-mcp-tools.test.ts",

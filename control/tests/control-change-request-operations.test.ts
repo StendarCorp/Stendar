@@ -32,7 +32,10 @@ import {
   IDENTITY_PERSISTENCE_DEFINITIONS,
   createIdentityOwner,
 } from '@stendar/control/identity/assembly';
-import { CREDENTIAL_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/credentials/assembly';
+import {
+  CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
+} from '@stendar/control/identity/credentials/assembly';
 import {
   AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
   CHALLENGE_BEGIN_METHOD,
@@ -220,6 +223,7 @@ const withControlChanges = async <A>(
             for (const definition of [
               ...IDENTITY_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
+              CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
               AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,

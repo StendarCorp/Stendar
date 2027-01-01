@@ -102,6 +102,13 @@ export const CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS = [
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITION,
 ] as const;
 
+export const CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION = {
+  factId: CREDENTIAL_FACT_ID,
+  tableName: 'stendar_identity_credentials',
+  createStatement:
+    'ALTER TABLE stendar_identity_credentials ADD COLUMN replaced_by TEXT REFERENCES stendar_identity_credentials (id) CHECK (replaced_by IS NULL OR (replaced_by <> id AND revoked_at IS NOT NULL))',
+} as const;
+
 export const NON_HUMAN_PRINCIPAL_NAME_INDEX_PERSISTENCE_DEFINITIONS = [
   {
     factId: NON_HUMAN_PRINCIPAL_FACT_ID,
@@ -144,6 +151,7 @@ export const ListedCredentialSchema = z
     issuedAt: timestampSchema,
     revocationVersion: z.number().int().positive(),
     revoked: z.boolean(),
+    replacedBy: z.string().regex(credentialIdPattern).nullable(),
     osAccount: OsAccountSchema.optional(),
   })
   .strict();
@@ -200,14 +208,10 @@ export type CredentialScopeChangeResult =
 
 export type CredentialRevokeResult =
   | {
-      readonly kind: 'revoked';
+      readonly kind: 'revoked' | 'already-revoked';
       readonly credentialId: CredentialId;
       readonly revocationVersion: number;
-    }
-  | {
-      readonly kind: 'already-revoked';
-      readonly credentialId: CredentialId;
-      readonly revocationVersion: number;
+      readonly replacedBy: CredentialId | null;
     }
   | { readonly kind: 'rejected'; readonly reason: 'missing' | 'forbidden' };
 
@@ -236,6 +240,10 @@ export type CredentialReader =
 export type CredentialRevoker =
   | { readonly kind: 'human'; readonly humanId: HumanId }
   | { readonly kind: 'principal'; readonly principalId: PrincipalId };
+
+export type RevocationReason =
+  | { readonly kind: 'cut-off' }
+  | { readonly kind: 'replaced'; readonly by: CredentialId };
 
 interface OperationScopeSource {
   readonly access: { readonly requiredScopes: readonly string[] };
@@ -324,6 +332,7 @@ interface StoredCredential {
   readonly id: CredentialId;
   readonly principalId: PrincipalId;
   readonly kind: 'agent' | 'automation';
+  readonly displayName: string;
   readonly verifier: Uint8Array | undefined;
   readonly scopes: readonly string[];
   readonly scopesLegal: boolean;
@@ -331,6 +340,7 @@ interface StoredCredential {
   readonly issuedAt: string;
   readonly revocationVersion: number;
   readonly revoked: boolean;
+  readonly replacedBy: CredentialId | null;
   readonly version: number;
   readonly workspaceId: WorkspaceId | undefined;
   readonly osAccount: OsAccount | undefined;
@@ -451,6 +461,7 @@ export const createCredentialOwner = (input: {
         typeof row.id !== 'string' ||
         typeof row.principal_id !== 'string' ||
         (row.kind !== 'agent' && row.kind !== 'automation') ||
+        typeof row.display_name !== 'string' ||
         typeof row.expires_at !== 'string' ||
         typeof row.issued_at !== 'string' ||
         typeof row.workspace_id !== 'string' ||
@@ -468,6 +479,7 @@ export const createCredentialOwner = (input: {
         id: credentialId(row.id),
         principalId: principalId(row.principal_id),
         kind: row.kind,
+        displayName: row.display_name,
         verifier: verifierBytes(row.verifier),
         scopes: scopes.scopes,
         scopesLegal: scopes.legal,
@@ -475,6 +487,10 @@ export const createCredentialOwner = (input: {
         issuedAt: row.issued_at,
         revocationVersion: Number(row.revocation_version),
         revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+        replacedBy:
+          typeof row.replaced_by === 'string' && isCredentialId(row.replaced_by)
+            ? row.replaced_by
+            : null,
         version: Number(row.version),
         workspaceId: row.workspace_id === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_ID : undefined,
         osAccount: osAccount.kind === 'bound' ? osAccount.account : undefined,
@@ -487,7 +503,7 @@ export const createCredentialOwner = (input: {
   ): StoredCredential | undefined => {
     const row = input.access.queryRows(
       context,
-      `SELECT c.id, c.principal_id, c.verifier, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, c.version, a.uid AS os_account_uid, a.name AS os_account_name, p.kind, p.workspace_id
+      `SELECT c.id, c.principal_id, c.verifier, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, c.replaced_by, c.version, a.uid AS os_account_uid, a.name AS os_account_name, p.kind, p.display_name, p.workspace_id
        FROM stendar_identity_credentials c
        JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id
        LEFT JOIN stendar_identity_credential_os_accounts a ON a.credential_id = c.id
@@ -495,6 +511,38 @@ export const createCredentialOwner = (input: {
       [id],
     ).first;
     return row === undefined ? undefined : storedCredentialOfRow(row);
+  };
+
+  const mayRevoke = (
+    context: TransactionContext,
+    actor: CredentialRevoker,
+    credential: StoredCredential,
+  ): boolean =>
+    actor.kind === 'human'
+      ? activeHuman(context, actor.humanId)
+      : credential.principalId === actor.principalId;
+
+  const replacementOf = (
+    context: TransactionContext,
+    request: {
+      readonly current: StoredCredential;
+      readonly actor: CredentialRevoker;
+      readonly reason: RevocationReason;
+    },
+  ): CredentialId | null => {
+    const { current, reason } = request;
+    if (reason.kind === 'cut-off' || reason.by === current.id) return null;
+    const replacement = loadCredential(context, reason.by);
+    return replacement !== undefined &&
+      !replacement.revoked &&
+      replacement.kind === current.kind &&
+      replacement.displayName === current.displayName &&
+      replacement.workspaceId === current.workspaceId &&
+      replacement.osAccount?.uid === current.osAccount?.uid &&
+      replacement.osAccount?.name === current.osAccount?.name &&
+      mayRevoke(context, request.actor, replacement)
+      ? replacement.id
+      : null;
   };
 
   const listedCredential = (record: StoredCredential): ListedCredential =>
@@ -506,6 +554,7 @@ export const createCredentialOwner = (input: {
       issuedAt: record.issuedAt,
       revocationVersion: record.revocationVersion,
       revoked: record.revoked,
+      replacedBy: record.replacedBy,
       ...(record.osAccount === undefined ? {} : { osAccount: record.osAccount }),
     });
 
@@ -544,6 +593,7 @@ export const createCredentialOwner = (input: {
         issuedAt: row.issued_at,
         revocationVersion: row.revocation_version,
         revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+        replacedBy: row.replaced_by,
         ...listedOsAccount(row),
       };
     });
@@ -576,7 +626,7 @@ export const createCredentialOwner = (input: {
     const narrowed = credentialListNarrowing(only);
     return input.access.queryRows(
       context,
-      `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, a.uid AS os_account_uid, a.name AS os_account_name
+      `SELECT c.id, c.principal_id, c.scopes_json, c.expires_at, c.issued_at, c.revocation_version, c.revoked_at, c.replaced_by, a.uid AS os_account_uid, a.name AS os_account_name
          ${scope.sql}${narrowed.sql}
          ORDER BY c.issued_at, c.id`,
       [...scope.parameters, ...narrowed.parameters],
@@ -700,6 +750,7 @@ export const createCredentialOwner = (input: {
           issuedAt,
           revocationVersion: 1,
           revoked: false,
+          replacedBy: null,
           ...(osAccount === undefined ? {} : { osAccount: osAccount.data }),
         });
         return {
@@ -753,52 +804,49 @@ export const createCredentialOwner = (input: {
       request: {
         readonly credentialId: CredentialId;
         readonly actor: CredentialRevoker;
+        readonly reason: RevocationReason;
         readonly revokedAt: string;
       },
     ): CredentialRevokeResult => {
-      if (canonicalTime(request.revokedAt) === undefined) {
-        return { kind: 'rejected', reason: 'forbidden' };
-      }
+      const revokedAt = canonicalTime(request.revokedAt);
+      if (revokedAt === undefined) return { kind: 'rejected', reason: 'forbidden' };
       const current = loadCredential(context, request.credentialId);
-      if (request.actor.kind === 'principal') {
-        if (current === undefined || current.principalId !== request.actor.principalId) {
-          return { kind: 'rejected', reason: 'forbidden' };
-        }
-      } else if (current === undefined) {
-        return { kind: 'rejected', reason: 'missing' };
-      } else if (!activeHuman(context, request.actor.humanId)) {
-        return { kind: 'rejected', reason: 'forbidden' };
-      }
-      if (current?.revoked) {
+      if (current === undefined) {
         return {
-          kind: 'already-revoked',
-          credentialId: request.credentialId,
-          revocationVersion: current.revocationVersion,
+          kind: 'rejected',
+          reason: request.actor.kind === 'principal' ? 'forbidden' : 'missing',
         };
       }
-      const revokedAt = new Date(Date.parse(request.revokedAt)).toISOString();
+      if (!mayRevoke(context, request.actor, current)) {
+        return { kind: 'rejected', reason: 'forbidden' };
+      }
+      if (current.revoked && (current.replacedBy === null || request.reason.kind !== 'cut-off')) {
+        return {
+          kind: 'already-revoked',
+          credentialId: current.id,
+          revocationVersion: current.revocationVersion,
+          replacedBy: current.replacedBy,
+        };
+      }
+      const replacedBy = replacementOf(context, {
+        current,
+        actor: request.actor,
+        reason: request.reason,
+      });
       input.access.execute(
         context,
-        'UPDATE stendar_identity_credentials SET revocation_version = revocation_version + 1, revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
-        [revokedAt, request.credentialId],
+        'UPDATE stendar_identity_credentials SET revocation_version = revocation_version + 1, revoked_at = coalesce(revoked_at, ?), replaced_by = ? WHERE id = ? AND revocation_version = ?',
+        [new Date(revokedAt).toISOString(), replacedBy, current.id, current.revocationVersion],
       );
       const changes = input.access.queryRows(context, 'SELECT changes() AS count');
-      const updated = loadCredential(context, request.credentialId);
-      if (countIs(changes.only, 1) && updated?.revoked === true) {
-        return {
-          kind: 'revoked',
-          credentialId: request.credentialId,
-          revocationVersion: updated.revocationVersion,
-        };
-      }
-      if (updated?.revoked === true) {
-        return {
-          kind: 'already-revoked',
-          credentialId: request.credentialId,
-          revocationVersion: updated.revocationVersion,
-        };
-      }
-      return { kind: 'rejected', reason: 'missing' };
+      const updated = loadCredential(context, current.id);
+      if (updated?.revoked !== true) return { kind: 'rejected', reason: 'missing' };
+      return {
+        kind: countIs(changes.only, 1) ? 'revoked' : 'already-revoked',
+        credentialId: updated.id,
+        revocationVersion: updated.revocationVersion,
+        replacedBy: updated.replacedBy,
+      };
     },
     verifyCredential: (
       context: TransactionContext,

@@ -52,6 +52,7 @@ import {
 import {
   CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
   CREDENTIAL_PERSISTENCE_DEFINITIONS,
+  CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
   createCredentialOwner,
 } from '@stendar/control/identity/credentials/assembly';
 import {
@@ -215,6 +216,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+              CREDENTIAL_REPLACEMENT_PERSISTENCE_DEFINITION,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);

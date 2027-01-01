@@ -63,7 +63,7 @@ export { readCoinbaseFixtureRecord } from '../../tooling/verification-venue/src/
 export const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const packageRoot = path.join(repositoryRoot, 'apps/local-runtime');
 const verificationEntry = path.join(repositoryRoot, 'tooling/verification-venue/src/entrypoint.ts');
-const secret = 'correct horse battery enrollment';
+export const humanPassphrase = 'correct horse battery enrollment';
 const ignoredToken = 'daemon-token-must-be-ignored';
 export const custodyPassphrase = 'composition-test-secret-store-passphrase';
 const unlockDescriptor = 4;
@@ -674,7 +674,10 @@ export const authenticateHuman = async (
   daemon: DaemonEndpoints,
   routeChoice: 'decline' | 'global' = 'decline',
 ): Promise<HumanSession> => {
-  const { humanId } = await enrollThroughDescriptor(daemon, { passphrase: secret, routeChoice });
+  const { humanId } = await enrollThroughDescriptor(daemon, {
+    passphrase: humanPassphrase,
+    routeChoice,
+  });
   return loginHuman(daemon, humanId);
 };
 
@@ -704,7 +707,7 @@ export const loginHuman = async (
     method: 'identity.authentication.complete',
     payload: {
       challengeId,
-      passphrase: secret,
+      passphrase: humanPassphrase,
       signature: Buffer.from(
         signBytes(
           authenticationChallengeSigningBytes({
