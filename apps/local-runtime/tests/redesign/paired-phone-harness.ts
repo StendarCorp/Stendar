@@ -28,6 +28,7 @@ import {
   deriveMailboxId,
   hashRelayToken,
   parseRelayNotice,
+  relayConnectionUrl,
   type RelayNotice,
   type RelayToken,
   type RelayTokenHash,
@@ -185,8 +186,9 @@ const registerDevice = async (
   relayUrl: string,
   tokens: { readonly token: RelayToken; readonly peerTokenHash: RelayTokenHash },
 ): Promise<DeviceRegistration> => {
-  const socket = await openPhoneSocket(relayUrl);
-  socket.send(JSON.stringify(await createRelayRegistration({ role: 'device', ...tokens })));
+  const registration = await createRelayRegistration({ role: 'device', ...tokens });
+  const socket = await openPhoneSocket(relayConnectionUrl(relayUrl, registration));
+  socket.send(JSON.stringify(registration));
   const first = await Promise.race([
     socket.notices().then((notice) => ({ kind: 'notice' as const, notice })),
     socket.closed.then((closeCode) => ({ kind: 'closed' as const, closeCode })),

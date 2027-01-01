@@ -192,7 +192,7 @@ export const openPairedLink = (input: {
       .then(({ registration, prologue }) => {
         if (stopped) return;
         const opened = openChannelSocket({
-          url: target.relayUrl,
+          relayUrl: target.relayUrl,
           registration,
           initiate: () => initiateHandshake({ prologue, staticKey, responderKey }),
           handshakeMilliseconds: timing.handshakeMilliseconds,

@@ -17,9 +17,9 @@ import {
 
 const pairedPeers = async (relay: TestRelay) => {
   const { runtime, device } = await pairing();
-  const runtimePeer = await relay.connect();
+  const runtimePeer = await relay.connectFor(runtime);
   await runtimePeer.register(runtime);
-  const devicePeer = await relay.connect();
+  const devicePeer = await relay.connectFor(device);
   await devicePeer.register(device);
   expect(await runtimePeer.nextNotice()).toEqual({ type: 'peer', peer: 'online' });
   return { runtime, device, runtimePeer, devicePeer };
@@ -70,6 +70,16 @@ describe('relay limits', () => {
     });
     await relay.connect();
 
+    expect(await refusedUpgradeStatus(relay.url)).toBe(429);
+  });
+
+  it('admits 16 open connections from one address by default and refuses the next with 429', async () => {
+    const relay = await startTestRelay();
+    const open = await Promise.all(Array.from({ length: 16 }, () => relay.connect()));
+
+    expect(open.map((peer) => peer.socket.readyState)).toEqual(
+      Array.from({ length: 16 }, () => WebSocket.OPEN),
+    );
     expect(await refusedUpgradeStatus(relay.url)).toBe(429);
   });
 
@@ -197,7 +207,7 @@ describe('relay limits', () => {
       env: { STENDAR_RELAY_REGISTRATION_TIMEOUT_MS: '5000' },
     });
     const { runtime } = await pairing();
-    const punctual = await relay.connect();
+    const punctual = await relay.connectFor(runtime);
     const late = await relay.connect();
 
     relay.clock.advance(4_999);
@@ -222,7 +232,7 @@ describe('relay limits', () => {
       },
     });
     const { runtime } = await pairing();
-    const peer = await relay.connect();
+    const peer = await relay.connectFor(runtime);
     const answer = peer.register({ ...runtime, admission: 'supporter-token' });
 
     await asked;
