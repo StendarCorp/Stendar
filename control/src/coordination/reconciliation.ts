@@ -21,6 +21,7 @@ import {
 } from '../actions/assembly.js';
 import {
   ActionsStoredFactError,
+  providerEvidenceDigest,
   RECONCILING_ACTION_STATES,
   type ActionAttempt,
   type ActionId,
@@ -254,6 +255,8 @@ const closeProvenAbsentOnContext = (
 
 const unavailableLookup = { kind: 'unavailable' } as const satisfies LookupResult;
 
+const RecordedRejectionSchema = z.looseObject({ correlationId: z.string() });
+
 const RecordedOrderRefSchema = z.looseObject({
   orderRef: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u),
 });
@@ -449,12 +452,34 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
       return found;
     });
 
-  const submissionOutcomeMissing = (actionId: ActionId) =>
+  const submissionRecovery = (submission: ActionAttempt, lookup: LookupResult | undefined) =>
     resource.read((context) =>
       Effect.try({
-        try: () =>
-          readActionRow(context, access, actionId)?.record.state === 'executing' &&
-          readEvidenceForAction(context, { access, actionId }).length === 0,
+        try: () => {
+          const { actionId } = submission;
+          const state = readActionRow(context, access, actionId)?.record.state;
+          if (state === 'executing') {
+            return readEvidenceForAction(context, { access, actionId }).length === 0
+              ? 'missing'
+              : null;
+          }
+          if (
+            state !== 'reconciliation_required' ||
+            lookup?.kind !== 'not_found' ||
+            submission.status !== 'open'
+          )
+            return null;
+          const recorded = readEvidenceForAction(context, { access, actionId });
+          const rejected = recorded.some(
+            ({ attemptId, evidence }) =>
+              attemptId === submission.id &&
+              evidence.kind === 'submission_rejected' &&
+              evidence.digest === providerEvidenceDigest(evidence) &&
+              RecordedRejectionSchema.safeParse(evidence.payload).data?.correlationId ===
+                submission.correlationId,
+          );
+          return rejected ? 'stored_rejection' : null;
+        },
         catch: asStorageError,
       }),
     );
@@ -463,15 +488,17 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
     target: ReconciliationTarget,
     input: ReconcileInput,
     tally: TargetTally,
+    lookup?: LookupResult,
   ) =>
     Effect.gen(function* () {
       const actionId = target.action.record.id;
-      if (!(yield* submissionOutcomeMissing(actionId))) return target;
+      const recovery = yield* submissionRecovery(target.submission, lookup);
+      if (recovery === null) return target;
       const committed = yield* commitOutcome({
         actionId,
         attemptId: target.submission.id,
         evidence: [],
-        uncertain: true,
+        uncertain: recovery === 'missing',
         executionGeneration: input.executionGeneration,
       });
       if (committed.kind !== 'recorded') return target;
@@ -497,7 +524,7 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
       const { port } = resolution;
       const found = yield* recordFound(port, target, target.submission, input, tally);
       const { action } =
-        found.kind === 'found' ? target : yield* withSubmissionOutcome(target, input, tally);
+        found.kind === 'found' ? target : yield* withSubmissionOutcome(target, input, tally, found);
       const absence = proveAbsence({
         plan: target.plan,
         attempt: target.submission,

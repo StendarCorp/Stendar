@@ -130,7 +130,7 @@ describe('a control result that can be refused because the clock is uncertain', 
     expect(probeFindings).toEqual(['src/coordination/dropped-clock-refusal-probe.ts:6']);
   });
 
-  it('is never dropped in the control source, so every caller decides what happens to the refused write', () => {
+  it('is never discarded by a bare expression statement in control source', () => {
     expect(controlSourceFiles.length).toBeGreaterThan(0);
     expect(controlFindings).toEqual([]);
   });
