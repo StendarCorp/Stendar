@@ -342,8 +342,9 @@ const makeResource = (
     operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
   ) => {
     const queryOnly = mode === 'read';
-    const start = `transaction_start_${randomBytes(16).toString('hex')}`;
+    const start = queryOnly ? null : `transaction_start_${randomBytes(16).toString('hex')}`;
     const storedBeforeRollback = () => {
+      if (start === null) return 'nothing';
       try {
         database.exec(`ROLLBACK TO ${start}`);
         return 'nothing';
@@ -354,7 +355,7 @@ const makeResource = (
     const begin = storageFailure(() => {
       database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
       try {
-        database.exec(`SAVEPOINT ${start}`);
+        if (start !== null) database.exec(`SAVEPOINT ${start}`);
       } catch (cause) {
         database.exec('ROLLBACK');
         throw cause;

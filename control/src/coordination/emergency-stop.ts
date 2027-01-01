@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import type { ActionId } from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
@@ -23,9 +23,12 @@ import {
   verifiedPrincipalId,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  nothingIsStored,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
-import { holdingFailures } from './outcome-recording.js';
 import { makeStoppedWork } from './stopped-work.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -241,11 +244,14 @@ export const answeringNothingRecorded =
   ): Effect.Effect<A | NothingRecorded, StorageTransactionError, R> =>
     program.pipe(
       Effect.catch((failure) =>
-        failure.stored === 'nothing'
-          ? holdingFailures<NothingRecorded, StorageTransactionError, never>(Effect.fail(failure), {
-              whenHeld: { kind: 'nothing_recorded', scopeKey: emergencyScopeKey(scope) },
-              message: 'emergency stop was not recorded; it stopped nothing',
-            })
+        nothingIsStored(failure)
+          ? Effect.as(
+              Effect.logWarning(
+                'emergency stop was not recorded; it stopped nothing',
+                Cause.fail(failure),
+              ),
+              { kind: 'nothing_recorded', scopeKey: emergencyScopeKey(scope) } as const,
+            )
           : Effect.fail(failure),
       ),
     );

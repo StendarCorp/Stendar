@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Effect } from 'effect';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { assert, expect, it } from 'vitest';
-import { StorageTransactionError } from '@stendar/control/resources';
+import { nothingIsStored, StorageTransactionError } from '@stendar/control/resources';
 import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
 import { describeTransactionPromises } from '../../../../control/tests/support/transaction-promises-contract.js';
 import {
@@ -42,7 +42,7 @@ it('does not claim that nothing is stored once a failed end of a write has close
           const saidBy = <A, E>(operation: Effect.Effect<A, E>) =>
             Effect.map(Effect.flip(operation), (failure) => {
               assert(failure instanceof StorageTransactionError);
-              return failure.stored ?? 'unknown';
+              return nothingIsStored(failure) ? 'nothing' : 'unknown';
             });
           yield* writing(['CREATE TABLE kept_values (id TEXT PRIMARY KEY) STRICT']);
           const lostEnd = yield* saidBy(

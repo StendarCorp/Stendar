@@ -147,6 +147,7 @@ const releasedResourcesExports = [
   'defectOnRejection',
   'derivationProfileNamed',
   'monotonicEpoch',
+  'nothingIsStored',
   'passphraseDerivationProfiles',
   'runtimeInstanceId',
   'statingWhatIsStored',

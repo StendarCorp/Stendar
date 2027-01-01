@@ -546,9 +546,25 @@ describe('integration: only the database code states what a failed transaction s
       "import { statingWhatIsStored as claim } from '@stendar/control/resources'; export { claim };",
     ],
     [
-      'an error built with the statement',
+      'the helper passed on by another module',
       'control/src',
-      "import { StorageTransactionError } from '@stendar/control/resources'; export const failure = new StorageTransactionError({ kind: 'operation-failed', stored: 'nothing' });",
+      "export { statingWhatIsStored as claim } from '@stendar/control/resources';",
+    ],
+    [
+      'the helper read from the whole module',
+      'apps/local-runtime/src',
+      "import * as resources from '@stendar/control/resources'; export const claim = resources.statingWhatIsStored('nothing');",
+    ],
+    [
+      'the whole module by its path in control',
+      'control/src/coordination',
+      "import * as resources from '../../resources/index.js'; export const claim = resources.statingWhatIsStored('nothing');",
+    ],
+    ['the whole module passed on', 'control/src', "export * from '@stendar/control/resources';"],
+    [
+      'the whole module imported while running',
+      'control/src',
+      "export const resources = async () => import('@stendar/control/resources');",
     ],
   ])('rejects %s', (_name, root, source) => {
     const result = lintFixture(source, root);
@@ -558,7 +574,7 @@ describe('integration: only the database code states what a failed transaction s
 
   it('accepts an error that states nothing, and a reader of the statement', () => {
     const result = lintFixture(
-      "import { StorageTransactionError } from '@stendar/control/resources'; export const failure = new StorageTransactionError({ kind: 'operation-failed' }); export const nothing = failure.stored === 'nothing';",
+      "import { nothingIsStored, StorageTransactionError } from '@stendar/control/resources'; export const nothing = nothingIsStored(new StorageTransactionError({ kind: 'operation-failed' }));",
       'control/src',
     );
     expect(result.status, result.output).toBe(0);

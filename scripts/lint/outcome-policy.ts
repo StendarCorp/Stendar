@@ -80,6 +80,19 @@ function importedModulePath(from: string, filename: string): string | undefined 
   return file === undefined ? undefined : repositoryPath(file);
 }
 
+const specified = (specifiers: readonly Node[]): readonly Imported[] =>
+  specifiers.flatMap((specifier): readonly Imported[] => {
+    if ('importKind' in specifier && specifier.importKind === 'type') return [];
+    if ('exportKind' in specifier && specifier.exportKind === 'type') return [];
+    if (specifier.type === 'ImportNamespaceSpecifier')
+      return [{ node: specifier, name: undefined }];
+    if (specifier.type === 'ImportSpecifier')
+      return [{ node: specifier, name: String(nameOrValue(specifier.imported)) }];
+    if (specifier.type === 'ExportSpecifier')
+      return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
+    return [];
+  });
+
 const typePositions: ReadonlySet<string> = new Set([
   'TSTypeReference',
   'TSQualifiedName',
@@ -309,30 +322,34 @@ const plugin: Plugin = {
         schema: ownerModulesSchema,
         messages: {
           claim:
-            'Found a statement about what a failed transaction stored outside the database adapter. Only the code that ran the transaction can prove that nothing was stored. Pass its StorageTransactionError on unchanged and read its stored field.',
+            'Found a statement about what a failed transaction stored outside the database adapter. Only the code that ran the transaction can prove that nothing was stored. Pass its StorageTransactionError on unchanged and read it with nothingIsStored.',
         },
       },
       create(context) {
         if (ownedByConfiguredModule(context)) return {};
-        const { sourceCode } = context;
-        return {
-          ImportSpecifier(node) {
-            if (nameOrValue(node.imported) === 'statingWhatIsStored')
+        const check = (source: Node | null | undefined, imported: readonly Imported[]) => {
+          const from = staticString(source ?? null, context.sourceCode);
+          const wholeModuleClaims =
+            typeof from !== 'string' ||
+            from === '@stendar/control/resources' ||
+            importedModulePath(from, context.filename) === 'control/src/resources/index.ts';
+          for (const { node, name } of imported)
+            if (name === undefined ? wholeModuleClaims : name === 'statingWhatIsStored')
               context.report({ node, messageId: 'claim' });
+        };
+        return {
+          ImportDeclaration(node) {
+            if (node.importKind !== 'type') check(node.source, specified(node.specifiers));
           },
-          NewExpression(node) {
-            const [fields] = node.arguments;
-            const made = unwrapped(node.callee);
-            const given = unwrapped(fields);
-            if (made?.type !== 'Identifier' || made.name !== 'StorageTransactionError') return;
-            if (given?.type !== 'ObjectExpression') return;
-            for (const property of given.properties) {
-              if (property.type !== 'Property') continue;
-              const name = property.computed
-                ? staticString(property.key, sourceCode)
-                : nameOrValue(property.key);
-              if (name === 'stored') context.report({ node: property, messageId: 'claim' });
-            }
+          ExportNamedDeclaration(node) {
+            if (node.exportKind !== 'type' && node.source)
+              check(node.source, specified(node.specifiers));
+          },
+          ExportAllDeclaration(node) {
+            if (node.exportKind !== 'type') check(node.source, [{ node, name: undefined }]);
+          },
+          ImportExpression(node) {
+            check(node.source, [{ node, name: undefined }]);
           },
         };
       },
@@ -378,18 +395,6 @@ const plugin: Plugin = {
             else if (owned.has(name)) report(node, `an import of ${name} from ${String(from)}`);
           }
         };
-        const specified = (specifiers: readonly Node[]): readonly Imported[] =>
-          specifiers.flatMap((specifier): readonly Imported[] => {
-            if ('importKind' in specifier && specifier.importKind === 'type') return [];
-            if ('exportKind' in specifier && specifier.exportKind === 'type') return [];
-            if (specifier.type === 'ImportNamespaceSpecifier')
-              return [{ node: specifier, name: undefined }];
-            if (specifier.type === 'ImportSpecifier')
-              return [{ node: specifier, name: String(nameOrValue(specifier.imported)) }];
-            if (specifier.type === 'ExportSpecifier')
-              return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
-            return [];
-          });
         const importedOutcomeUnknown = (node: Node): boolean => {
           if (node.type !== 'Identifier') return false;
           const definition = binding(node, sourceCode)?.defs[0];

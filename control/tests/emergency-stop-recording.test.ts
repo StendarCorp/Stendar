@@ -1,5 +1,5 @@
-import { Cause, Effect, Exit } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Cause, Effect, Exit, Result } from 'effect';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { ActionRow } from '@stendar/control/actions/assembly';
 import { listActiveRestrictions } from '@stendar/control/authority/emergency/assembly';
@@ -18,6 +18,7 @@ import {
   makeEmergencyStop,
   type EmergencyStop,
 } from '@stendar/control/coordination/emergency-stop';
+import { nothingIsStored, StorageTransactionError } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialStart,
@@ -324,10 +325,9 @@ describe('recording an emergency stop', () => {
           Effect.result(send(makeEmergencyStop(dependencies(harness)), 'stop-key-1')),
         );
 
-        expect(answer).toMatchObject({
-          _tag: 'Failure',
-          failure: { _tag: 'StorageTransactionError', stored: 'unknown' },
-        });
+        assert(Result.isFailure(answer));
+        expect(answer.failure).toBeInstanceOf(StorageTransactionError);
+        expect(nothingIsStored(answer.failure)).toBe(false);
       });
     },
   );

@@ -4,7 +4,11 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { Cause, Deferred, Effect, Exit, Fiber, Scheduler, type Scope } from 'effect';
 import { afterEach, assert, describe, expect, it } from 'vitest';
-import { StorageTransactionError, type TransactionContext } from '@stendar/control/resources';
+import {
+  nothingIsStored,
+  StorageTransactionError,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import type { SqliteTestDatabase } from './sqlite-test-database.js';
 import { columnsOf } from './stored-columns.js';
 
@@ -83,7 +87,7 @@ const storedValues = (databasePath: string): readonly unknown[] => {
 const failureOf = (operation: Effect.Effect<unknown, unknown>) =>
   Effect.map(Effect.flip(operation), (failure) => {
     assert(failure instanceof StorageTransactionError);
-    return failure.stored ?? 'unknown';
+    return nothingIsStored(failure) ? 'nothing' : 'unknown';
   });
 
 const interruptAtStep = (wanted: number) => {
