@@ -14,6 +14,7 @@ import {
   type PairedPhoneChannel,
   type RelaySettings,
 } from '@stendar/control/authority/messaging';
+import { PhoneStopIdSchema } from '@stendar/control/contracts/paired-phone';
 import type { ActivePairedPhoneLink } from '@stendar/control/coordination/paired-phone';
 import { humanId } from '@stendar/control/identity';
 import { StorageTransactionError } from '@stendar/control/resources';
@@ -1132,6 +1133,12 @@ describe('a paired phone session', () => {
   const establish = async (options: {
     readonly contacts: string[];
     readonly recentDecisions?: readonly RecentDecision[];
+    readonly proposal?: Partial<
+      Pick<
+        PairedPhoneLinkPrograms,
+        'readDecisionMaterial' | 'beginDecision' | 'decide' | 'stopFromPhone'
+      >
+    >;
   }) => {
     const daemonKey = await StaticKey.generate();
     const phoneKey = await StaticKey.generate();
@@ -1147,6 +1154,7 @@ describe('a paired phone session', () => {
         readRuntimeToken: () => Effect.succeed(runtimeToken),
         listRecentDecisions: () =>
           Effect.succeed({ kind: 'read', value: [...(options.recentDecisions ?? [])] }),
+        ...options.proposal,
         recordContact: ({ contactedAt }) =>
           Effect.sync(() => {
             options.contacts.push(contactedAt);
@@ -1177,15 +1185,15 @@ describe('a paired phone session', () => {
     const established = await awaiting.readResponse(response);
     if (established.kind !== 'established') throw new Error('the pinned handshake failed');
     connection.events.onBinary(established.frame);
-    const request = async (requestId: string) => {
+    const send = async (message: Parameters<typeof encodePhoneMessage>[0]) => {
       const sealed = await established.session.seal(
-        new TextEncoder().encode(
-          encodePhoneMessage({ version: 1, type: 'list-recent-decisions', requestId }),
-        ),
+        new TextEncoder().encode(encodePhoneMessage(message)),
       );
       if (sealed.kind !== 'sealed') throw new Error('the phone session closed');
       connection.events.onBinary(sealed.frame);
     };
+    const request = (requestId: string) =>
+      send({ version: 1, type: 'list-recent-decisions', requestId });
     const initiate = async () => {
       const next = await initiateHandshake({
         prologue: pairedPhonePrologue(mailboxId),
@@ -1204,7 +1212,7 @@ describe('a paired phone session', () => {
       if (opened.kind !== 'opened') throw new Error('the answer did not open');
       return parseRuntimeMessage(new TextDecoder().decode(opened.plaintext));
     };
-    return { ...harness, connection, request, initiate, answerAt };
+    return { ...harness, connection, send, request, initiate, answerAt };
   };
 
   it('writes the last contact of a phone at most once a minute', async () => {
@@ -1270,6 +1278,79 @@ describe('a paired phone session', () => {
     expect(warnings).toContain('a paired phone answer did not fit the protocol (recent-decisions)');
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
+
+  it('tells the phone that an emergency stop holds the proposal, when it asks to decide, when it decides and when it opens the proposal', async () => {
+    const stopped = () => Effect.succeed({ kind: 'emergency_stop' } as const);
+    const { send, answerAt, supervised } = await establish({
+      contacts: [],
+      proposal: {
+        beginDecision: stopped,
+        decide: stopped,
+        readDecisionMaterial: () => Effect.succeed({ kind: 'emergency-stop' }),
+      },
+    });
+
+    await send({
+      version: 1,
+      type: 'begin-decision',
+      requestId: 'r1',
+      actionId: `act_${'0'.repeat(32)}`,
+      outcome: 'approve',
+    });
+    await send({
+      version: 1,
+      type: 'decide',
+      requestId: 'r2',
+      challengeId: `ppc_${'0'.repeat(32)}`,
+    });
+    await send({
+      version: 1,
+      type: 'read-decision-material',
+      requestId: 'r3',
+      actionId: `act_${'0'.repeat(32)}`,
+    });
+
+    for (const [index, requestId] of ['r1', 'r2', 'r3'].entries()) {
+      expect(await answerAt(index + 1)).toEqual({
+        kind: 'message',
+        message: { version: 1, type: 'error', requestId, code: 'emergency-stop' },
+      });
+    }
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it.each([
+    { coversUnlistedActions: false, cancelled: 2 },
+    { coversUnlistedActions: true, cancelled: null },
+  ])(
+    'tells the phone $cancelled as the number of cancelled actions when work left over is $coversUnlistedActions',
+    async ({ coversUnlistedActions, cancelled }) => {
+      const { send, answerAt, supervised } = await establish({
+        contacts: [],
+        proposal: {
+          stopFromPhone: () =>
+            Effect.succeed({
+              kind: 'stopped',
+              cancelledActionIds: [`act_${'0'.repeat(32)}`, `act_${'1'.repeat(32)}`],
+              coversUnlistedActions,
+            }),
+        },
+      });
+
+      await send({
+        version: 1,
+        type: 'emergency-stop',
+        requestId: 'r1',
+        stopId: PhoneStopIdSchema.parse('A'.repeat(43)),
+      });
+
+      expect(await answerAt(1)).toEqual({
+        kind: 'message',
+        message: { version: 1, type: 'stopped', requestId: 'r1', cancelled },
+      });
+      await Effect.runPromise(Fiber.interrupt(supervised));
+    },
+  );
 
   it('closes the connection of a session that sends more requests in a minute than it may', async () => {
     const { connection, request, warnings, supervised } = await establish({ contacts: [] });

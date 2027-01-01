@@ -1,3 +1,4 @@
+import { credentialImportCleanup } from './credential-import.js';
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
@@ -405,8 +406,8 @@ export const makeMessagingChannelPrograms = (
     record: MessagingSecretEffectRecord,
     humanId: HumanId,
     message = connectRemovalFailureMessage,
-  ): Effect.Effect<void> =>
-    leaveForRecovery(
+  ) =>
+    credentialImportCleanup(
       Effect.andThen(
         runSingleOwnerWrite({
           requireTrustedTime: false,
@@ -426,7 +427,10 @@ export const makeMessagingChannelPrograms = (
         }),
         removeHandle(record.secretEffectId),
       ),
-      { message, record },
+      {
+        message,
+        annotations: { channelId: record.channelId, secretEffectId: record.secretEffectId },
+      },
     );
 
   const connect: MessagingChannelPrograms['connect'] = ({ humanId, botToken, grant }) =>
@@ -458,21 +462,22 @@ export const makeMessagingChannelPrograms = (
           return record;
         },
       });
+      const abandon = abandonImport(intent, humanId);
       const imported = yield* importToken(credentialHandle, botToken);
       if (!imported) {
-        yield* abandonImport(intent, humanId);
+        yield* abandon.bestEffort;
         return { kind: 'custody_unavailable' as const };
       }
       const checked = yield* checkBot({ credentialHandle });
       if (checked.kind !== 'verified') {
-        yield* abandonImport(intent, humanId);
+        yield* abandon.bestEffort;
         return { kind: botCheckRefusals[checked.kind] };
       }
       const startCode = yield* mintMessagingStartCode(randomBytes).pipe(
         Effect.catchTag('MessagingStartCodeExhausted', () => Effect.succeed(null)),
       );
       if (startCode === null) {
-        yield* abandonImport(intent, humanId);
+        yield* abandon.bestEffort;
         return { kind: 'start_code_unavailable' as const };
       }
       const committed = yield* runSingleOwnerGrantWrite({
@@ -521,9 +526,9 @@ export const makeMessagingChannelPrograms = (
           });
           return { kind: 'started', channel, superseded };
         },
-      }).pipe(Effect.tapError(() => abandonImport(intent, humanId)));
+      }).pipe(Effect.tapError(() => abandon.afterFailedWrite));
       if (committed.kind !== 'started') {
-        yield* abandonImport(intent, humanId);
+        yield* abandon.bestEffort;
         return { kind: committed.kind };
       }
       if (committed.superseded !== null) {
@@ -734,16 +739,16 @@ export const makeMessagingChannelPrograms = (
       const abandon = abandonImport(intent, humanId, replaceRemovalFailureMessage);
       const imported = yield* importToken(credentialHandle, botToken);
       if (!imported) {
-        yield* abandon;
+        yield* abandon.bestEffort;
         return { kind: 'custody_unavailable' as const };
       }
       const bot = yield* checkBot({ credentialHandle });
       if (bot.kind !== 'verified') {
-        yield* abandon;
+        yield* abandon.bestEffort;
         return { kind: botCheckRefusals[bot.kind] };
       }
       if (bot.bot.botUserId !== channel.bot.botUserId) {
-        yield* abandon;
+        yield* abandon.bestEffort;
         return { kind: 'bot_mismatch' as const };
       }
       const committed = yield* runSingleOwnerGrantWrite({
@@ -794,9 +799,9 @@ export const makeMessagingChannelPrograms = (
             deletion: recordDeleteIntent(context, support, current),
           };
         },
-      }).pipe(Effect.tapError(() => abandon));
+      }).pipe(Effect.tapError(() => abandon.afterFailedWrite));
       if (committed.kind !== 'replaced') {
-        yield* abandon;
+        yield* abandon.bestEffort;
         return { kind: committed.kind };
       }
       const previous = yield* checkBot({ credentialHandle: committed.previousHandle });

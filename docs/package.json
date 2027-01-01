@@ -7,12 +7,13 @@
     "astro": "node --import ./scripts/disable-astro-telemetry.mts ./node_modules/astro/bin/astro.mjs",
     "dev": "pnpm run astro dev",
     "build": "node --run astro -- build",
-    "test:docs-contracts": "pnpm -w exec vitest run --config tests/integration/vitest.config.ts tests/integration/doctor-cause-rows.test.ts tests/integration/docs-mcp-tools.test.ts tests/integration/docs-order-record.test.ts tests/integration/docs-start-over.test.ts",
+    "test:docs-contracts": "pnpm -w exec vitest run --config tests/integration/vitest.config.ts tests/integration/doctor-cause-rows.test.ts tests/integration/docs-mcp-tools.test.ts tests/integration/docs-order-record.test.ts tests/integration/docs-start-over.test.ts tests/integration/docs-telegram-answers.test.ts",
     "preview": "pnpm run astro preview"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.41.11",
     "astro": "^7.4.7",
+    "parse5": "8.1.1",
     "remark-directive": "4.0.0",
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",

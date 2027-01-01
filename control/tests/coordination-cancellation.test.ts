@@ -14,6 +14,7 @@ import {
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import {
@@ -77,6 +78,12 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import {
+  grantHumanStop,
+  stop,
+  stopInput as emergencyStopInput,
+} from './support/emergency-stop-fixtures.js';
+import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -574,6 +581,32 @@ describe('action cancellation request transition', () => {
       expect((await stopAudits(harness))[0]).toMatchObject({ actor_id: 'human-1' });
     });
   });
+
+  it.each(["scope_key = 'globaX'", 'sequence = 0', "sequence = 'x'", "event = 'x'"])(
+    'cancels and withdraws a waiting action beside a stop changed to %s',
+    async (change) => {
+      await withFinancialDatabase(async (harness) => {
+        const elsewhere: EmergencyScope = { kind: 'connector', bindingId: 'another-venue' };
+        await grantHumanStop(harness, elsewhere);
+        const { action } = await claimedAction(harness);
+        const pending = await pendingAction(harness);
+        const stopped = await stop(harness, emergencyStopInput(human, elsewhere, 'stop-key-1'));
+        expect(stopped.kind).toBe('stopped');
+        await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET ${change}`, []);
+
+        const cancelled = await cancel(harness, stopInput(agent, action, 'cancel-key-1'));
+        const withdrawn = await withdraw(harness, stopInput(agent, pending, withdrawalKey));
+
+        expect(cancelled.kind).toBe('stopped');
+        expect(withdrawn.kind).toBe('withdrawn');
+        for (const { record } of [action, pending]) {
+          expect(await actionRecord(harness, record.id)).toMatchObject({ state: 'cancelled' });
+          expect(await activeReservations(harness, record.id)).toStrictEqual([]);
+        }
+        expect(await claimStatuses(harness)).toStrictEqual(['released']);
+      });
+    },
+  );
 
   it('returns unknown and writes nothing when the principal does not parse', async () => {
     await withFinancialDatabase(async (harness) => {

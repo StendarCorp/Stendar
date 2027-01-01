@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PlanDraft, StoredPlan } from '@stendar/control/actions';
+import { createActionsOwner } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   CapabilityControlsDocumentSchema,
@@ -51,6 +52,8 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { claimScheduled, holdWaitingWork, startWorker } from './support/emergency-stop-fixtures.js';
+import { damageStopFacts, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -290,6 +293,9 @@ const agentGrant = StandingAuthorizationDocumentSchema.parse({
   composition: { kind: 'standalone_only' },
   uncertainty: { kind: 'none' },
 });
+
+const policyAllowsVenue = (harness: FinancialHarness) =>
+  acceptPolicyDocument(harness, venueAccountRule('allow-venue-account', 'allow'));
 
 const createAgentGrant = async (
   harness: FinancialHarness,
@@ -595,6 +601,43 @@ describe('proposal acceptance coordinated transition', () => {
         ['proposal-key-1', first.action.record.id],
         ['proposal-key-2', first.action.record.id],
       ]);
+    });
+  });
+
+  it('shows the stop that holds the action whenever its plan is proposed again, and to whoever reads it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const plan = await storedPlan(harness, agent);
+      const { action } = await accepted(harness, agent, proposalBody(plan));
+      const restrictionId = await holdWaitingWork(harness);
+      const shown = {
+        ...action,
+        blocker: {
+          code: 'EMERGENCY_STOP',
+          message: 'an emergency stop at global holds this action, so it will not start',
+          details: { restrictionId, scopeKey: 'global' },
+        },
+      };
+
+      expect(await accepted(harness, agent, proposalBody(plan))).toStrictEqual({
+        kind: 'accepted',
+        action: shown,
+        replayed: true,
+      });
+      expect(
+        await accepted(harness, agent, proposalBody(plan, { idempotencyKey: 'proposal-key-2' })),
+      ).toStrictEqual({ kind: 'accepted', action: shown, replayed: true });
+      const owner = createActionsOwner(harness);
+      expect(await Effect.runPromise(owner.read(agent, action.record.id))).toStrictEqual({
+        kind: 'visible',
+        action: shown,
+      });
+      expect(await Effect.runPromise(owner.list(agent, { cursor: null }))).toMatchObject({
+        actions: [shown],
+      });
+      expect(
+        await harness.query('SELECT blocker_json, version FROM stendar_actions_records'),
+      ).toStrictEqual([{ blocker_json: null, version: 1 }]);
     });
   });
 
@@ -1068,6 +1111,46 @@ describe('proposal acceptance coordinated transition', () => {
     });
   });
 
+  it('keeps the capacity of a scheduled action that a stop held before its first start, so the next proposal waits for approval', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await createAgentGrant(
+        harness,
+        '2',
+        StandingAuthorizationDocumentSchema.parse({
+          ...agentGrant,
+          perActionNotional: { kind: 'bounded', amount: '100' },
+          rollingNotional: { kind: 'bounded', amount: '100', windowMilliseconds: day },
+          rollingCount: { kind: 'bounded', count: 1, windowMilliseconds: day },
+        }),
+      );
+      const fence = await startWorker(harness);
+      const held = await accepted(
+        harness,
+        agent,
+        proposalBody(await storedPlan(harness, agent, tenUnits, '80')),
+      );
+      const reserved = await reservationRows(harness);
+      await holdWaitingWork(harness);
+
+      await expect(claimScheduled(harness, fence, held.action)).rejects.toThrow(
+        'expected a reserved start held',
+      );
+      const next = await accepted(
+        harness,
+        agent,
+        proposalBody(await storedPlan(harness, agent, twentyUnits, '80'), {
+          idempotencyKey: 'proposal-key-2',
+        }),
+      );
+
+      expect(held.action.record.state).toBe('scheduled');
+      expect(next.action.record.state).toBe('awaiting_approval');
+      expect(reserved).toMatchObject([{ action_id: held.action.record.id, status: 'active' }]);
+      expect(await reservationRows(harness)).toStrictEqual(reserved);
+    });
+  });
+
   it('never covers an accepted action with a grant created after its coverage cutoff was read', async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
@@ -1134,6 +1217,33 @@ describe('proposal acceptance coordinated transition', () => {
       });
     });
   });
+
+  it.each([
+    ['a policy that allows it', policyAllowsVenue],
+    ['a standing authorization', (harness: FinancialHarness) => createAgentGrant(harness, '1')],
+    ['a person who could approve it', () => Promise.resolve()],
+  ])(
+    'fails a proposal under a stop with an unreadable event beside %s, and stores no action, budget or question for it',
+    async (_, prepare) => {
+      await withFinancialDatabase(async (harness) => {
+        await installGlobalRoute(harness);
+        await prepare(harness);
+        await stopAgentSelf(harness);
+        await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET event = 'x'`, []);
+        const plan = await storedPlan(harness, agent);
+
+        expect(await attemptAcceptance(harness, agent, proposalBody(plan))).toMatchObject({
+          _tag: 'Failure',
+          failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
+        });
+
+        expect(await harness.query('SELECT id FROM stendar_actions_records')).toStrictEqual([]);
+        expect(await reservationRows(harness)).toStrictEqual([]);
+        expect(await assignmentRows(harness)).toStrictEqual([]);
+        expect(await acceptanceAudits(harness)).toStrictEqual([]);
+      });
+    },
+  );
 
   it('durably denies a proposal that a deny rule matches with the policy blocker naming the rule', async () => {
     await withFinancialDatabase(async (harness) => {

@@ -91,6 +91,22 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  globalScope,
+  grantHumanStop,
+  human,
+  stop,
+  stopInput,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import {
+  idsNewestFirst,
+  stopEndingNothing,
+  waitingActionsNewestFirst,
+} from '../../../../control/tests/support/held-work-fixtures.js';
+import {
+  damageStopFacts,
+  restrictionsTable,
+} from '../../../../control/tests/support/stop-check.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -742,6 +758,20 @@ const makeTimeTrusted = (harness: FinancialHarness) => {
   harness.readings.monotonicMilliseconds = financialStart;
 };
 
+const unreadableStops = [
+  { name: 'a misspelt key', change: "scope_key = 'globaX'" },
+  { name: 'the number 0', change: 'sequence = 0' },
+  { name: 'a text as its number', change: "sequence = 'x'" },
+  { name: 'an unknown event', change: "event = 'x'" },
+];
+
+const recordUnreadableStop = async (harness: FinancialHarness, change: string) => {
+  await grantHumanStop(harness, globalScope);
+  const stopped = await stop(harness, stopInput(human, globalScope, 'unreadable-stop'));
+  expect(stopped.kind).toBe('stopped');
+  await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET ${change}`, []);
+};
+
 const requestCancellation = async (
   harness: FinancialHarness,
   actionId: string,
@@ -1065,6 +1095,56 @@ describe('reconciliation after a submission attempt', () => {
       expect(venue.submits).toEqual([expectedSubmission(actionId)]);
     });
   });
+
+  it.each(unreadableStops)(
+    'an order that was sent before a stop is settled although the stop has $name',
+    async ({ change }) => {
+      await withWorld(async (world) => {
+        const { harness, venue } = world;
+        const actionId = await uncertainAfterSubmit(world, 'caller-unreadable-stop');
+        await recordUnreadableStop(harness, change);
+        venue.queueLookup({ kind: 'found', evidence: sixOfTenTerminal(actionId) });
+
+        expect(await reconcileOnce(world)).toEqual({
+          lookups: 1,
+          recorded: 1,
+          refused: 0,
+          skipped: 0,
+        });
+        expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+        expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+        expect(venue.submits).toHaveLength(1);
+      });
+    },
+  );
+
+  it.each(unreadableStops)(
+    'an order that was sent before a stop can be cancelled at the venue although the stop has $name',
+    async ({ change }) => {
+      await withWorld(async (world) => {
+        const { harness, venue } = world;
+        const actionId = await executingAfterSubmit(world, 'caller-cancel-beside-stop');
+        await recordUnreadableStop(harness, change);
+        await requestCancellation(harness, actionId);
+        venue.queueCancel(Effect.succeed([item('cancellation_pending', 3, {})]));
+        await runWorkerPass(world);
+        expect(await cancellationRequests(harness, actionId)).toMatchObject([{ state: 'pending' }]);
+        venue.queueLookup(
+          { kind: 'unavailable' },
+          { kind: 'found', evidence: sixOfTenCancelled(actionId) },
+        );
+
+        await reconcileOnce(world);
+
+        expect(await cancellationRequests(harness, actionId)).toMatchObject([
+          { state: 'confirmed' },
+        ]);
+        expect(await actionState(harness, actionId)).toBe('partially_succeeded');
+        expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+        expect(venue.submits).toHaveLength(1);
+      });
+    },
+  );
 
   it(`replays the model's human-approved walk (seed ${interruptedWalk.seed}) that restarts with its submit outstanding: the restarted worker sends nothing, the original attempt is looked up after the restart, an unconfirmed lookup keeps the budget reserved, the six-of-ten terminal fill is charged once, and stale evidence and a second pass change nothing`, async () => {
     const walk = interruptedWalk.walk.values();
@@ -2238,6 +2318,41 @@ describe('reconciliation loop', () => {
     });
   });
 
+  it('ends held work before it asks about sent orders, in every round', async () => {
+    await withWorld(async (world) => {
+      const { harness, venue } = world;
+      await uncertainAfterSubmit(world, 'caller-loop-held-work');
+      const waiting = await waitingActionsNewestFirst(harness, 101);
+      await grantHumanStop(harness, globalScope);
+      await stopEndingNothing(harness);
+      const leftAtLookups: number[] = [];
+      const lookup = Effect.promise(async () => {
+        leftAtLookups.push((await idsNewestFirst(harness, 'awaiting_approval')).length);
+        return { kind: 'unavailable' } as const;
+      });
+      venue.queueLookup(lookup, lookup);
+      expect(await idsNewestFirst(harness, 'awaiting_approval')).toHaveLength(waiting.length);
+
+      await withTestClock(
+        Effect.gen(function* () {
+          const loop = yield* Effect.forkChild(
+            programs(world).reconciliation.runReconciliationLoop({
+              executionGeneration: world.fence.executionGeneration,
+              expireOnce: () => Effect.succeed(nothingExpired),
+            }),
+          );
+          while (leftAtLookups.length === 0) yield* settle;
+          yield* settle;
+          yield* TestClock.adjust(RECONCILIATION_INTERVAL_MILLISECONDS);
+          while (leftAtLookups.length === 1) yield* settle;
+          yield* Fiber.interrupt(loop);
+        }),
+      );
+
+      expect(leftAtLookups).toEqual([1, 0]);
+    });
+  });
+
   it('a storage fault while recording a found outcome holds that action for the pass, the expiry pass still runs, and the next pass looks the action up again', async () => {
     await withWorld(async (world) => {
       const { harness, venue } = world;
@@ -2464,4 +2579,90 @@ describe(`conformance with the model's walks (seed ${modelTraces.seed})`, () => 
       expect(submits).toBe(1);
     },
   );
+});
+
+const entry = (
+  step: ModelStep,
+  state: string,
+  grant: string,
+  cancellation: string,
+): ModelEntry => ({
+  step,
+  state,
+  grant,
+  cancellation,
+});
+
+const sentWith = (report: 'working' | 'uncertain'): readonly ModelEntry[] => [
+  entry(['Propose'], 'scheduled', 'active', 'none'),
+  entry(['Start', 'reserved'], 'scheduled', 'active', 'none'),
+  entry(['Commit', 'committed'], 'executing', 'active', 'none'),
+  entry(['Submit'], 'executing', 'active', 'none'),
+  report === 'working'
+    ? entry(['SubmitReturns', 'working'], 'executing', 'active', 'none')
+    : entry(['SubmitReturns', 'uncertain'], 'reconciliation_required', 'active', 'none'),
+];
+
+const unconfirmed = sentWith('uncertain');
+const cancelRequested = entry(['RequestCancel'], 'reconciliation_required', 'active', 'awaiting');
+const cancelAttempted = entry(['CancelAttempt'], 'reconciliation_required', 'active', 'attempted');
+
+const endings: readonly (readonly [string, readonly ModelEntry[]])[] = [
+  [
+    'a lookup that finds the order cancelled before a fill, with a cancellation still waiting',
+    [
+      ...sentWith('working'),
+      entry(['RequestCancel'], 'executing', 'active', 'awaiting'),
+      entry(['Lookup', ['found', 'cancelled_before_fill']], 'cancelled', 'released', 'final'),
+    ],
+  ],
+  [
+    'two lookups that find the order working, then one that finds it cancelled before a fill',
+    [
+      ...unconfirmed,
+      entry(['Lookup', ['found', 'working']], 'executing', 'active', 'none'),
+      entry(['Lookup', ['found', 'working']], 'executing', 'active', 'none'),
+      entry(['Lookup', ['found', 'cancelled_before_fill']], 'cancelled', 'released', 'none'),
+    ],
+  ],
+  [
+    'a cancellation answered with an order cancelled before a fill',
+    [
+      ...unconfirmed,
+      cancelRequested,
+      cancelAttempted,
+      entry(['CancelReturns', 'cancelled_before_fill'], 'cancelled', 'released', 'final'),
+    ],
+  ],
+  [
+    'a lookup that finds the order filled',
+    [...unconfirmed, entry(['Lookup', ['found', 'succeeded']], 'succeeded', 'consumed', 'none')],
+  ],
+  [
+    'a lookup that finds no order once none can arrive, with a cancellation still waiting',
+    [
+      ...unconfirmed,
+      cancelRequested,
+      entry(['Lookup', ['not_found', 'closed']], 'cancelled', 'released', 'final'),
+    ],
+  ],
+  [
+    'a lookup that finds the order rejected after a cancellation without an answer',
+    [
+      ...unconfirmed,
+      cancelRequested,
+      cancelAttempted,
+      entry(['CancelReturns', 'uncertain'], 'reconciliation_required', 'active', 'ambiguous'),
+      entry(['Lookup', ['found', 'failed']], 'failed', 'released', 'final'),
+    ],
+  ],
+];
+
+describe("endings that stay covered whichever of the model's walks are kept", () => {
+  it.each(endings)('%s', async (_name, walk) => {
+    const { observed, expected, submits } = await replayWalk(walk);
+
+    expect(observed).toEqual(expected);
+    expect(submits).toBe(1);
+  });
 });

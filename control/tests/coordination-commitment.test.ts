@@ -492,27 +492,24 @@ describe('commitment permission and submission attempt transition', () => {
     });
   });
 
-  it('lets a stop committed before the attempt record win: the action ends cancelled with emergency_stop, no attempt exists, and its reservation and claim are released', async () => {
+  it('sends nothing for an action that a stop holds, gives its claim and budget back once, and ends nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       const { action, claim } = await grantAction(harness);
       await stopAgentSelf(harness);
 
-      const result = await commit(harness, commitInput(action, claim));
+      expect(await commit(harness, commitInput(action, claim))).toStrictEqual({ kind: 'held' });
 
-      expect(result).toMatchObject({
-        kind: 'ended',
-        action: { record: { state: 'cancelled', terminalCause: 'emergency_stop' } },
-      });
       expect(await attemptRows(harness)).toStrictEqual([]);
       expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
       expect((await claimRows(harness)).map((row) => row.status)).toStrictEqual(['released']);
-      expect(auditEvidence((await actionAudits(harness)).at(-1))).toStrictEqual({
-        actionId: action.record.id,
-        state: 'cancelled',
-        terminalCause: 'emergency_stop',
-        executionPosture: 'verification_fixture',
-        stendarAttribution: { actorId: 'kernel', subjectCredentialIds: [] },
-      });
+      expect(
+        await harness.query('SELECT state, version FROM stendar_actions_records'),
+      ).toStrictEqual([{ state: 'scheduled', version: action.record.version }]);
+      expect((await actionAudits(harness)).map((row) => row.event_type)).toStrictEqual([
+        'action.plan.stored',
+        'action.execution.started',
+        'action.execution.released',
+      ]);
     });
   });
 

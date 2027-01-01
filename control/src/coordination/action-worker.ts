@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Schedule } from 'effect';
 import {
   grantReadOnlyAccess,
   listActionsInStates,
@@ -84,7 +84,12 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
     );
   const recordSubmission = (outcome: OutcomeRecordingInput) =>
     Effect.gen(function* () {
-      const committed = yield* commitOutcomeOnceTrusted(outcome);
+      const committed = yield* commitOutcomeOnceTrusted(outcome).pipe(
+        Effect.retry({
+          times: outcome.evidence.length === 0 ? 0 : 3,
+          schedule: Schedule.exponential(ACTION_WORKER_IDLE_POLL_MILLISECONDS),
+        }),
+      );
       switch (committed.kind) {
         case 'recorded':
         case 'unchanged':

@@ -1,6 +1,7 @@
 import {
   EMERGENCY_STOP_EFFECT,
   EMERGENCY_STOP_TOOL,
+  GLOBAL_STOP_FROM_A_TERMINAL,
   SENT_WORK_MAY_FINISH,
 } from './server-options.js';
 
@@ -14,7 +15,7 @@ export type ToolLoader = () => Promise<LoadedToolCode>;
 
 const SENT_NOTHING =
   "Stendar's tools could not load, so this call sent nothing to Stendar. Restart this app to try again.";
-const STOP_FROM_A_TERMINAL = `To stop from a terminal, a user with emergency stop authority at global scope runs stendar emergency stop --scope global. It ${EMERGENCY_STOP_EFFECT}, but ${SENT_WORK_MAY_FINISH}: check stendar actions list.`;
+const STOP_FROM_A_TERMINAL = `To stop from a terminal, ${GLOBAL_STOP_FROM_A_TERMINAL}. It ${EMERGENCY_STOP_EFFECT}, but ${SENT_WORK_MAY_FINISH}: check stendar actions list.`;
 
 export const toolsNotLoaded = (tool?: string): Error =>
   new Error(

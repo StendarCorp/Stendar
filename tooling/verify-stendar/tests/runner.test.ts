@@ -222,7 +222,7 @@ function fakeInstalledRelease(): {
   const home = temporaryDirectory();
   const root = join(home, '.local', 'share', 'stendar', 'releases', '0.1.0-beta.7');
   mkdirSync(join(root, 'bin'), { recursive: true });
-  const launcher = `case "$1" in setup|daemon) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeCli)} "$@" ;; esac\n`;
+  const launcher = `case "$1" in setup|daemon|cache-location) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeCli)} "$@" ;; esac\n`;
   for (const [name, marker, launches] of [
     ['stendar', 'installed-cli', launcher],
     ['stendar-mcp-stdio', 'installed-mcp', ''],
@@ -1157,6 +1157,45 @@ function ciOnlyScenario(name: string): ScenarioModule {
 }
 
 describe('verify-stendar gate mode', () => {
+  it.each(['local gate', 'named', 'non-gate', 'ci', 'installed', 'unavailable'])(
+    'uses a private CLI compile cache only for the local workspace gate (%s)',
+    async (mode) => {
+      const scratch = mkdtempSync(join(tmpdir(), 'verify-stendar.'));
+      dirs.push(scratch);
+      const cache = join(scratch, 'cli-compile-cache');
+      if (mode === 'unavailable') writeFileSync(cache, 'occupied');
+      const observed: string[] = [];
+      const result = await runVerifier({
+        ...baseInput(packageRoot, temporaryDirectory(), scratch),
+        releaseScratch: true,
+        context: mode === 'ci' ? 'ci' : 'local',
+        ...(mode === 'installed'
+          ? { build: 'installed' as const, installedBin: fakeInstalledRelease().bin }
+          : {}),
+        scenarioNames: mode === 'named' ? ['alpha'] : undefined,
+        requiredEndStates: mode === 'non-gate' ? undefined : [],
+        scenarios: [
+          scenario('alpha', ['ready'], async (context) => {
+            const args = ['cache-location'];
+            observed.push(await context.runCli(args), await context.runCli(args));
+            const nested = await context.runCliInInstallation({ installation: 'nested', args });
+            observed.push(nested.stdout);
+            return [passed('ready')];
+          }),
+        ],
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.summary.cleanup).toBe('released');
+      expect(existsSync(scratch)).toBe(false);
+      const primary = mode === 'local gate' ? cache : 'off';
+      const nested =
+        mode === 'local gate' || mode === 'unavailable'
+          ? join(scratch, 'nested', 'cli-compile-cache')
+          : 'off';
+      expect(observed).toEqual([primary, primary, nested]);
+    },
+  );
+
   it('fails a gate run that lists an unregistered scenario for any build and platform and names it', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();

@@ -1979,6 +1979,32 @@ const stopCall = ({
   );
 const repeatedStopCall = (overrides: Parameters<typeof stopCall>[0] = {}) =>
   stopCall({ cancelledActionIds: null, replayed: true, ...overrides });
+const stopAfterResumeCall = ({
+  isError = true,
+  outcome = 'refused',
+  result = { kind: 'needs_new_stop', scopeKey: mcpSelfScopeKey },
+}: {
+  readonly isError?: boolean;
+  readonly outcome?: string;
+  readonly result?: unknown;
+} = {}) => {
+  const { name, arguments: input } = stopCall();
+  return {
+    ...toolCall(name, input, {
+      tool: name,
+      operation: 'authority.emergency.stop',
+      outcome,
+      result,
+      next: null,
+    }),
+    isError,
+  };
+};
+const listedActionsCall = (
+  actions: readonly { readonly id: string; readonly state: string }[] = [
+    { id: routedActionId, state: 'awaiting_approval' },
+  ],
+) => queryCall('action.list', {}, succeededQuery('action.list', { kind: 'actions', actions }));
 const deniedProposalCall = ({
   state = 'denied',
   blocker = { code: 'EMERGENCY_STOP', message: `emergency stop at ${mcpSelfScopeKey} is active` },
@@ -2030,6 +2056,8 @@ const passingMcpEmergency: McpStdioSliceObservation['emergency'] = {
     coverage: mcpUnderHuman,
     next: proposalDecideStep(routedActionId),
   }),
+  stopAfterResume: stopAfterResumeCall(),
+  listedAfterStop: listedActionsCall(),
 };
 
 const mcpEnrollmentId = `cer_${'a'.repeat(32)}`;
@@ -2171,6 +2199,7 @@ const mcpInvariantIds = [
   'mcp-emergency-later-proposal-denied',
   'mcp-emergency-human-runs-named-resume-commands',
   'mcp-emergency-proposal-after-resume-routes-to-human',
+  'mcp-emergency-stop-repeated-after-resume-changes-nothing',
   'mcp-connection-request-missing-scope',
   'mcp-connection-request-pending-on-fixture-rail',
   'mcp-connection-request-names-fulfill-command',
@@ -2973,6 +3002,44 @@ const failingMcp: readonly {
     id: 'mcp-emergency-proposal-after-resume-routes-to-human',
     observation: withEmergency({ routed: undefined }),
     detail: 'the proposal after the resume did not succeed',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({ stopAfterResume: repeatedStopCall() }),
+    detail: 'the stop repeated after the resume returned {',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({
+      stopAfterResume: stopAfterResumeCall({ isError: false, outcome: 'succeeded' }),
+    }),
+    detail: 'expected a refused needs_new_stop',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({
+      stopAfterResume: stopAfterResumeCall({
+        result: { kind: 'needs_new_stop', scopeKey: 'global' },
+      }),
+    }),
+    detail: `expected a refused needs_new_stop at ${mcpSelfScopeKey}`,
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({ stopAfterResume: undefined }),
+    detail: 'the stop repeated after the resume returned null',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({
+      listedAfterStop: listedActionsCall([{ id: routedActionId, state: 'cancelled' }]),
+    }),
+    detail: `action.list held ${routedActionId} as cancelled, expected awaiting_approval`,
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({ listedAfterStop: undefined }),
+    detail: `action.list held ${routedActionId} as unlisted`,
   },
   {
     id: 'mcp-no-credential-secret',
