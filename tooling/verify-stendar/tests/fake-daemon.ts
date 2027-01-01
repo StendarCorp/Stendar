@@ -11,6 +11,8 @@ const listenFile = process.env.STENDAR_VERIFY_LISTEN_FILE;
 const listenDelayMs = Number(process.env.STENDAR_VERIFY_LISTEN_DELAY_MS ?? '0');
 const unavailableHealthProbeFile = process.env.STENDAR_VERIFY_UNAVAILABLE_HEALTH_PROBE_FILE;
 const enableHealthFile = process.env.STENDAR_VERIFY_ENABLE_HEALTH_FILE;
+const endOnHealthFile = process.env.STENDAR_VERIFY_END_ON_HEALTH_FILE;
+const endAfterHealthMs = process.env.STENDAR_VERIFY_END_AFTER_HEALTH_MS;
 const ignoreTerm = process.env.STENDAR_VERIFY_IGNORE_SIGTERM === '1';
 const termExitDelayMs = Number(process.env.STENDAR_VERIFY_SIGTERM_EXIT_DELAY_MS ?? '0');
 const environmentLog = process.env.STENDAR_VERIFY_DAEMON_ENV_LOG;
@@ -36,6 +38,10 @@ function publishPid(path: string) {
 
 const server = createServer((request, response) => {
   if (request.url === '/local/health') {
+    if (endOnHealthFile && existsSync(endOnHealthFile)) {
+      if (endAfterHealthMs === undefined) process.exit(0);
+      setTimeout(() => process.exit(0), Number(endAfterHealthMs));
+    }
     if (enableHealthFile && !existsSync(enableHealthFile)) {
       response.writeHead(503).end();
       if (unavailableHealthProbeFile && !existsSync(unavailableHealthProbeFile)) {

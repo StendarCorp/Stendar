@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
@@ -10,9 +10,9 @@ import {
   reviewPolicyFixture,
   type Outcome,
 } from './review-policy-fixture.ts';
+import { movedClock } from './moved-clock-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
 import { confirmJudged, JudgmentStop, type JudgedState } from './review-judgment.ts';
-import { planWaitMinutes } from './review-policy.ts';
 
 type Fixture = ReturnType<typeof reviewPolicyFixture>;
 type QueuedPullRequest = ReturnType<Fixture['pullRequest']>;
@@ -854,17 +854,64 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     fixture.decide('primary-ready');
     const artifacts = 'actions/runs/5/artifacts?name=stendar-review-plan';
     const { artifacts: saved } = response(fixture, artifacts) as { artifacts: unknown[] };
-    const speed = 25;
-    const clock = `const now = performance.now.bind(performance); performance.now = () => now() * ${speed};`;
-    const waited = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}` };
+    const clock = join(fixture.root, 'clock');
     for (const copies of [[], [...saved, ...saved]]) {
       fixture.api(artifacts, { total_count: copies.length, artifacts: copies });
-      const started = performance.now();
-      expect(refused(fixture.candidate(group, waited))).toContain(
+      expect(refused(fixture.candidate(group, movedClock(clock)))).toContain(
         `Merge group CI has not saved one readable plan for candidate ${group.candidate}; the candidate stays unconfirmed. Expected one stendar-review-plan artifact for run 5`,
       );
-      expect((performance.now() - started) * speed).toBeGreaterThan(planWaitMinutes * 60_000);
+      expect(readFileSync(clock, 'utf8')).toBe('240000');
     }
+  });
+
+  it.each([
+    [
+      'the CI run list',
+      ({ candidate }: { candidate: string }) =>
+        `actions/workflows/ci.yml/runs?event=merge_group&head_sha=${candidate}&per_page=100`,
+      ({ candidate }: { candidate: string }) => `The CI run list of merge group ${candidate}`,
+    ],
+    [
+      'the artifact list',
+      () => 'actions/runs/5/artifacts?name=stendar-review-plan',
+      () => 'The stendar-review-plan artifact list of run 5',
+    ],
+  ])(
+    'reads %s again when GitHub sends it as broken JSON, and refuses at once when the read itself fails',
+    (_list, pathOf, nameOf) => {
+      const fixture = reviewPolicyFixture();
+      const group = fixture.queue();
+      fixture.decide('primary-ready');
+      const path = pathOf(group);
+      const file = join(fixture.root, `${path}.response`);
+      const clock = join(fixture.root, 'clock');
+      const saved = response(fixture, path);
+      fixture.write(file, '{"total_count": 1, "wor');
+      fixture.later(path, saved);
+      passed(fixture.candidate(group, movedClock(clock)));
+      expect(readFileSync(clock, 'utf8')).toBe('10000');
+      fixture.write(file, '{"total_count": 1, "wor');
+      expect(refused(fixture.candidate(group, movedClock(clock)))).toContain(
+        `the candidate stays unconfirmed. ${nameOf(group)} could not be confirmed: GitHub returned it as text that is not valid JSON`,
+      );
+      expect(readFileSync(clock, 'utf8')).toBe('240000');
+      rmSync(file);
+      expect(refused(fixture.candidate(group, movedClock(clock)))).toContain(
+        'Unable to read Git or GitHub evidence',
+      );
+      expect(readFileSync(clock, 'utf8')).toBe('0');
+    },
+  );
+
+  it('refuses at once a merge group plan that is saved as broken JSON', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue();
+    fixture.decide('primary-ready');
+    fixture.write(join(fixture.root, 'stendar-review-plan.json'), '{"version": 2, "ba');
+    fixture.upload(5, 'stendar-review-plan');
+    const clock = join(fixture.root, 'clock');
+    expect(refused(fixture.candidate(group, movedClock(clock)))).toContain('in JSON at position');
+    expect(readFileSync(clock, 'utf8')).toBe('0');
   });
 
   it('refuses a merge group plan that CI could not have made from main', () => {

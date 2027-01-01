@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { failed, isUnparsed, passed, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
@@ -77,17 +77,11 @@ async function settledDoctor(
   context: ScenarioContext,
   evidenceName: string,
 ): Promise<DoctorReport | typeof unparsed> {
-  const deadline = Date.now() + loginDeadlineMilliseconds;
-  let run = await context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`);
-  while (
-    run.status === doctorNeedsAction &&
-    refusedLogin(doctorReportOf(run)) &&
-    Date.now() < deadline &&
-    !context.signal.aborted
-  ) {
-    await delay(loginRetryMilliseconds, context.signal);
-    run = await context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`);
-  }
+  const run = await lookUntil(
+    () => context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`),
+    (seen) => seen.status !== doctorNeedsAction || !refusedLogin(doctorReportOf(seen)),
+    { within: loginDeadlineMilliseconds, pause: loginRetryMilliseconds, signal: context.signal },
+  );
   context.writeEvidence(evidenceName, run.stdout);
   return doctorReportOf(run);
 }

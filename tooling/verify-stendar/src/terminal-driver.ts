@@ -5,14 +5,14 @@ import { StringDecoder } from 'node:string_decoder';
 import { holdsSecretFragment, redactText } from './evidence-redaction.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { processStat } from '@stendar/control/resources/process-signal';
+import { lookUntil } from '@stendar/control/resources/wait';
 
-import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
+import { waitsForInput, type ProcessIdentity } from './process-ownership.js';
 import { terminateChild, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
 
 const maximumStreamBytes = 1_048_576;
 const minimumTypedSecretLength = 16;
 const defaultPromptTimeoutMs = 10_000;
-const waitingRecheckMs = 5;
 const reportedTailBytes = 200;
 const withheldTail = '"[tail withheld: it still held a run secret]"';
 
@@ -28,6 +28,13 @@ export interface TerminalResult {
   readonly stdout: string;
   readonly transcript: string;
 }
+
+export interface InputWait {
+  readonly reached: (owned: ProcessIdentity) => boolean;
+  readonly pauseMs: number;
+}
+
+const inputWaitOfTheProcess: InputWait = { reached: waitsForInput, pauseMs: 5 };
 
 export const defaultScriptCommand = 'script';
 
@@ -55,6 +62,7 @@ export async function driveTerminal(options: {
   readonly promptTimeoutMs?: number;
   readonly exitTimeoutMs?: number;
   readonly onOutput?: (terminal: string) => void;
+  readonly inputWait?: InputWait;
 }): Promise<TerminalResult> {
   if (options.steps.some((step) => step.secret && step.input.length < minimumTypedSecretLength)) {
     throw new Error(`typed secret input must be at least ${minimumTypedSecretLength} characters`);
@@ -81,12 +89,14 @@ export async function driveTerminal(options: {
   let next = 0;
   let failure: Error | undefined;
   let deadline: NodeJS.Timeout | undefined;
+  let stepEnd = 0;
+  let answering = false;
+  const ended = new AbortController();
   let ownedCommand: ProcessIdentity | undefined;
   let ownedCommandLeadsGroup = false;
   const stops: Promise<void>[] = [];
   let signalFailure: Error | undefined;
   let release: NodeJS.Timeout | undefined;
-  let recheck: NodeJS.Timeout | undefined;
   let commandReport = '';
   const transcript = () => redactText(terminal, liveSecrets());
   const reportedTailOf = (text: string) => {
@@ -111,6 +121,7 @@ export async function driveTerminal(options: {
   const fail = (error: Error) => {
     const first = failure === undefined;
     failure ??= error;
+    ended.abort();
     stops.push(
       terminateChild(child, (stopFailure) => {
         signalFailure ??= stopFailure;
@@ -125,47 +136,63 @@ export async function driveTerminal(options: {
     new Error(
       `terminal prompt "${options.steps[next]?.prompt ?? ''}" did not appear ${ending}; terminal ended with ${reportedTail()}`,
     );
+  const stepLimit = () => {
+    const step = options.steps[next];
+    return step === undefined ? exitTimeoutMs : (step.timeoutMs ?? promptTimeoutMs);
+  };
+  const failStep = () =>
+    fail(
+      options.steps[next] === undefined
+        ? new Error(
+            `terminal command did not exit within ${exitTimeoutMs} ms of its last step; terminal ended with ${reportedTail()}`,
+          )
+        : missingPrompt(`within ${stepLimit()} ms`),
+    );
   const armDeadline = () => {
     if (deadline !== undefined) clearTimeout(deadline);
-    const step = options.steps[next];
-    const waiting = step === undefined ? exitTimeoutMs : (step.timeoutMs ?? promptTimeoutMs);
-    deadline = setTimeout(
-      () =>
-        fail(
-          step === undefined
-            ? new Error(
-                `terminal command did not exit within ${exitTimeoutMs} ms of its last step; terminal ended with ${reportedTail()}`,
-              )
-            : missingPrompt(`within ${waiting} ms`),
-        ),
-      waiting,
-    );
+    stepEnd = performance.now() + stepLimit();
+    deadline = setTimeout(failStep, stepLimit());
   };
-  const { pagePrompt } = options;
-  const advance = () => {
-    if (failure !== undefined) return;
-    for (let step = options.steps[next]; step !== undefined; step = options.steps[next]) {
-      const index = terminal.indexOf(step.prompt, readFrom);
-      const page = pagePrompt === undefined ? -1 : terminal.indexOf(pagePrompt, readFrom);
-      const paging = pagePrompt !== undefined && page >= 0 && (index < 0 || page < index);
-      if (!paging && index < 0) return;
-      if (ownedCommand === undefined || !waitingOrGone(ownedCommand)) {
-        recheck ??= setTimeout(() => {
-          recheck = undefined;
-          advance();
-        }, waitingRecheckMs);
+  const { pagePrompt, inputWait = inputWaitOfTheProcess } = options;
+  const dueAnswer = () => {
+    const step = options.steps[next];
+    if (step === undefined) return undefined;
+    const index = terminal.indexOf(step.prompt, readFrom);
+    const page = pagePrompt === undefined ? -1 : terminal.indexOf(pagePrompt, readFrom);
+    if (pagePrompt !== undefined && page >= 0 && (index < 0 || page < index))
+      return { typed: '\r', readTo: page + pagePrompt.length, steps: 0 };
+    return index < 0
+      ? undefined
+      : { typed: `${step.input}\r`, readTo: index + step.prompt.length, steps: 1 };
+  };
+  const answerPrompts = async () => {
+    for (let due = dueAnswer(); due !== undefined; due = dueAnswer()) {
+      clearTimeout(deadline);
+      const waiting = await lookUntil(
+        () => ownedCommand !== undefined && inputWait.reached(ownedCommand),
+        (reached) => reached,
+        { within: stepEnd - performance.now(), pause: inputWait.pauseMs, signal: ended.signal },
+      );
+      if (ended.signal.aborted) return;
+      if (!waiting) {
+        failStep();
         return;
       }
-      if (paging) {
-        readFrom = page + pagePrompt.length;
-        child.stdin.write('\r');
-        armDeadline();
-        continue;
-      }
-      readFrom = index + step.prompt.length;
-      child.stdin.write(`${step.input}\r`);
-      next += 1;
+      child.stdin.write(due.typed);
+      readFrom = due.readTo;
+      next += due.steps;
       armDeadline();
+    }
+  };
+  const advance = async () => {
+    if (answering || ended.signal.aborted) return;
+    answering = true;
+    try {
+      await answerPrompts();
+    } catch (cause) {
+      if (!ended.signal.aborted) fail(cause instanceof Error ? cause : new Error(String(cause)));
+    } finally {
+      answering = false;
     }
   };
   const recordTerminal = (decoder: StringDecoder) => (chunk: Buffer) => {
@@ -184,7 +211,7 @@ export async function driveTerminal(options: {
         return;
       }
     }
-    advance();
+    void advance();
   };
   child.stdout.on('data', recordTerminal(new StringDecoder('utf8')));
   child.stderr.on('data', recordTerminal(new StringDecoder('utf8')));
@@ -233,7 +260,10 @@ export async function driveTerminal(options: {
             : error,
         ),
       );
-      child.once('close', (code) => resolve(code));
+      child.once('close', (code) => {
+        ended.abort();
+        resolve(code);
+      });
     });
     await Promise.all(stops);
     if (failure !== undefined) {
@@ -258,7 +288,6 @@ export async function driveTerminal(options: {
   } finally {
     if (deadline !== undefined) clearTimeout(deadline);
     if (release !== undefined) clearTimeout(release);
-    if (recheck !== undefined) clearTimeout(recheck);
     stopping?.[Symbol.dispose]();
   }
 }

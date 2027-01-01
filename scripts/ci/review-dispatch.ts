@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { setTimeout as sleep } from 'node:timers/promises';
 
-import { githubJson, githubReadTimeoutMs } from './review-artifacts.ts';
+import { waitFor } from './queue-runs.ts';
+import { confirmedJson, githubReadTimeoutMs } from './review-artifacts.ts';
 import { positiveId } from './review-decision.ts';
 import { completeRows, runIdentity } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
@@ -77,8 +77,9 @@ function successful(value: unknown) {
 }
 
 function requireHandoffJob(path: string, id: number) {
-  const listing = githubJson(path + '/attempts/1/jobs?per_page=100');
-  const jobs = completeRows(listing, 'jobs', `The job list of run ${id}`);
+  const name = `The job list of run ${id}`;
+  const listing = confirmedJson(path + '/attempts/1/jobs?per_page=100', name);
+  const jobs = completeRows(listing, 'jobs', name);
   const job = jobs.length === 1 ? jobs[0]?.row : undefined;
   const steps = fieldOf(job, 'steps');
   const checks = Array.isArray(steps)
@@ -103,25 +104,31 @@ export async function awaitSuccessfulRun(
   title: string,
 ) {
   const path = `repos/${repository}/actions/runs/${id}`;
-  const deadline = performance.now() + 20 * 60_000;
-  while (performance.now() < deadline) {
-    const run = githubJson(path);
-    if (
-      runIdentity(run, repository, 'workflow_dispatch', workflow)?.id !== id ||
-      fieldOf(run, 'head_branch') !== 'main' ||
-      fieldOf(run, 'head_sha') !== base ||
-      fieldOf(run, 'display_title') !== title
-    )
-      throw new Error(`Run ${id} does not match the expected first dispatch on main for ${title}`);
-    if (successful(run)) {
-      if (workflow === 'review-handoff.yml') requireHandoffJob(path, id);
-      if (performance.now() >= deadline) break;
-      return;
-    }
-    const status = fieldOf(run, 'status');
-    if (typeof status !== 'string' || !pending.has(status) || fieldOf(run, 'conclusion') !== null)
-      throw new Error(`Run ${id} did not pass. Inspect its results before continuing.`);
-    await sleep(Math.min(5000, Math.max(0, deadline - performance.now())));
-  }
-  throw new Error(`Timed out waiting for run ${id}. Reconcile before retrying.`);
+  await waitFor(
+    () => {
+      const run = confirmedJson(path, `Run ${id}`);
+      if (
+        runIdentity(run, repository, 'workflow_dispatch', workflow)?.id !== id ||
+        fieldOf(run, 'head_branch') !== 'main' ||
+        fieldOf(run, 'head_sha') !== base ||
+        fieldOf(run, 'display_title') !== title
+      )
+        throw new Error(
+          `Run ${id} does not match the expected first dispatch on main for ${title}`,
+        );
+      if (successful(run)) {
+        if (workflow === 'review-handoff.yml') requireHandoffJob(path, id);
+        return run;
+      }
+      const status = fieldOf(run, 'status');
+      if (typeof status !== 'string' || !pending.has(status) || fieldOf(run, 'conclusion') !== null)
+        throw new Error(`Run ${id} did not pass. Inspect its results before continuing.`);
+      return undefined;
+    },
+    {
+      within: 20 * 60_000,
+      pause: 5_000,
+      missing: `Timed out waiting for run ${id}. Reconcile before retrying`,
+    },
+  );
 }
