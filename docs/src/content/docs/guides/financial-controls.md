@@ -285,7 +285,10 @@ stendar describe authority.emergency.list --secret-fd 3
 stendar query authority.emergency.list --secret-fd 3 --contract-version <version> --contract-digest <contract-digest>
 ```
 
-`stendar describe` prints the `contractVersion` and the `contractDigest` that `stendar query` needs. The answer names the scope of each stop in force as its `scopeKey`. If yours is not there, send the stop again with the same idempotency key.
+`stendar describe` prints the `contractVersion` and the `contractDigest` that `stendar query` needs. The answer names the scope of each stop in force as its `scopeKey`. If yours is not there, the answer to your stop decides which key to use:
+
+- If Stendar could not record the stop, or does not know whether it did, send the stop again with the same idempotency key.
+- If the answer is `needs_new_stop`, Stendar recorded a stop with that key and someone lifted it since. Repeating the key stops nothing. To stop again, send the stop with a new idempotency key.
 
 ### Resume trading
 
