@@ -9,7 +9,6 @@ import {
   baseVenueConfiguration,
   directoryDigest,
   readStateRecords,
-  holdFor,
   humanCapabilities,
   invokeOperation,
   outputOf,
@@ -28,6 +27,7 @@ import {
   type RunningDaemon,
   type TemporaryLayout,
 } from './exchange-lifecycle-harness.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 240_000;
 const trustedClockWaitMilliseconds = 90_000;
@@ -86,19 +86,19 @@ const invokeAsHuman = async (input: {
 };
 
 const waitForTrustedClock = async (daemon: DaemonEndpoints, human: HumanSession) => {
-  const deadline = Date.now() + trustedClockWaitMilliseconds;
-  for (;;) {
-    const status = await invokeAsHuman({
-      daemon,
-      human,
-      operationId: 'lifecycle.status',
-      operationInput: {},
-      durable: false,
-    });
-    if (status.clock === 'trusted') return;
-    if (Date.now() >= deadline) throw new Error(`the daemon clock stayed ${String(status.clock)}`);
-    await holdFor(trustedClockPollMilliseconds);
-  }
+  const { clock } = await lookUntil(
+    () =>
+      invokeAsHuman({
+        daemon,
+        human,
+        operationId: 'lifecycle.status',
+        operationInput: {},
+        durable: false,
+      }),
+    (status) => status.clock === 'trusted',
+    { within: trustedClockWaitMilliseconds, pause: trustedClockPollMilliseconds },
+  );
+  if (clock !== 'trusted') throw new Error(`the daemon clock stayed ${String(clock)}`);
 };
 
 const createFixtureRequest = async (daemon: DaemonEndpoints, human: HumanSession) =>

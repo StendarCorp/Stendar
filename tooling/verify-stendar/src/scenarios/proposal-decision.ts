@@ -1,7 +1,6 @@
 import { WaitResultSchema } from '@stendar/client-protocol';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
 import { waitThroughDecision } from '../decision-wait.js';
 import type { CommandOutput } from '../product-command.js';
 import { verdict } from '../scenario-support.js';
@@ -273,7 +272,7 @@ export const waitThroughProposalApproval = (input: {
       ),
     decide: () =>
       approveAtTerminal(input.context, ['proposals', 'decide', input.actionId, '--approve']),
-    pause: (milliseconds) => delay(milliseconds, input.context.signal),
+    signal: input.context.signal,
   });
 
 const runProposalDecision = async (context: ScenarioContext): Promise<InvariantResult[]> => {

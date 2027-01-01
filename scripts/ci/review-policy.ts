@@ -1,7 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
-import { mergeGroupCi, waitFor } from './queue-runs.ts';
-import { githubJson } from './review-artifacts.ts';
+import { mergeGroupCi, mergeGroupCiName, waitFor } from './queue-runs.ts';
+import { confirmedJson, githubJson } from './review-artifacts.ts';
 import { planArtifact } from './review-coverage-plans.ts';
 import { fullSha } from './review-decision.ts';
 import { reason, reviewGitText } from './review-git.ts';
@@ -20,7 +20,8 @@ function required(key: string) {
 
 function savedPlan(repo: string, head: string) {
   const path = `repos/${repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${head}&per_page=100`;
-  const run = mergeGroupCi(githubJson(path), repo, head);
+  const listing = confirmedJson(path, mergeGroupCiName(head));
+  const run = mergeGroupCi(listing, repo, head);
   return run === undefined ? undefined : planArtifact(repo, run);
 }
 

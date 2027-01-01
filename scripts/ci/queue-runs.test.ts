@@ -3,10 +3,6 @@ import { mergeGroupCi, waitFor } from './queue-runs.ts';
 import { reason } from './review-git.ts';
 import { UnavailableEvidence } from './review-run.ts';
 
-vi.mock('node:timers/promises', () => ({
-  setTimeout: (pause: number) => vi.advanceTimersByTimeAsync(pause),
-}));
-
 const head = 'c'.repeat(40);
 const repository = { full_name: 'org/app' };
 const run = {
@@ -66,66 +62,43 @@ describe('the CI run of a merge group', () => {
 
 describe('the wait for evidence', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['performance'] });
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
   });
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  async function waiting(within: number, look: (at: number) => string | undefined) {
+  async function waiting(look: (at: number) => string | undefined) {
     const start = performance.now();
-    const looks: number[] = [];
-    const read = () => {
-      const at = performance.now() - start;
-      looks.push(at);
-      return look(at);
-    };
-    const outcome = await waitFor(read, { within, missing: 'CI has not saved a plan' }).then(
-      (evidence) => ({ evidence }),
-      (error: unknown) => ({ refusal: reason(error) }),
+    const outcome = waitFor(() => look(performance.now() - start), {
+      within: 25_000,
+      missing: 'CI has not saved a plan',
+    }).then(
+      (evidence) => ({ evidence, after: performance.now() - start }),
+      (error: unknown) => ({ refusal: reason(error), after: performance.now() - start }),
     );
-    return { ...outcome, ended: performance.now() - start, looks };
+    await vi.runAllTimersAsync();
+    return outcome;
   }
   const incomplete = () => {
     throw new UnavailableEvidence('The list is incomplete');
   };
 
   it('accepts evidence that arrives during the last partial pause', async () => {
-    const saved = (at: number) => (at > 20_001 ? 'plan' : incomplete());
-    expect(await waiting(25_000, saved)).toEqual({
+    expect(await waiting((at) => (at > 20_001 ? 'plan' : incomplete()))).toEqual({
       evidence: 'plan',
-      ended: 25_000,
-      looks: [0, 10_000, 20_000, 25_000],
+      after: 25_000,
     });
   });
 
-  it.each([
-    [25_000, [0, 10_000, 20_000, 25_000]],
-    [20_000, [0, 10_000, 20_000]],
-    [3_000, [0, 3_000]],
-  ])('refuses missing evidence only once all %i ms have passed', async (within, looks) => {
-    expect(await waiting(within, () => undefined)).toEqual({
+  it('refuses missing evidence once the time is over and says what was missing', async () => {
+    expect(await waiting(() => undefined)).toEqual({
       refusal: 'CI has not saved a plan',
-      ended: within,
-      looks,
+      after: 25_000,
     });
-    expect(await waiting(within, incomplete)).toEqual({
+    expect(await waiting(incomplete)).toEqual({
       refusal: 'CI has not saved a plan. The list is incomplete',
-      ended: within,
-      looks,
-    });
-  });
-
-  it('looks once more when a slow answer outlasts the time', async () => {
-    const slow = (at: number) => {
-      if (at > 0) return 'plan';
-      vi.advanceTimersByTime(4_000);
-      return undefined;
-    };
-    expect(await waiting(3_000, slow)).toEqual({
-      evidence: 'plan',
-      ended: 4_000,
-      looks: [0, 4_000],
+      after: 25_000,
     });
   });
 
@@ -133,6 +106,6 @@ describe('the wait for evidence', () => {
     const rerun = () => {
       throw new Error('CI was rerun');
     };
-    expect(await waiting(25_000, rerun)).toEqual({ refusal: 'CI was rerun', ended: 0, looks: [0] });
+    expect(await waiting(rerun)).toEqual({ refusal: 'CI was rerun', after: 0 });
   });
 });

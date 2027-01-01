@@ -8,6 +8,8 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 
+import { lookUntil } from '@stendar/control/resources/wait';
+
 export type ProcessIdentity = RecordedProcess;
 
 export type { ProcessFileRead };
@@ -15,24 +17,24 @@ export type { ProcessFileRead };
 const contextSwitches = (status: string): string =>
   (status.match(/^(?:non)?voluntary_ctxt_switches:\s*\d+$/gmu) ?? []).join(' ');
 
-export function waitingOrGone(
+export function waitsForInput(
   owned: ProcessIdentity,
   read: ProcessFileRead = readProcessFile,
 ): boolean {
   const statusPath = `/proc/${owned.pid}/status`;
   const statusBefore = read(statusPath);
-  if (statusBefore === undefined) return true;
+  if (statusBefore === undefined) return false;
   const switchesBefore = contextSwitches(statusBefore);
   const stat = processStat(owned.pid, read);
-  if (stat === undefined || stat.startTime !== owned.startTime) return true;
+  if (stat === undefined || stat.startTime !== owned.startTime) return false;
   if (stat.state !== 'S') return false;
   const sleepingIn = read(`/proc/${owned.pid}/wchan`);
-  if (sleepingIn === undefined) return true;
+  if (sleepingIn === undefined) return false;
   const waitChannel = sleepingIn.trim();
   if (waitChannel === '0' || waitChannel.includes('futex') || waitChannel === 'hrtimer_nanosleep')
     return false;
   const statusAfter = read(statusPath);
-  if (statusAfter === undefined) return true;
+  if (statusAfter === undefined) return false;
   return switchesBefore.length > 0 && contextSwitches(statusAfter) === switchesBefore;
 }
 
@@ -44,14 +46,11 @@ export async function waitForProcessGone(
   owned: ProcessIdentity,
   timeoutMs: number,
 ): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!processRunning(owned)) return true;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
-  return !processRunning(owned);
+  return lookUntil(
+    () => !processRunning(owned),
+    (gone) => gone,
+    { within: timeoutMs, pause: 25 },
+  );
 }
 
 export interface OwnedDaemonProof extends ProcessIdentity {
