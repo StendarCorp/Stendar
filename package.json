@@ -53,6 +53,7 @@
     "@csstools/css-tokenizer": "4.0.0",
     "@stendar/cli": "workspace:*",
     "@stendar/client-protocol": "workspace:*",
+    "@stendar/client-wire": "workspace:*",
     "@stendar/connections": "workspace:*",
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
@@ -167,6 +168,11 @@
       "harness/messaging": {
         "ignoreDependencies": [
           "@stendar/core"
+        ]
+      },
+      "harness/operation-client": {
+        "entry": [
+          "tests/fixtures/*-compile-fail/*.ts"
         ]
       },
       "harness/relay-channel": {

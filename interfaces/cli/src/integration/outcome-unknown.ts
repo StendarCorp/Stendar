@@ -3,8 +3,8 @@ import {
   ClientProtocolTransportUncertain,
   classifyClientProtocolFailure,
   type ClientProtocolErrorOrigin,
-  type ProtocolErrorCode,
 } from '@stendar/client-protocol';
+import type { ChangeOutcome, OutcomeUnknown } from '@stendar/operation-client';
 import { posixCommand, posixWord, type CommandWords } from '@stendar/control/contracts/shell-words';
 import { challengeLifetimeMilliseconds } from '@stendar/control/identity/sessions/assembly';
 import { Cause, Effect } from 'effect';
@@ -14,12 +14,6 @@ import {
   type ChangeState,
 } from '@stendar/control/resources/termination';
 
-export type OutcomeUnknownCode =
-  | ProtocolErrorCode
-  | 'CONNECTION_LOST'
-  | 'ANSWER_LOST'
-  | 'STOPPED_AFTER_ANSWER';
-
 class StoppedAfterAnswer extends Error {
   public constructor(operationId: string) {
     super(`the command stopped after the answer to ${operationId}, before it finished`);
@@ -27,18 +21,48 @@ class StoppedAfterAnswer extends Error {
   }
 }
 
-const answerCode = (answer: unknown): OutcomeUnknownCode => {
-  if (answer instanceof ClientProtocolError || answer instanceof InvocationOutcomeUnknown) {
-    return answer.code;
+export class UnacceptedAnswer extends Error {
+  public readonly operationId: string;
+  public readonly code: string;
+  public readonly origin: ClientProtocolErrorOrigin;
+  public readonly explanation: string | undefined;
+
+  public constructor(input: {
+    readonly operationId: string;
+    readonly code: string;
+    readonly origin: ClientProtocolErrorOrigin;
+    readonly explanation?: string | undefined;
+    readonly cause?: unknown;
+  }) {
+    super(`the answer to ${input.operationId} was not accepted`, { cause: input.cause });
+    this.name = 'UnacceptedAnswer';
+    this.operationId = input.operationId;
+    this.code = input.code;
+    this.origin = input.origin;
+    this.explanation = input.explanation;
   }
+}
+
+type DescribedAnswer = ClientProtocolError | UnacceptedAnswer | InvocationOutcomeUnknown;
+
+const describesItself = (answer: unknown): answer is DescribedAnswer =>
+  answer instanceof ClientProtocolError ||
+  answer instanceof UnacceptedAnswer ||
+  answer instanceof InvocationOutcomeUnknown;
+
+const answerExplanation = (answer: unknown): string | undefined =>
+  answer instanceof UnacceptedAnswer || answer instanceof InvocationOutcomeUnknown
+    ? answer.explanation
+    : undefined;
+
+const answerCode = (answer: unknown): string => {
+  if (describesItself(answer)) return answer.code;
   if (answer instanceof StoppedAfterAnswer) return 'STOPPED_AFTER_ANSWER';
   return answer instanceof ClientProtocolTransportUncertain ? 'CONNECTION_LOST' : 'ANSWER_LOST';
 };
 
 const answerOrigin = (answer: unknown): ClientProtocolErrorOrigin =>
-  answer instanceof ClientProtocolError || answer instanceof InvocationOutcomeUnknown
-    ? answer.origin
-    : 'client';
+  describesItself(answer) ? answer.origin : 'client';
 
 export type LostCreate = 'control-change' | 'credential-request' | 'enrollment';
 
@@ -92,8 +116,9 @@ const lostFacts = (unknown: InvocationOutcomeUnknown): KnownFacts => ({
 });
 
 export class InvocationOutcomeUnknown extends Error {
-  public readonly code: OutcomeUnknownCode;
+  public readonly code: string;
   public readonly origin: ClientProtocolErrorOrigin;
+  public readonly explanation: string | undefined;
   public readonly operationId: string;
   public readonly idempotencyKey: string | undefined;
   public readonly recoverable: boolean;
@@ -117,6 +142,7 @@ export class InvocationOutcomeUnknown extends Error {
     this.name = 'InvocationOutcomeUnknown';
     this.code = answerCode(input.answer);
     this.origin = answerOrigin(input.answer);
+    this.explanation = answerExplanation(input.answer);
     this.operationId = input.operationId;
     this.idempotencyKey = input.idempotencyKey;
     this.recoverable = input.recoverable;
@@ -171,6 +197,7 @@ export type ChangedOperation = Parameters<typeof lostAfterSending>[1];
 
 export interface ChangeInFlight {
   readonly answered: () => void;
+  readonly settled: (outcome: ChangeOutcome) => void;
   readonly lostAfter: (cause: unknown) => InvocationOutcomeUnknown | undefined;
 }
 
@@ -188,10 +215,15 @@ export const beginChange = (
   });
   const record = changesThisCommand;
   let unchanged = false;
+  const answered = () => {
+    sent.answered();
+    if (!unchanged) record.made += 1;
+  };
   return {
-    answered: () => {
-      sent.answered();
-      if (!unchanged) record.made += 1;
+    answered,
+    settled: (outcome) => {
+      unchanged = outcome !== 'succeeded' && outcome !== 'outcome-unknown';
+      answered();
     },
     lostAfter: (cause) => {
       const unknown =
@@ -417,6 +449,12 @@ export const reportingLostAnswers =
       ),
     );
 
+export const unconfirmedChange = (
+  { operationId, idempotencyKey, recoverable }: OutcomeUnknown,
+  answer: unknown,
+): InvocationOutcomeUnknown =>
+  new InvocationOutcomeUnknown({ answer, operationId, idempotencyKey, recoverable });
+
 const stoppedChange = (operation: ChangedOperation): ((state: ChangeState) => StoppedChange) => {
   const scopes = [...commandScopes];
   return (state) => {
@@ -430,14 +468,6 @@ const stoppedChange = (operation: ChangedOperation): ((state: ChangeState) => St
       );
     return { unknown, ...reportFrom(scopes, lostFacts(unknown)) };
   };
-};
-
-export const lostAmong = (failures: readonly unknown[]): InvocationOutcomeUnknown | undefined => {
-  const unknowns = failures.flatMap((failure) => {
-    const unknown = lostAnswerOf(failure);
-    return unknown === undefined ? [] : [unknown];
-  });
-  return unknowns.find((unknown) => unknown.code !== 'CONNECTION_LOST') ?? unknowns[0];
 };
 
 const challengeLifetimeText = `${String(challengeLifetimeMilliseconds / 60_000)} minutes`;
@@ -670,7 +700,13 @@ const lostAnswerLead = (
 export const outcomeUnknownStatement = (
   unknown: Pick<
     InvocationOutcomeUnknown,
-    'code' | 'origin' | 'operationId' | 'idempotencyKey' | 'recoverable' | 'credentialRequestId'
+    | 'code'
+    | 'origin'
+    | 'explanation'
+    | 'operationId'
+    | 'idempotencyKey'
+    | 'recoverable'
+    | 'credentialRequestId'
   >,
   told: {
     readonly advice: LostAnswerAdvice;
@@ -703,6 +739,7 @@ export const outcomeUnknownStatement = (
       : 'the change may still complete';
   const statement = [
     `${lost}, so ${consequence}.`,
+    ...(unknown.explanation === undefined ? [] : [unknown.explanation]),
     adviceSteps(advice),
     ...receipt,
     ...record,

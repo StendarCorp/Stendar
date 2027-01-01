@@ -13,10 +13,12 @@ import {
 import { Effect } from 'effect';
 import {
   CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
-  createPinnedLocalIpcClientProtocolTransport,
   type ClientProtocolCredential,
-  type ClientProtocolTransport,
 } from '@stendar/client-protocol';
+import {
+  createPinnedLocalIpcClientProtocolTransport,
+  type ClientProtocolTransport,
+} from '@stendar/client-wire';
 import {
   createTlsLocalIpcClientProtocolListener,
   type ClientProtocolListenerOptions,

@@ -35,6 +35,7 @@ import {
   requestedByAgentRows,
 } from './request-requester-fixture.js';
 import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const bindingId = `con_${'b'.repeat(32)}`;
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -95,6 +96,7 @@ const capture = (observe?: (written: string) => void) => {
 };
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {
@@ -2078,5 +2080,5 @@ outcomeUnknownCases(
     const result = await run(row.argv, connection(daemon.invoke), row.terminal);
     return { ...result, writeKeys: daemon.writeKeys };
   },
-  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+  { through: 'the-older-calls', firstRow: 'one-test-like-the-rest' },
 );

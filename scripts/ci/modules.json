@@ -1260,6 +1260,14 @@
       "roots": ["harness/client-protocol"]
     },
     {
+      "id": "client-wire",
+      "roots": ["harness/client-wire"]
+    },
+    {
+      "id": "operation-client",
+      "roots": ["harness/operation-client"]
+    },
+    {
       "id": "local-runtime-composition",
       "roots": ["apps/local-runtime/src/composition"],
       "custody": true

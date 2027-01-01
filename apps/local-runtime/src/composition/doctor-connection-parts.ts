@@ -1,137 +1,13 @@
 import { Effect } from 'effect';
-import type {
-  DoctorCauseRow,
-  DoctorPartObservation,
-  DoctorPartSource,
-  DoctorStep,
-} from '@stendar/control/doctor';
-import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
+import type { DoctorPartObservation, DoctorPartSource } from '@stendar/control/doctor';
 import {
-  CONNECTIONS_READ_SCOPE,
-  type ConnectionReads,
-  type EnrollmentRequests,
-} from '@stendar/connections/assembly';
+  doctorParts,
+  keyPermissionCauses,
+  transferOverrideCause,
+} from '@stendar/control/doctor/parts';
+import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
+import type { ConnectionReads, EnrollmentRequests } from '@stendar/connections/assembly';
 import type { CurrentConnection, ObservationStatus } from '@stendar/connections';
-
-const transferOverrideCause = 'key_connected_with_transfer_override';
-
-const connectionRow = (
-  cause: string,
-  needsAction: boolean,
-  step: DoctorCauseRow['step'],
-): DoctorCauseRow => ({
-  partKind: 'connection',
-  cause,
-  needsAction,
-  step,
-  agent: { kind: 'scope', scope: CONNECTIONS_READ_SCOPE },
-});
-
-const stepNeedingLogin = (text: string): DoctorCauseRow['step'] => ({
-  text,
-  secret: true,
-  reverses: false,
-});
-
-const refreshStep = (lead: string): DoctorCauseRow['step'] => ({
-  text: `${lead}\`stendar connections refresh <connection ID>\`, then run \`stendar doctor\` again.`,
-  secret: true,
-  reverses: false,
-  placeholders: { '<connection ID>': 'subjectId' },
-});
-
-const reconnectStep: DoctorCauseRow['step'] = {
-  text: 'Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.',
-  secret: true,
-  reverses: false,
-  placeholders: { '<connection ID>': 'subjectId' },
-};
-
-const replaceTransferKeyText =
-  'create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.';
-
-const replaceTransferKeyStep = (lead: string): DoctorCauseRow['step'] => ({
-  text: `${lead}${replaceTransferKeyText}`,
-  secret: true,
-  reverses: false,
-  placeholders: { '<connection ID>': 'subjectId' },
-});
-
-const keyPermissionCauses = {
-  withoutTransfer: 'key_without_transfer',
-  withTransfer: 'key_with_transfer',
-  transferUnreported: 'key_transfer_unreported',
-} as const;
-
-const keyPermissionsRow = (cause: string, step: DoctorCauseRow['step']): DoctorCauseRow => ({
-  partKind: 'key_permissions',
-  cause,
-  needsAction: false,
-  step,
-  agent: { kind: 'none' },
-});
-
-const rows = [
-  connectionRow('connection_healthy', false, null),
-  connectionRow('connection_unobserved', false, refreshStep('Run ')),
-  connectionRow(
-    'provider_unreachable',
-    true,
-    refreshStep("Check this machine's network, then run "),
-  ),
-  connectionRow('snapshot_too_large', true, {
-    text: 'Send this report to support.',
-    secret: false,
-    reverses: false,
-  }),
-  connectionRow('observation_clock_uncertain', false, {
-    text: 'The clock part gives the step.',
-    secret: false,
-    reverses: false,
-  }),
-  connectionRow('credential_rejected', true, reconnectStep),
-  connectionRow('account_binding_mismatch', true, reconnectStep),
-  connectionRow(
-    'provider_permission_missing',
-    false,
-    stepNeedingLogin(
-      'Create a key with trade permission, then disconnect and run `stendar connections add coinbase` with it.',
-    ),
-  ),
-  {
-    partKind: 'transfer_override',
-    cause: transferOverrideCause,
-    needsAction: false,
-    step: replaceTransferKeyStep('Replace the key: '),
-    agent: { kind: 'none' },
-  } satisfies DoctorCauseRow,
-  keyPermissionsRow(keyPermissionCauses.withoutTransfer, null),
-  keyPermissionsRow(keyPermissionCauses.withTransfer, replaceTransferKeyStep('Replace the key: ')),
-  keyPermissionsRow(
-    keyPermissionCauses.transferUnreported,
-    replaceTransferKeyStep("Check the key's permissions at the venue. If it can transfer, "),
-  ),
-  {
-    partKind: 'pending_requests',
-    cause: 'connection_requests_waiting',
-    needsAction: false,
-    step: { text: 'Run `stendar connections requests`.', secret: false, reverses: false },
-    agent: { kind: 'none' },
-  } satisfies DoctorCauseRow,
-];
-
-const connectionsListStep: DoctorStep = {
-  text: 'Run `stendar connections list` to see every connection.',
-  secret: false,
-  reverses: false,
-};
-
-const notShown = {
-  connection: connectionsListStep,
-  key_permissions: connectionsListStep,
-  transfer_override: connectionsListStep,
-  pending_requests: { text: 'Run `stendar connections requests`.', secret: false, reverses: false },
-} as const satisfies DoctorPartSource['notShown'];
 
 const waitingRequestsOf = async (
   input: { readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'] },
@@ -277,8 +153,7 @@ export const makeDoctorConnectionParts = (input: {
   readonly readCurrentConnections: ConnectionReads['listCurrent'];
   readonly countWaitingConnectionRequests: EnrollmentRequests['countWaiting'];
 }): DoctorPartSource => ({
-  rows,
-  notShown,
+  ...doctorParts.connections,
   read: async (principal, _time, nowMilliseconds) => {
     const connections = await Effect.runPromise(
       input.readCurrentConnections({ workspaceId: principal.workspaceId }),

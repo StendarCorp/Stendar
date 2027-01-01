@@ -123,6 +123,8 @@ const assemblyEntrypoints = [
   '@stendar/control/coordination/restart-classification',
   '@stendar/control/coordination/stopped-work',
   '@stendar/control/doctor/assembly',
+  '@stendar/control/doctor/operations',
+  '@stendar/control/doctor/parts',
   '@stendar/control/lifecycle/assembly',
   '@stendar/control/resources/assembly',
   '@stendar/control/resources/packaged',

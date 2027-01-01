@@ -50,6 +50,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@stendar/client-wire": "workspace:*",
     "@stendar/relay": "workspace:*",
     "@stendar/typescript-config": "workspace:*",
     "@types/node": "26.6.11",

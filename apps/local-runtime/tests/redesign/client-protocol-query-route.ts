@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { createClientProtocolClient, type QueryResult } from '@stendar/client-protocol';
+import type { QueryResult } from '@stendar/client-protocol';
+import { createClientProtocolClient } from '@stendar/client-wire';
 import type { OperationDispatcher } from '@stendar/control/contracts/assembly';
 import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
 import {

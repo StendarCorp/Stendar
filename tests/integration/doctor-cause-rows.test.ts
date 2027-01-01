@@ -12,6 +12,7 @@ import {
   VerifiedPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import type { DoctorCauseRow } from '@stendar/control/doctor';
+import { CONNECTIONS_READ_SCOPE } from '../../harness/connections/src/operations/shared.ts';
 import { fixedDoctorClock } from '../fixtures/doctor-clock.js';
 import { makeDoctorReadOperation } from '@stendar/control/doctor/assembly';
 import { doctorHostRows } from '../../interfaces/cli/src/integration/index.ts';
@@ -190,6 +191,18 @@ const yesOrNo = (value: boolean): string => (value ? 'Yes' : 'No');
 
 const byCause = (left: DocumentedCause, right: DocumentedCause): number =>
   left.cause.localeCompare(right.cause);
+
+describe('a connection cause', () => {
+  it('is shown to an agent that may read connections, by the scope that the connection operations ask for', () => {
+    const scopes = registeredRows
+      .filter(({ partKind }) => partKind === 'connection')
+      .map(({ agent }) => agent);
+    expect(scopes.length).toBeGreaterThan(0);
+    expect(new Set(scopes.map((agent) => JSON.stringify(agent)))).toEqual(
+      new Set([JSON.stringify({ kind: 'scope', scope: CONNECTIONS_READ_SCOPE })]),
+    );
+  });
+});
 
 describe('the troubleshooting page', () => {
   it('lists every registered doctor cause once with its needs-action flag, its exact step, and whether the step takes a secret, and lists no other cause', () => {

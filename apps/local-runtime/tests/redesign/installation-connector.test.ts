@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSecureContext } from 'node:tls';
 import { CeremonyMethodSchema } from '@stendar/client-protocol';
-import { connectInstallation } from '@stendar/client-protocol/installation';
+import { connectInstallation } from '@stendar/client-wire';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTlsLocalIpcClientProtocolListener } from '../../src/adapters/client-protocol-listener.js';

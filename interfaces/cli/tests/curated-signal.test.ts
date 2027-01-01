@@ -15,6 +15,7 @@ import { digest, lifecycle } from './owned-human-harness.js';
 import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const operationId = 'fixture.account.operation';
 const identity = {
@@ -198,6 +199,7 @@ const lostDisconnect = async () => {
   const connection: MessagingConnection = {
     session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
     lastRequestId: () => `req_${'1'.repeat(32)}`,
+    client: unusedClient,
     capabilities: async () => ({ kind: 'capabilities' }),
     beginFreshChallenge: async () => ({
       kind: 'challenge',

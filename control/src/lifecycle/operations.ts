@@ -63,50 +63,46 @@ const readContract = <Output extends z.ZodType>(
 
 const unavailableOutput = z.object({ kind: z.literal('capability-unavailable') }).strict();
 
-const placeholder = (
-  operationId: string,
-  description: string,
-  capabilityFamily: string,
-  audience: 'human' | 'any',
-  principalClass: 'verified' | 'human-session',
-) =>
-  defineOperation({
-    contract: readContract(
-      operationId,
-      description,
-      audience,
-      principalClass,
-      'capability.placeholder',
-      capabilityFamily,
-      unavailableOutput,
-      outcomesByKind({ 'capability-unavailable': 'refused' }),
-    ),
-    handler: () => Promise.resolve({ kind: 'capability-unavailable' as const }),
-  });
+const placeholderContract = (operationId: string, description: string, capabilityFamily: string) =>
+  readContract(
+    operationId,
+    description,
+    'human',
+    'human-session',
+    'capability.placeholder',
+    capabilityFamily,
+    unavailableOutput,
+    outcomesByKind({ 'capability-unavailable': 'refused' }),
+  );
+
+export const workflowRunContract = placeholderContract(
+  WORKFLOW_RUN_OPERATION,
+  'Workflow run is not active',
+  'workflows',
+);
+
+export const walletCustodyContract = placeholderContract(
+  WALLET_CUSTODY_OPERATION,
+  'Wallet custody is not active',
+  'wallets',
+);
+
+export const governanceReviewContract = placeholderContract(
+  GOVERNANCE_REVIEW_OPERATION,
+  'Governance review is not active',
+  'access-review',
+);
 
 export const lifecyclePlaceholderOperations = [
-  placeholder(
-    WORKFLOW_RUN_OPERATION,
-    'Workflow run is not active',
-    'workflows',
-    'human',
-    'human-session',
-  ),
-  placeholder(
-    WALLET_CUSTODY_OPERATION,
-    'Wallet custody is not active',
-    'wallets',
-    'human',
-    'human-session',
-  ),
-  placeholder(
-    GOVERNANCE_REVIEW_OPERATION,
-    'Governance review is not active',
-    'access-review',
-    'human',
-    'human-session',
-  ),
-];
+  workflowRunContract,
+  walletCustodyContract,
+  governanceReviewContract,
+].map((contract) =>
+  defineOperation({
+    contract,
+    handler: () => Promise.resolve({ kind: 'capability-unavailable' as const }),
+  }),
+);
 
 export interface LifecycleStatusDependencies {
   readonly readEnrollment: () => EnrollmentState | Promise<EnrollmentState>;

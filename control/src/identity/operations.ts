@@ -80,12 +80,12 @@ const accessFor = (
   sizeBounds: { inputBytes: 4096, outputBytes: 65536 },
 });
 
-const contractFor = <Input, Output>(
+const contractFor = <Input, Output, const Effect extends 'read' | 'mutation' | 'authority-change'>(
   operationId: string,
   description: string,
   input: z.ZodType<Input>,
   output: z.ZodType<Output>,
-  stateEffect: 'read' | 'mutation' | 'authority-change',
+  stateEffect: Effect,
   authorityEffect: OperationContract['authorityEffect'],
   access: ReturnType<typeof accessFor>,
   sharedEnvelopeRevisions: readonly string[],

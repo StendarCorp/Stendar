@@ -45,9 +45,11 @@
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
     "@stendar/feature-exchange": "workspace:*",
+    "@stendar/operation-client": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@stendar/client-wire": "workspace:*",
     "@stendar/typescript-config": "workspace:*",
     "@types/node": "26.6.11",
     "tsx": "^4.22.4",

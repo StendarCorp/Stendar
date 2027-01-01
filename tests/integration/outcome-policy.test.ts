@@ -204,35 +204,12 @@ describe('integration: operation invokes settle through one state-change type', 
     expect(result.status, result.output).toBe(0);
   });
 
-  it('accepts an invoke inside the MCP server sendChange and settleRead attempts', () => {
+  it('sends an MCP tool to the operation client, which settles its own answers', () => {
     const result = lintFixture(
-      `
-      import { sendChange, settleRead } from '../lost-answer.js';
-      type Client = { invoke: (input: unknown) => Promise<unknown> };
-      export const change = (client: Client) => sendChange(() => client.invoke({}), 'request-01');
-      export const read = (client: Client) => settleRead(() => client.invoke({}));
-    `,
+      'export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client.invoke({});',
       'ai/mcp/src',
     );
-    expect(result.status, result.output).toBe(0);
-  });
-
-  it('rejects an invoke inside a sendChange from a module other than the MCP server settler', () => {
-    const result = lintFixture(
-      "import { sendChange } from './lost-answer.js'; export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => sendChange(() => client.invoke({}), 'request-01');",
-      'ai/mcp/src',
-    );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain(invokeRule);
-  });
-
-  it('rejects an invoke inside a local function named sendChange in an MCP tool', () => {
-    const result = lintFixture(
-      'const sendChange = (attempt: () => Promise<unknown>) => attempt(); export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => sendChange(() => client.invoke({}));',
-      'ai/mcp/src',
-    );
-    expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain(invokeRule);
+    expect(result.output).toContain('the OperationClient from @stendar/operation-client');
   });
 
   it('accepts a command name that happens to be invoke', () => {
@@ -510,19 +487,19 @@ describe('integration: only a change the MCP server began sending is classified 
     expect(result.output).toContain(sendRule);
   });
 
-  it('names sendChange and settleRead and refuses suppression as the fix', () => {
+  it('names the operation client results and refuses suppression as the fix', () => {
     const result = lintFixture(
       "import { settleStateChange } from '@stendar/client-protocol'; export const settle = settleStateChange;",
       'ai/mcp/src',
     );
-    expect(result.output).toContain('sendChange');
-    expect(result.output).toContain('settleRead');
+    expect(result.output).toContain('the OperationClient from @stendar/operation-client');
+    expect(result.output).toContain('outcome-unknown, unreadable and not-sent');
     expect(result.output).toContain('a suppression comment is not the fix');
   });
 
-  it('accepts the MCP server settlers from the module that begins a change', () => {
+  it('accepts the MCP server module that says which refusals can go again', () => {
     const result = lintFixture(
-      "import { retryableProtocolCode, sendChange, settleRead } from '../lost-answer.js'; export const settlers = [retryableProtocolCode, sendChange, settleRead];",
+      "import { retryableProtocolCode } from '../lost-answer.js'; export const retryable = retryableProtocolCode;",
       'ai/mcp/src',
     );
     expect(result.status, result.output).toBe(0);

@@ -22,11 +22,11 @@ import {
   type AdmissionDecision,
   type AdmissionFailure,
 } from '@stendar/client-protocol/installation';
+import type { ClientProtocolCredential } from '@stendar/client-protocol';
 import {
   createClientProtocolClient,
   createPinnedLocalIpcClientProtocolTransport,
-  type ClientProtocolCredential,
-} from '@stendar/client-protocol';
+} from '@stendar/client-wire';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {

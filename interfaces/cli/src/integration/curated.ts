@@ -61,7 +61,9 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
+import { openOperationClient } from '@stendar/operation-client';
 import { Cause, Effect, type Exit, type Scope } from 'effect';
+import { TurnedAway } from './checked-answers.js';
 import { phonePageSettings } from './phone-page-check.js';
 import {
   beginHumanAuthentication,
@@ -81,6 +83,8 @@ import {
   advising,
   checkState,
   InvocationOutcomeUnknown,
+  UnacceptedAnswer,
+  type ChangedOperation,
   beginChange,
   type ChangeInFlight,
   lookingUp,
@@ -233,6 +237,7 @@ import {
   text,
   unavailableDiscoveryResult,
   reportOutcomeUnknownEnvelope,
+  reportTurnedAway,
   writeCommandResults,
 } from './curated-support.js';
 import {
@@ -565,6 +570,38 @@ export const connectCuratedRuntime = (
     );
     let lastRequestId: string | undefined;
     let latestChange: ChangeInFlight | undefined;
+    const beginReportedChange = (changed: ChangedOperation, requestId: string): ChangeInFlight => {
+      const sent = beginChange(changed, (stopped) => {
+        if (sent !== latestChange) return;
+        reportOutcomeUnknownEnvelope(
+          runtime,
+          { lastRequestId: () => requestId },
+          stopped.unknown,
+          stopped,
+        );
+      });
+      latestChange = sent;
+      return sent;
+    };
+    const client = openOperationClient({
+      socketPath: endpoint.socketPath,
+      trustRecordPath: endpoint.trustRecordPath,
+      credentialFor: ({ method, body, requestId }) => {
+        lastRequestId = requestId;
+        return humanSessionCredential({
+          key,
+          runtimeInstanceId: session.runtimeInstanceId,
+          sessionId: session.sessionId,
+          method,
+          body,
+          requestId,
+        });
+      },
+      sending: ({ requestId, ...change }, outcome) => {
+        const sent = beginReportedChange(change, requestId);
+        void outcome.then(sent.settled);
+      },
+    });
     const reply: CuratedConnection['reply'] = async (operationId, input = {}, identity) => {
       const describeRequestId = `describe-${randomBytes(12).toString('hex')}`;
       lastRequestId = describeRequestId;
@@ -597,19 +634,7 @@ export const connectCuratedRuntime = (
             }),
       };
       const changed = changedOperation(operationId, described, identity?.idempotencyKey);
-      const sent: ChangeInFlight | undefined =
-        changed === undefined
-          ? undefined
-          : beginChange(changed, (stopped) => {
-              if (sent !== latestChange) return;
-              reportOutcomeUnknownEnvelope(
-                runtime,
-                { lastRequestId: () => requestId },
-                stopped.unknown,
-                stopped,
-              );
-            });
-      if (sent !== undefined) latestChange = sent;
+      const sent = changed === undefined ? undefined : beginReportedChange(changed, requestId);
       return openInstallationClient(
         endpoint,
         humanSessionCredential({
@@ -701,6 +726,7 @@ export const connectCuratedRuntime = (
         runtimeInstanceId: session.runtimeInstanceId,
       },
       lastRequestId: () => lastRequestId,
+      client,
       capabilities: () =>
         openInstallationClient(
           endpoint,
@@ -3065,8 +3091,14 @@ export const executeCuratedCommand = async (
             made,
             lookup,
             connection: connectionFailure,
+            statements,
             told,
           } = readFailure(squashed);
+          if (failure instanceof TurnedAway) {
+            const exitCode = reportTurnedAway(collecting, failure);
+            for (const statement of statements) runtime.stderr.write(`${statement}\n`);
+            return exitCode;
+          }
           const failed = (code: string, text: string): void => {
             output(collecting, {
               kind: 'command-failed',
@@ -3082,6 +3114,10 @@ export const executeCuratedCommand = async (
           if (connectionFailure !== undefined) {
             failed(connectionFailure.code, connectionFailure.text);
             return integrationExitCodes.connectionFailure;
+          }
+          if (failure instanceof UnacceptedAnswer) {
+            failed(failure.code, failure.explanation ?? 'malformed runtime response');
+            return integrationExitCodes.protocolError;
           }
           failed(
             'PROTOCOL_ERROR',

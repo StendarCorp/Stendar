@@ -24,7 +24,10 @@ import {
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
-import type { ControlChangeRequestV2 } from '@stendar/control/authority/control-changes';
+import {
+  proposesTheSameChange,
+  type ControlChangeRequestV2,
+} from '@stendar/control/authority/control-changes';
 import {
   CONTROL_CHANGE_DECIDE_OPERATION,
   controlChangeDecisionPrompt,
@@ -701,6 +704,93 @@ describe('control-change owner', () => {
       expect(read.kind === 'visible' ? read.request.proposal : read.kind).toStrictEqual(
         proposals.changePolicy,
       );
+    });
+  });
+
+  it('recognizes its own record of a request however the request spelled it, and no other record', async () => {
+    await withDatabase(async (harness) => {
+      await harness.installGlobalRoute();
+      const owner = m3Owner(harness);
+      const controls = {
+        kind: 'change_capability_controls',
+        bindingId: `con_${'0'.repeat(32)}`,
+        document: {
+          liveExecutionEnabled: true,
+          allowLiveTrading: true,
+          liveOrderTypes: ['limit', 'market'],
+          instruments: { kind: 'list', instrumentIds: ['BTC-USD', 'ETH-USD'] },
+          limits: {
+            perOrderNotional: { kind: 'unset' },
+            rollingNotional: { kind: 'unset' },
+            rollingOrderCount: { kind: 'unset' },
+          },
+          weakRecovery: 'refused',
+        },
+        expectedVersion: 0,
+      };
+      const asked = [
+        proposals.issueCredential,
+        {
+          ...proposals.issueCredential,
+          displayName: '  Writer ',
+          scopes: ['connections.read', 'books.read'],
+          expiresAt: '2026-12-31T18:00:00-06:00',
+        },
+        {
+          kind: 'issue_credential',
+          principalKind: 'automation',
+          displayName: 'Nightly',
+          scopes: ['books.read'],
+        },
+        proposals.changeCredentialScopes,
+        proposals.changeRouteManagementGrant,
+        proposals.standingForAgent,
+        proposals.changePolicy,
+        proposals.emergencyStop,
+        { ...proposals.emergencyStop, capability: 'resume' },
+        {
+          kind: 'change_valuation_settings',
+          setting: { asset: 'USDC', connectorId: 'coinbase-advanced-trade', enabled: true },
+          expectedVersion: 0,
+        },
+        controls,
+        {
+          ...controls,
+          document: { ...controls.document, weakRecovery: 'accepted', worstPriceMargin: '0.02' },
+        },
+      ];
+      const recorded: ControlChangeRequestV2['proposal'][] = [];
+      for (const [index, proposal] of asked.entries()) {
+        const request = await createAccepted(
+          owner,
+          harness.principal,
+          body(`idem-recognized-${index}`, proposal),
+        );
+        recorded.push(request.proposal);
+      }
+
+      expect(
+        asked.map((proposal) =>
+          recorded.map((record) => (proposesTheSameChange(proposal, record) ? 1 : 0)),
+        ),
+      ).toEqual(asked.map((_, row) => recorded.map((__, column) => (row === column ? 1 : 0))));
+
+      const completed = await createAccepted(
+        owner,
+        harness.principal,
+        body('idem-completed-margin', {
+          ...controls,
+          document: { ...controls.document, worstPriceMargin: '0.01' },
+        }),
+      );
+      expect(
+        [undefined, '0.01', '0.02'].map((worstPriceMargin) =>
+          proposesTheSameChange(
+            { ...controls, document: { ...controls.document, worstPriceMargin } },
+            completed.proposal,
+          ),
+        ),
+      ).toEqual([true, true, false]);
     });
   });
 

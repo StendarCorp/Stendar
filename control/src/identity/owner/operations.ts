@@ -136,12 +136,16 @@ const LIST_OUTPUT_BYTE_BUDGET = 240_000;
 const LIST_PAGE_LIMIT = 64;
 const LIST_CURSOR_WINDOW_MILLISECONDS = 10 * 60 * 1000;
 
-const contractFor = <Input, Output>(contract: {
+const contractFor = <
+  Input,
+  Output,
+  const Effect extends 'read' | 'mutation' | 'authority-change',
+>(contract: {
   readonly operationId: string;
   readonly description: string;
   readonly input: z.ZodType<Input>;
   readonly output: z.ZodType<Output>;
-  readonly stateEffect: 'read' | 'mutation' | 'authority-change';
+  readonly stateEffect: Effect;
   readonly authorityEffect: OperationContract['authorityEffect'];
   readonly access: ReturnType<typeof accessFor> | ReturnType<typeof agentAccessFor>;
   readonly outcomes: KindOutcomes<Output>;

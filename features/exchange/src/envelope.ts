@@ -111,7 +111,10 @@ export const exchangeOrderType = z.enum([
 export const exchangeInstrumentId = ({
   baseAsset,
   quoteAsset,
-}: Pick<ExchangeEnvelopeV2, 'baseAsset' | 'quoteAsset'>): string => `${baseAsset}-${quoteAsset}`;
+}: {
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+}): string => `${baseAsset}-${quoteAsset}`;
 
 export const exchangePriceBound = (envelope: ExchangeEnvelopeV2): Decimal =>
   envelope.orderType === 'limit' ? envelope.limitPrice : envelope.worstPrice;

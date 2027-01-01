@@ -12,6 +12,7 @@ import { registerActionsCommands } from '../src/integration/curated-actions.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 
@@ -47,6 +48,7 @@ const connection = (
   invoke: CuratedConnection['invoke'],
   overrides: Partial<CuratedConnection> = {},
 ): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => ({
@@ -404,5 +406,5 @@ outcomeUnknownCases(
       writeKeys: daemon.writeKeys,
     };
   },
-  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+  { through: 'the-older-calls', firstRow: 'one-test-like-the-rest' },
 );

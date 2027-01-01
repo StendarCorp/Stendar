@@ -4,7 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DurableRecordReferenceSchema } from '@stendar/control/contracts/domain-envelopes';
-import { createClientProtocolClient } from '@stendar/client-protocol';
+import { createClientProtocolClient } from '@stendar/client-wire';
 import {
   FixtureDurableAcceptanceSchema,
   fixtureDurableOperation,

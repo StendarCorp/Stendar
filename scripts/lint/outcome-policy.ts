@@ -4,15 +4,7 @@ import {
   ownerModulesSchema,
   repositoryPath,
 } from './owner-modules.ts';
-import {
-  firstOption,
-  isJsonObject,
-  stringArray,
-  type Context,
-  type Node,
-  type Plugin,
-  type SourceCode,
-} from './plugin-api.ts';
+import { firstOption, stringArray, type Node, type Plugin, type SourceCode } from './plugin-api.ts';
 import { conditionalRepeatAdvice } from './rerun-advice.ts';
 import { binding, memberName, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
 
@@ -113,28 +105,6 @@ const ownerOnlyImports = (settlers: readonly string[]): ReadonlyMap<string, Read
     ['@stendar/control/resources/termination', new Set(['beginStateChange'])],
   ]);
 
-const ownerList = { type: 'array', items: { type: 'string' }, uniqueItems: true } as const;
-
-const settlingOwnerSchema = [
-  {
-    type: 'object',
-    properties: {
-      owners: ownerList,
-      settlers: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: { module: { type: 'string' }, names: ownerList },
-          required: ['module', 'names'],
-          additionalProperties: false,
-        },
-      },
-    },
-    required: ['owners'],
-    additionalProperties: false,
-  },
-] as const;
-
 const changeOwnerSchema = [
   {
     type: 'object',
@@ -187,21 +157,7 @@ function membershipCall(node: Node | null | undefined): boolean {
   );
 }
 
-interface Settler {
-  readonly module: string;
-  readonly names: readonly string[];
-}
-
-function configuredSettlers(context: Context): readonly Settler[] {
-  const settlers = firstOption(context)?.settlers;
-  return (Array.isArray(settlers) ? settlers : []).flatMap((settler): readonly Settler[] => {
-    if (!isJsonObject(settler) || typeof settler.module !== 'string') return [];
-    return [{ module: settler.module, names: stringArray(settler.names) ?? [] }];
-  });
-}
-
-function settlesStateChange(callee: Node, context: Context): boolean {
-  const { sourceCode } = context;
+function settlesStateChange(callee: Node, sourceCode: SourceCode): boolean {
   const current = unwrapped(callee);
   if (current?.type !== 'Identifier') return false;
   const definition = binding(current, sourceCode)?.defs[0];
@@ -211,23 +167,19 @@ function settlesStateChange(callee: Node, context: Context): boolean {
     definition.parent?.type !== 'ImportDeclaration'
   )
     return false;
-  const from = definition.parent.source.value;
-  const imported = String(nameOrValue(definition.node.imported));
-  if (from === '@stendar/client-protocol') return imported === 'settleStateChange';
-  if (typeof from !== 'string') return false;
-  const path = importedModulePath(from, context.filename);
-  return configuredSettlers(context).some(
-    (settler) => settler.module === path && settler.names.includes(imported),
+  return (
+    definition.parent.source.value === clientProtocol &&
+    String(nameOrValue(definition.node.imported)) === 'settleStateChange'
   );
 }
 
-function insideSettledAttempt(node: Node, context: Context): boolean {
+function insideSettledAttempt(node: Node, sourceCode: SourceCode): boolean {
   let child = node;
   for (let current: Node | null = node.parent; current; current = current.parent) {
     if (
       current.type === 'CallExpression' &&
       current.arguments[0] === child &&
-      settlesStateChange(current.callee, context)
+      settlesStateChange(current.callee, sourceCode)
     )
       return true;
     child = current;
@@ -264,9 +216,9 @@ const plugin: Plugin = {
     'invoke-through-state-change': {
       meta: {
         type: 'problem',
-        schema: settlingOwnerSchema,
+        schema: ownerModulesSchema,
         messages: {
-          raw: 'Found an operation invoke outside settleStateChange. A lost answer to it can only surface as a thrown error, so a command can ignore it. In the CLI call changeState from interfaces/cli/src/integration/curated-support.ts; in the MCP server wrap the invoke in sendChange or settleRead from ai/mcp/src/lost-answer.ts; elsewhere wrap it in settleStateChange from @stendar/client-protocol. Read the result with matchStateChange. Handle succeeded, refused and outcomeUnknown; a suppression comment is not the fix.',
+          raw: 'Found an operation invoke outside settleStateChange. A lost answer to it can only surface as a thrown error, so a command can ignore it. In the CLI call changeState from interfaces/cli/src/integration/curated-support.ts; in the MCP server call read or change on the OperationClient from @stendar/operation-client, which settles the answer itself; elsewhere wrap it in settleStateChange from @stendar/client-protocol. Read the result with matchStateChange. Handle succeeded, refused and outcomeUnknown; a suppression comment is not the fix.',
         },
       },
       create(context) {
@@ -277,7 +229,7 @@ const plugin: Plugin = {
             if (
               namesInvoke(node.property, node.computed, sourceCode) &&
               invokedMember(node) &&
-              !insideSettledAttempt(node, context)
+              !insideSettledAttempt(node, sourceCode)
             )
               context.report({ node, messageId: 'raw' });
           },
@@ -285,7 +237,7 @@ const plugin: Plugin = {
             if (
               node.parent.type === 'ObjectPattern' &&
               namesInvoke(node.key, node.computed, sourceCode) &&
-              !insideSettledAttempt(node, context)
+              !insideSettledAttempt(node, sourceCode)
             )
               context.report({ node, messageId: 'raw' });
           },
@@ -372,7 +324,7 @@ const plugin: Plugin = {
         schema: changeOwnerSchema,
         messages: {
           local:
-            'Found {{what}} outside the module that begins a change. A failure is uncertain only when a change began sending; a failed lookup before it, such as a describe, changed nothing. In the CLI, begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with daemonRefusal or notSentByClient. In the MCP server, send the change with sendChange and settle a read with settleRead from ai/mcp/src/lost-answer.ts; a suppression comment is not the fix.',
+            'Found {{what}} outside the module that begins a change. A failure is uncertain only when a change began sending; a failed lookup before it, such as a describe, changed nothing. In the CLI, begin the change with beginChange from interfaces/cli/src/integration/outcome-unknown.ts and classify its failure with lostAfter, read any other failure with lostAnswerOf, which finds only an InvocationOutcomeUnknown that a change raised, and test for a refused or unsent request with daemonRefusal or notSentByClient. In the MCP server, call read or change on the OperationClient from @stendar/operation-client and read its outcome-unknown, unreadable and not-sent results; a suppression comment is not the fix.',
         },
       },
       create(context) {

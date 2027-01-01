@@ -1,19 +1,6 @@
 import type { CapabilityActivationRecord } from '@stendar/control/contracts/assembly';
-import type {
-  DoctorCauseRow,
-  DoctorPartObservation,
-  DoctorPartSource,
-} from '@stendar/control/doctor';
-
-const familyRow = (cause: string): DoctorCauseRow => ({
-  partKind: 'capability_family',
-  cause,
-  needsAction: false,
-  step: null,
-  agent: { kind: 'any' },
-});
-
-const rows = [familyRow('family_active'), familyRow('family_unavailable')];
+import type { DoctorPartObservation, DoctorPartSource } from '@stendar/control/doctor';
+import { doctorParts } from '@stendar/control/doctor/parts';
 
 const observations = (
   activations: readonly CapabilityActivationRecord[],
@@ -36,7 +23,6 @@ const observations = (
 export const makeDoctorCapabilityParts = (input: {
   readonly activations: readonly CapabilityActivationRecord[];
 }): DoctorPartSource => ({
-  rows,
-  notShown: { capability_family: null },
+  ...doctorParts.capabilities,
   read: () => Promise.resolve(observations(input.activations)),
 });

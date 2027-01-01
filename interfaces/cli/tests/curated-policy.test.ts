@@ -23,6 +23,7 @@ import {
 import { matching } from '../../../tests/matchers.js';
 import { requestedByAgent } from './request-requester-fixture.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const requestId = `ccr_${'d'.repeat(32)}`;
 const revisionDigest = 'd'.repeat(64);
@@ -61,6 +62,7 @@ const capture = () => {
 };
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {
@@ -495,5 +497,5 @@ outcomeUnknownCases(
     const result = await run(row.argv, connection(daemon.invoke));
     return { ...result, writeKeys: daemon.writeKeys };
   },
-  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+  { through: 'the-older-calls', firstRow: 'one-test-like-the-rest' },
 );

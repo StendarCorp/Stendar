@@ -50,7 +50,21 @@ import {
   unreadableProfileRecordText,
   type InstallationLayoutRefusal,
 } from '@stendar/control/lifecycle';
+import {
+  isAnswered,
+  type AnyContract,
+  type Asked,
+  type ClientOperation,
+  type ReadContract,
+} from '@stendar/operation-client';
 import { Effect } from 'effect';
+import {
+  readAnswer,
+  type CheckedAnswer,
+  type CheckedConnection,
+  type Turned,
+  type TurnedAway,
+} from './checked-answers.js';
 import {
   generatedRequestId,
   integrationExitCodes,
@@ -107,7 +121,7 @@ type InvokeArguments = readonly [
 
 export type RuntimeReply = InvocationResult | UnavailableDiscoveryResult;
 
-export interface CuratedConnection {
+export interface CuratedConnection extends CheckedConnection {
   readonly session: CuratedSession;
   readonly lastRequestId: () => string | undefined;
   readonly capabilities: () => Promise<unknown>;
@@ -360,6 +374,54 @@ export const validatedRefusal = (
   return (
     parsed.success && invocationOutcome(contract.resultOutcomes, parsed.data).kind === 'refused'
   );
+};
+
+export const presentAnswer = <Contract extends AnyContract>(
+  runtime: CuratedOutput,
+  { kind, answer }: CheckedAnswer<Contract>,
+): number => {
+  if (!isAnswered(answer) || containsSecretField(answer.output)) return malformed(runtime);
+  output(runtime, answer.output);
+  return kind === 'succeeded' ? integrationExitCodes.success : integrationExitCodes.rejection;
+};
+
+export const presentedRead = <Contract extends ReadContract>(
+  runtime: CuratedOutput,
+  connection: CheckedConnection,
+  operation: ClientOperation<Contract>,
+  asked: Asked<Contract>,
+): Effect.Effect<number, unknown> =>
+  readAnswer(connection, operation, asked).pipe(
+    Effect.map((answered) => presentAnswer(runtime, answered)),
+  );
+
+export const reportTurnedAway = (runtime: CuratedOutput, { turned }: TurnedAway): number => {
+  const refusal = refusalOf(turned);
+  output(runtime, refusal.result);
+  for (const line of refusalLines(refusal)) runtime.stderr.write(`${line}\n`);
+  return integrationExitCodes.rejection;
+};
+
+const refusalOf = (turned: Turned): RuntimeRefusal => {
+  if (turned.kind === 'unavailable') {
+    const { operationId, described } = turned;
+    const result: UnavailableDiscoveryResult = {
+      kind: 'operation-unavailable',
+      operationId,
+      ...(described === undefined
+        ? {}
+        : { restoringUnit: described.restoringUnit, blocker: described.blocker }),
+    };
+    return { kind: 'unavailable', result };
+  }
+  const { rejection } = turned;
+  return rejection.kind === 'disclosure-failure'
+    ? {
+        kind: 'disclosure-failed',
+        result: rejection,
+        diagnosticReference: rejection.diagnosticReference,
+      }
+    : { kind: 'rejected', result: rejection, rejection };
 };
 
 export const contractExitCode = (contract: OutcomeContract, value: unknown): number => {

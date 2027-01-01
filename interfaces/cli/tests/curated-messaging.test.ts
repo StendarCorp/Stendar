@@ -51,6 +51,7 @@ import {
 } from '../src/integration/curated-messaging.js';
 import { matching } from '../../../tests/matchers.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const channelId = `mch_${'c'.repeat(32)}`;
 const startCode = 'AbCdEfGhIjKlMnOpQrStUv';
@@ -282,6 +283,7 @@ const messagingWorld = (options: {
   const connection: MessagingConnection = {
     session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
     lastRequestId: () => options.lastRequestId ?? lastSent,
+    client: unusedClient,
     capabilities: async () => ({ kind: 'capabilities' }),
     beginFreshChallenge: async (operation, materialVersions) => {
       world.challenges.push({ operation, materialVersions });

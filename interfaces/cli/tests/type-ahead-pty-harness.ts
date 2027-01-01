@@ -18,6 +18,7 @@ import {
 } from './pty-driver.ts';
 import { requestedByAgent, requestedByHuman } from './request-requester-fixture.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 harnessLoaded();
 
@@ -157,6 +158,7 @@ if (streamed) {
 const operations: string[] = [];
 
 const connection: CuratedConnection = {
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke: async (operationId) => {
     operations.push(operationId);

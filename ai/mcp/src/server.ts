@@ -7,17 +7,13 @@ import {
   ClientProtocolError,
   ClientProtocolTransportNotSent,
   ClientProtocolTransportUncertain,
-  matchStateChange,
   RecoveryRequestSchema,
   ScopedOperationSchema,
   WaitRequestSchema,
   type Capabilities,
-  type ClientProtocolClient,
-  type InvocationResult,
   type RecoveryResult,
 } from '@stendar/client-protocol';
 import {
-  createInstallationClient,
   daemonRunStates,
   isWsl,
   ownRuntimeLockMarker,
@@ -40,14 +36,10 @@ import {
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
 import { ownerAssociationOfferAcceptContract } from '@stendar/control/identity/owner/operations';
-import {
-  invocationOutcome,
-  rejectionChangedNothing,
-  OperationLifecycleSchema,
-  recoversByIdempotencyKey,
-  type KeyRecoveryLifecycle,
-  type OperationContract as ControlOperationContract,
-  type OperationLifecycle,
+import type {
+  KeyRecoveryLifecycle,
+  OperationContract as ControlOperationContract,
+  OperationLifecycle,
 } from '@stendar/control/contracts';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
@@ -60,15 +52,34 @@ import {
   OperationIdSchema,
   RecordVersionSchema,
   SafePrincipalSummarySchema,
+  type DisclosureFailure,
   type InvocationRejected,
   type OperationReference,
 } from '@stendar/control/contracts/domain-envelopes';
 import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
-import { identitySelfReadContract } from '@stendar/control/identity/operations';
 import { agentConfigDirectory } from '@stendar/control/lifecycle';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { ResourceUnavailable } from '@stendar/control/resources';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
+import {
+  mismatchOf,
+  openOperationClient,
+  OperationDescriptions,
+  type AnswerFault,
+  type AnyContract,
+  type Asked,
+  type ChangeContract,
+  type ClientOperation,
+  type InstallationOperationClientOptions,
+  type OperationClient,
+  type OutcomeUnknown,
+  type OutputOf,
+  type ReadContract,
+  type ReadResult,
+  type StoppedBeforeSend,
+} from '@stendar/operation-client';
+import { queryByName } from '@stendar/operation-client/by-name';
+import { operations } from '@stendar/operation-client/operations';
 import { z } from 'zod';
 
 import { ownAccountHome } from './account-home.js';
@@ -84,10 +95,8 @@ import {
   cardChoice,
   type CardChoice,
   cardHost,
-  type CardInvocation,
   type CardOutcome,
   CardOutcomeSchema,
-  type CardRelay,
   cardRequest,
   type CardShown,
   type CardState,
@@ -106,7 +115,7 @@ import {
   readAgentCredential,
   type CredentialName,
 } from './credential.js';
-import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
+import { retryableProtocolCode } from './lost-answer.js';
 import {
   EMERGENCY_STOP_EFFECT,
   EMERGENCY_STOP_TOOL,
@@ -120,9 +129,7 @@ import type { MaxToolInputElements } from './tool-input-limit.js';
 import type { ToolListing } from './tool-listing.js';
 import { registerTools } from './tool-registration.js';
 
-export type InstallationConnector = (
-  input: Parameters<typeof createInstallationClient>[0],
-) => ClientProtocolClient;
+export type InstallationConnector = (input: InstallationOperationClientOptions) => OperationClient;
 
 interface MCPServerHost extends DaemonRunHost {
   readonly kernelRelease: () => string;
@@ -256,11 +263,14 @@ const BlockerErrorSchema = z.union([
     .strict(),
 ]);
 
+const mismatchFields = { message: z.string().optional() };
+
 const RejectionErrorSchema = z
   .object({
     code: InvocationRejectedSchema.shape.code,
     retryable: z.boolean(),
     fieldIssues: InvocationRejectedSchema.shape.fieldIssues,
+    ...mismatchFields,
   })
   .strict();
 
@@ -478,6 +488,7 @@ const keyedLostSchema = (advice: KeyAdvice) =>
           retryable: z.literal(true),
           requestId: RecoveryRequestSchema.shape.requestId,
           idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
+          ...mismatchFields,
         })
         .strict(),
       next: checkSchema(z.literal(lostCheckGuidance(advice))),
@@ -487,7 +498,13 @@ const keyedLostSchema = (advice: KeyAdvice) =>
 const UnkeyedLostSchema = z
   .object({
     outcome: z.literal('lost'),
-    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(false) }).strict(),
+    error: z
+      .object({
+        code: z.literal('response_lost'),
+        retryable: z.literal(false),
+        ...mismatchFields,
+      })
+      .strict(),
     next: z.null(),
   })
   .strict();
@@ -495,7 +512,13 @@ const UnkeyedLostSchema = z
 const RepeatableLostSchema = z
   .object({
     outcome: z.literal('lost'),
-    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(true) }).strict(),
+    error: z
+      .object({
+        code: z.literal('response_lost'),
+        retryable: z.literal(true),
+        ...mismatchFields,
+      })
+      .strict(),
     next: z.null(),
   })
   .strict();
@@ -1034,80 +1057,12 @@ type Read<T> =
   | { readonly kind: 'read'; readonly value: T }
   | { readonly kind: 'stopped'; readonly failure: Failure };
 
-const DescribedRecoverySchema = z
-  .object({
-    lifecycle: z.object({ recovery: OperationLifecycleSchema.shape.recovery }).loose(),
-  })
-  .loose();
-
-interface DescribedOperation {
-  readonly contract: OperationReference;
-  readonly recoverable: boolean;
-}
-
-interface DescribedContracts {
-  catalogRevision: string | undefined;
-  readonly contracts: Map<string, DescribedOperation>;
-}
-
 interface ReadSession {
   readonly tool: ToolName;
-  readonly client: ClientProtocolClient;
-  readonly described: DescribedContracts;
-  readonly catalogRevision: string;
+  readonly client: OperationClient;
 }
 
 const stopped = (failure: Failure) => ({ kind: 'stopped', failure }) as const;
-
-const openSession = async (
-  tool: ToolName,
-  client: ClientProtocolClient,
-  described: DescribedContracts,
-) => {
-  const capabilities = await client.capabilities();
-  if (described.catalogRevision !== capabilities.catalogRevision) {
-    described.catalogRevision = capabilities.catalogRevision;
-    described.contracts.clear();
-  }
-  const session: ReadSession = {
-    tool,
-    client,
-    described,
-    catalogRevision: capabilities.catalogRevision,
-  };
-  return { capabilities, session };
-};
-
-type Description =
-  | ({ readonly kind: 'described' } & DescribedOperation)
-  | { readonly kind: 'undescribed' };
-
-const describedContract = async (
-  session: ReadSession,
-  operationId: OperationReference['operationId'],
-): Promise<Description> => {
-  const { described } = session;
-  const cacheMatchesSession = () => described.catalogRevision === session.catalogRevision;
-  const cached = cacheMatchesSession() ? described.contracts.get(operationId) : undefined;
-  if (cached !== undefined) return { kind: 'described', ...cached };
-  const description = await session.client.describe(operationId);
-  if (description.kind !== 'operation-described') return { kind: 'undescribed' };
-  const artifact = DescribedRecoverySchema.safeParse(description.artifact);
-  if (!artifact.success) {
-    throw new ClientProtocolError({
-      status: 200,
-      code: 'MALFORMED_RESPONSE',
-      message: 'described contract has no lifecycle recovery',
-      cause: artifact.error,
-    });
-  }
-  const operation = {
-    contract: description.contract,
-    recoverable: recoversByIdempotencyKey(artifact.data.lifecycle),
-  };
-  if (cacheMatchesSession()) described.contracts.set(operationId, operation);
-  return { kind: 'described', ...operation };
-};
 
 const rejectionError = (rejection: InvocationRejected): RejectionError => ({
   code: rejection.code,
@@ -1115,61 +1070,81 @@ const rejectionError = (rejection: InvocationRejected): RejectionError => ({
   fieldIssues: rejection.fieldIssues,
 });
 
-const invocationRejection = (
-  session: ReadSession,
-  operationId: OperationReference['operationId'],
-  rejection: InvocationRejected,
+const invocationFailure = (
+  tool: ToolName,
+  rejection: InvocationRejected | DisclosureFailure,
 ): Failure => {
+  if (rejection.kind === 'disclosure-failure') {
+    return rejected({ code: rejection.code, retryable: false, fieldIssues: [] }, null);
+  }
   const refresh = rejection.nextActions.some((action) => action.kind === 'refresh-contract');
-  if (refresh) session.described.contracts.delete(operationId);
+  return rejected(rejectionError(rejection), refresh ? { kind: 'refresh-contract', tool } : null);
+};
+
+const operationUnavailable = rejected(
+  { code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] },
+  null,
+);
+
+const unreadableAnswer = (operationId: string, fault: AnswerFault): Failure => {
+  if (fault.kind === 'lost') throw fault.cause;
+  const message = mismatchOf(operationId, fault);
   return rejected(
-    rejectionError(rejection),
-    refresh ? { kind: 'refresh-contract', tool: session.tool } : null,
+    message === undefined
+      ? { code: 'ANSWER_UNREADABLE', retryable: false, fieldIssues: [] }
+      : { code: 'VERSIONS_DIFFER', retryable: false, fieldIssues: [], message },
+    null,
   );
 };
 
-const invocationFailure = (
-  session: ReadSession,
-  operationId: OperationReference['operationId'],
-  result: Exclude<InvocationResult, { readonly kind: 'normalized-result' }>,
-): Failure =>
-  result.kind === 'disclosure-failure'
-    ? rejected({ code: result.code, retryable: false, fieldIssues: [] }, null)
-    : invocationRejection(session, operationId, result);
+type Unanswered = Exclude<
+  ReadResult<AnyContract>,
+  { readonly kind: 'succeeded' | 'refused' | 'unavailable' | 'unreadable' }
+>;
 
-const readOperation = async <T>(
-  session: ReadSession,
-  contract: OperationContract<T>,
-): Promise<Read<T>> => {
-  const description = await describedContract(session, contract.operationId);
-  if (description.kind === 'undescribed') {
-    return stopped(
-      rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null),
-    );
+const unansweredCall = (tool: ToolName, result: Unanswered): Failure => {
+  switch (result.kind) {
+    case 'rejected':
+      return invocationFailure(tool, result.rejection);
+    case 'denied':
+      throw result.refusal;
+    case 'not-sent':
+      if (result.because.kind === 'versions-differ') {
+        return unreadableAnswer(result.operationId, result.because);
+      }
+      throw result.because.cause;
   }
-  const change = await settleRead(() =>
-    session.client.invoke({ operation: description.contract, input: {} }),
-  );
-  return matchStateChange(change, {
-    succeeded: (result): Read<T> =>
-      result.kind === 'normalized-result'
-        ? { kind: 'read', value: contract.output.parse(result.output) }
-        : stopped(invocationFailure(session, contract.operationId, result)),
-    refused: (refusal) => {
-      throw refusal;
-    },
-    outcomeUnknown: (unknown) => unknown,
-  });
+};
+
+const readOperation = async <Contract extends ReadContract>(
+  session: ReadSession,
+  operation: ClientOperation<Contract>,
+  asked: Asked<Contract>,
+): Promise<Read<OutputOf<Contract>>> => {
+  const result = await session.client.read(operation, asked);
+  switch (result.kind) {
+    case 'succeeded':
+    case 'refused':
+      return { kind: 'read', value: result.answer.output };
+    case 'unavailable':
+      return stopped(operationUnavailable);
+    case 'unreadable':
+      return stopped(unreadableAnswer(result.operationId, result.fault));
+    case 'rejected':
+    case 'denied':
+    case 'not-sent':
+      return stopped(unansweredCall(session.tool, result));
+  }
 };
 
 const reportCapabilities = async (
-  client: ClientProtocolClient,
-  described: DescribedContracts,
+  client: OperationClient,
 ): Promise<z.infer<typeof CapabilitiesSucceededSchema> | Failure> => {
-  const { capabilities, session } = await openSession(CAPABILITIES_TOOL, client, described);
-  const self = await readOperation(session, identitySelfReadContract);
+  const session = { tool: CAPABILITIES_TOOL, client } as const;
+  const capabilities = await client.capabilities();
+  const self = await readOperation(session, operations.identity.readSelf, {});
   if (self.kind === 'stopped') return self.failure;
-  const status = await readOperation(session, lifecycleStatusContract);
+  const status = await readOperation(session, operations.lifecycle.readStatus, {});
   if (status.kind === 'stopped') return status.failure;
   return {
     outcome: 'succeeded',
@@ -1250,22 +1225,17 @@ const unrecoverableKind = (operationId: OperationReference['operationId']): Fail
     null,
   );
 
-const renameQueryKindIssues = (result: InvocationResult): InvocationResult =>
-  result.kind === 'invocation-rejected'
-    ? {
-        ...result,
-        fieldIssues: result.fieldIssues.map((issue) =>
-          issue.path[0] === 'queryKind'
-            ? { ...issue, path: ['kind', ...issue.path.slice(1)] }
-            : issue,
-        ),
-      }
-    : result;
+const renameQueryKindIssues = (rejection: InvocationRejected): InvocationRejected => ({
+  ...rejection,
+  fieldIssues: rejection.fieldIssues.map((issue) =>
+    issue.path[0] === 'queryKind' ? { ...issue, path: ['kind', ...issue.path.slice(1)] } : issue,
+  ),
+});
 
 type QuerySucceeded = z.infer<typeof QuerySucceededSchema>;
 
 const awaitRecord = async (input: {
-  readonly client: ClientProtocolClient;
+  readonly client: OperationClient;
   readonly wait: NonNullable<QueryInput['wait']>;
   readonly maximumWaitMs: number;
   readonly requestId: string;
@@ -1348,20 +1318,39 @@ const recoveredByKey = (input: {
   };
 };
 
+const describedKind = async (client: OperationClient, operationId: string) => {
+  const description = await client.describe(operationId);
+  switch (description.kind) {
+    case 'described':
+      return description;
+    case 'unavailable':
+      return stopped(unknownQueryKind);
+    case 'not-sent':
+      return stopped(unansweredCall(QUERY_TOOL, description));
+  }
+};
+
+const malformedRecovery = (operationId: string): ClientProtocolError =>
+  new ClientProtocolError({
+    status: 200,
+    code: 'MALFORMED_RESPONSE',
+    message: `the daemon described no readable recovery for ${operationId}`,
+  });
+
 const runQuery = async (
-  client: ClientProtocolClient,
-  described: DescribedContracts,
+  client: OperationClient,
   input: QueryInput,
   now: () => Date,
 ): Promise<QuerySucceeded | Failure> => {
-  const { capabilities, session } = await openSession(QUERY_TOOL, client, described);
-  const description = await describedContract(session, input.kind);
-  if (description.kind === 'undescribed') return unknownQueryKind;
+  const capabilities = await client.capabilities();
+  const description = await describedKind(client, input.kind);
+  if (description.kind === 'stopped') return description.failure;
   const requestId = randomUUID();
   if (input.recover !== undefined) {
-    if (!description.recoverable) return unrecoverableKind(input.kind);
+    if (description.recovery === 'unreadable') throw malformedRecovery(input.kind);
+    if (description.recovery === 'none') return unrecoverableKind(input.kind);
     if (!capabilities.facilities.includes('recover')) {
-      return rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null);
+      return operationUnavailable;
     }
     return recoveredByKey({
       operationId: input.kind,
@@ -1385,66 +1374,79 @@ const runQuery = async (
           now,
         });
   if (observed.kind === 'invocation-rejected') return rejected(rejectionError(observed), null);
-  const result = renameQueryKindIssues(
-    await client.query({
-      queryKind: input.kind,
-      contractVersion: description.contract.contractVersion,
-      contractDigest: description.contract.contractDigest,
-      arguments: input.arguments,
-      requestId,
-    }),
-  );
-  if (result.kind !== 'normalized-result') return invocationFailure(session, input.kind, result);
-  return {
-    outcome: 'succeeded',
-    result: QueryOutputSchema.parse(result.output),
-    wait: observed.wait,
-    continuation: observed.continuation,
-    next: null,
-  };
+  const { contractVersion, contractDigest } = description.reference;
+  const result = await queryByName(client, {
+    queryKind: input.kind,
+    contractVersion,
+    contractDigest,
+    arguments: input.arguments,
+    requestId,
+  });
+  switch (result.kind) {
+    case 'succeeded':
+    case 'refused':
+      return {
+        outcome: 'succeeded',
+        result: QueryOutputSchema.parse(result.answer.output),
+        wait: observed.wait,
+        continuation: observed.continuation,
+        next: null,
+      };
+    case 'rejected':
+      return invocationFailure(
+        QUERY_TOOL,
+        result.rejection.kind === 'invocation-rejected'
+          ? renameQueryKindIssues(result.rejection)
+          : result.rejection,
+      );
+    case 'unavailable':
+      return unknownQueryKind;
+    case 'unreadable':
+      return unreadableAnswer(result.operationId, result.fault);
+    case 'denied':
+    case 'not-sent':
+      return unansweredCall(QUERY_TOOL, result);
+  }
 };
 
 type Lost = z.infer<ReturnType<typeof keyedLostSchema>>;
 type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
 type RepeatableLost = z.infer<typeof RepeatableLostSchema>;
 type Unavailable = z.infer<typeof UnavailableSchema>;
+type Blocked = NonNullable<
+  Extract<StoppedBeforeSend, { readonly kind: 'unavailable' }>['described']
+>;
+type LostReason = Pick<Lost['error'], 'message'>;
+
+const unavailableUntil = ({ restoringUnit, blocker }: Blocked): Unavailable | null => {
+  if (blocker === null) return null;
+  const { code, retryable, message } = blocker;
+  return {
+    outcome: 'unavailable',
+    error: { code, retryable, message, restoringUnit },
+    next: null,
+  };
+};
 
 const unavailableOperation = (
   capabilities: Capabilities,
   operationId: OperationReference['operationId'],
 ): Unavailable | null => {
   const scoped = scopedOperation(capabilities, operationId);
-  if (scoped?.availability !== 'unavailable' || scoped.blocker === null) return null;
-  const { code, retryable, message } = scoped.blocker;
-  return {
-    outcome: 'unavailable',
-    error: { code, retryable, message, restoringUnit: scoped.restoringUnit },
-    next: null,
-  };
+  return scoped?.availability === 'unavailable' ? unavailableUntil(scoped) : null;
 };
 
-const mayHaveChanged = (
-  result: Exclude<InvocationResult, { readonly kind: 'normalized-result' }>,
-): boolean => {
-  switch (result.kind) {
-    case 'disclosure-failure':
-      return true;
-    case 'invocation-rejected':
-      return !rejectionChangedNothing(result.code);
-  }
-};
-
-const unkeyedResponseLost: UnkeyedLost = {
+const unkeyedResponseLost = (reason: LostReason): UnkeyedLost => ({
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: false },
+  error: { code: 'response_lost', retryable: false, ...reason },
   next: null,
-};
+});
 
-const repeatableResponseLost: RepeatableLost = {
+const repeatableResponseLost = (reason: LostReason): RepeatableLost => ({
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: true },
+  error: { code: 'response_lost', retryable: true, ...reason },
   next: null,
-};
+});
 
 interface LostCheck {
   readonly arguments: LostCheckArguments;
@@ -1455,6 +1457,7 @@ const responseLost = (input: {
   readonly requestId: string;
   readonly idempotencyKey: string;
   readonly check: LostCheck;
+  readonly reason: LostReason;
 }): Lost => ({
   outcome: 'lost',
   error: {
@@ -1462,6 +1465,7 @@ const responseLost = (input: {
     retryable: true,
     requestId: input.requestId,
     idempotencyKey: input.idempotencyKey,
+    ...input.reason,
   },
   next: { kind: 'check', tool: QUERY_TOOL, ...input.check },
 });
@@ -1563,35 +1567,8 @@ const emergencyStopRefusedNext = (
 
 interface DurableContract {
   readonly operationId: OperationReference['operationId'];
-  readonly input: z.ZodType<{ readonly idempotencyKey: string }>;
   readonly lifecycle: Pick<OperationLifecycle, 'recovery'>;
 }
-
-type Invocation =
-  | { readonly kind: 'unkeyed'; readonly input: unknown }
-  | { readonly kind: 'repeatable'; readonly input: unknown }
-  | {
-      readonly kind: 'keyed';
-      readonly input: unknown;
-      readonly idempotencyKey: string;
-      readonly lostCheck: LostCheck;
-    };
-
-const durableInvocation =
-  (call: KeyedCall, input: object) =>
-  (requestId: string): Invocation => {
-    const parsed = call.contract.input.parse({ ...input, callerRequestId: requestId });
-    const { idempotencyKey } = parsed;
-    return {
-      kind: 'keyed',
-      input: parsed,
-      idempotencyKey,
-      lostCheck: {
-        arguments: call.check ?? { kind: call.contract.operationId, recover: { idempotencyKey } },
-        guidance: lostCheckGuidance(call),
-      },
-    };
-  };
 
 type OperationRun<Output> =
   | { readonly outcome: 'succeeded'; readonly result: Output; readonly next: NextStep | null }
@@ -1602,77 +1579,87 @@ type OperationRun<Output> =
   | UnkeyedLost
   | RepeatableLost;
 
-const runOperation = async <Output extends KindedOutput>(request: {
-  readonly tool: ToolName;
-  readonly client: ClientProtocolClient;
-  readonly described: DescribedContracts;
-  readonly contract: OperationContract<Output>;
-  readonly invocation: (requestId: string) => Invocation;
-  readonly next: (output: Output) => NextStep | null;
-  readonly refusedNext?: (output: Output) => CheckStep | null;
-}): Promise<OperationRun<Output>> => {
-  const { capabilities, session } = await openSession(
-    request.tool,
-    request.client,
-    request.described,
-  );
-  const { operationId } = request.contract;
-  const unavailable = unavailableOperation(capabilities, operationId);
-  if (unavailable !== null) return unavailable;
-  const description = await describedContract(session, operationId);
-  if (description.kind === 'undescribed') {
-    return rejected({ code: 'OPERATION_UNAVAILABLE', retryable: false, fieldIssues: [] }, null);
-  }
-  const requestId = randomUUID();
-  const invocation = request.invocation(requestId);
-  const lost =
-    invocation.kind === 'unkeyed'
-      ? unkeyedResponseLost
-      : invocation.kind === 'repeatable'
-        ? repeatableResponseLost
-        : responseLost({
-            requestId,
-            idempotencyKey: invocation.idempotencyKey,
-            check: invocation.lostCheck,
-          });
-  const change = await sendChange(async () => {
-    const result = await request.client.invoke({
-      operation: description.contract,
+type LostAnswer = Lost | UnkeyedLost | RepeatableLost;
+
+const keyedLost =
+  (call: KeyedCall) =>
+  ({ requestId, idempotencyKey, operationId }: OutcomeUnknown, reason: LostReason): Lost => {
+    if (idempotencyKey === undefined) throw new TypeError(`${operationId} was sent without a key`);
+    return responseLost({
       requestId,
-      input: invocation.input,
-      ...(invocation.kind === 'keyed' ? { idempotencyKey: invocation.idempotencyKey } : {}),
+      idempotencyKey,
+      check: {
+        arguments: call.check ?? { kind: call.contract.operationId, recover: { idempotencyKey } },
+        guidance: lostCheckGuidance(call),
+      },
+      reason,
     });
-    return result.kind === 'normalized-result'
-      ? { kind: 'output' as const, output: request.contract.output.parse(result.output) }
-      : { kind: 'rejected' as const, result };
-  }, requestId);
-  return matchStateChange(change, {
-    succeeded: (answered): OperationRun<Output> => {
-      if (answered.kind === 'rejected') {
-        return mayHaveChanged(answered.result)
-          ? lost
-          : invocationFailure(session, operationId, answered.result);
-      }
-      const { output } = answered;
-      return invocationOutcome(request.contract.resultOutcomes, output).kind === 'succeeded'
-        ? { outcome: 'succeeded' as const, result: output, next: request.next(output) }
-        : {
-            outcome: 'refused' as const,
-            result: output,
-            next: request.refusedNext?.(output) ?? null,
-          };
-    },
-    refused: (refusal) => {
-      throw refusal;
-    },
-    outcomeUnknown: (): OperationRun<Output> => lost,
-  });
+  };
+
+const CallerKeySchema = z.object({ idempotencyKey: z.string().min(1).max(256) }).loose();
+
+const keyedChange = <Contract extends ChangeContract>(
+  operation: ClientOperation<Contract>,
+  call: KeyedCall,
+  input: object,
+) => ({
+  operation,
+  asked: operation.ask(input),
+  idempotencyKey: CallerKeySchema.parse(input).idempotencyKey,
+  lost: keyedLost(call),
+});
+
+const runOperation = async <Contract extends ChangeContract>(request: {
+  readonly tool: ToolName;
+  readonly client: OperationClient;
+  readonly operation: ClientOperation<Contract>;
+  readonly asked: Asked<Contract>;
+  readonly idempotencyKey?: string;
+  readonly lost: (sent: OutcomeUnknown, reason: LostReason) => LostAnswer;
+  readonly next: (output: OutputOf<Contract>) => NextStep | null;
+  readonly refusedNext?: (output: OutputOf<Contract>) => CheckStep | null;
+}): Promise<OperationRun<OutputOf<Contract>>> => {
+  const { tool, client, operation, asked, idempotencyKey } = request;
+  if (!operation.alwaysSent) {
+    const capabilities = await client.capabilities();
+    const unavailable = unavailableOperation(capabilities, operation.contract.operationId);
+    if (unavailable !== null) return unavailable;
+  }
+  const result = await client.change(
+    operation,
+    asked,
+    idempotencyKey === undefined ? {} : { idempotencyKey },
+  );
+  switch (result.kind) {
+    case 'succeeded': {
+      const { output } = result.answer;
+      return { outcome: 'succeeded', result: output, next: request.next(output) };
+    }
+    case 'refused': {
+      const { output } = result.answer;
+      return { outcome: 'refused', result: output, next: request.refusedNext?.(output) ?? null };
+    }
+    case 'unavailable':
+      return (
+        (result.described === undefined ? null : unavailableUntil(result.described)) ??
+        operationUnavailable
+      );
+    case 'outcome-unknown': {
+      const message = mismatchOf(result.operationId, result.fault);
+      return request.lost(result, message === undefined ? {} : { message });
+    }
+    case 'rejected':
+    case 'denied':
+    case 'not-sent':
+      return unansweredCall(tool, result);
+  }
 };
 
 const withRuntime = async <T>(
   config: MCPServerConfig,
+  descriptions: OperationDescriptions,
   signal: AbortSignal,
-  call: (client: ClientProtocolClient) => Promise<T | Failure>,
+  call: (client: OperationClient) => Promise<T | Failure>,
 ): Promise<T | Failure> => {
   if (config.credentialName === undefined) {
     return blocked({ code: 'credential_not_configured', retryable: false }, SETUP_STEP);
@@ -1709,11 +1696,12 @@ const withRuntime = async <T>(
       SETUP_STEP,
     );
   }
-  const connect = config.connect ?? createInstallationClient;
+  const connect = config.connect ?? openOperationClient;
   const client = connect({
     socketPath: layout.socketPath,
     trustRecordPath: layout.trustRecordPath,
-    credential: { kind: 'non-human-credential', secret: credential.secret },
+    credentialFor: () => ({ kind: 'non-human-credential', secret: credential.secret }),
+    descriptions,
     signal,
   });
   try {
@@ -1775,40 +1763,6 @@ const toolResult = <E extends { readonly outcome: string }>(structured: E, text:
   ...(structured.outcome === 'succeeded' ? {} : { isError: true }),
 });
 
-const ProposeKeySchema = z.object({ idempotencyKey: z.string().min(1).max(256) }).loose();
-
-const isProtocolFailure = (error: unknown): boolean =>
-  error instanceof ClientProtocolError ||
-  error instanceof ClientProtocolTransportNotSent ||
-  error instanceof ClientProtocolTransportUncertain;
-
-const cardRelay =
-  (session: ReadSession): CardRelay =>
-  async (contract, input) => {
-    try {
-      const description = await describedContract(session, contract.operationId);
-      if (description.kind === 'undescribed') return { kind: 'not_sent' };
-      const requestId = randomUUID();
-      const change = await sendChange(
-        () => session.client.invoke({ operation: description.contract, requestId, input }),
-        requestId,
-      );
-      return matchStateChange(change, {
-        succeeded: (result): CardInvocation => {
-          if (result.kind === 'normalized-result') {
-            return { kind: 'answered', output: result.output };
-          }
-          return mayHaveChanged(result) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
-        },
-        refused: (): CardInvocation => ({ kind: 'not_sent' }),
-        outcomeUnknown: (): CardInvocation => ({ kind: 'outcome_unknown' }),
-      });
-    } catch (error) {
-      if (!isProtocolFailure(error)) throw error;
-      return { kind: 'not_sent' };
-    }
-  };
-
 export interface ToolSet {
   readonly tools: readonly ToolDefinition[];
   readonly definition: (name: string) => ToolDefinition;
@@ -1817,30 +1771,17 @@ export interface ToolSet {
 
 export function createToolSet(server: McpServer, config: MCPServerConfig): ToolSet {
   const cardStates = createCardVerifier();
-  const described: DescribedContracts = { catalogRevision: undefined, contracts: new Map() };
-  const cardSession = async (client: ClientProtocolClient) =>
-    cardRelay((await openSession(PLAN_PROPOSE_TOOL, client, described)).session);
-  const cardSessionAfterProposal = async (
-    client: ClientProtocolClient,
-  ): Promise<CardRelay | null> => {
-    try {
-      return await cardSession(client);
-    } catch (error) {
-      if (!isProtocolFailure(error)) throw error;
-      return null;
-    }
-  };
+  const descriptions = new OperationDescriptions();
   const relayedCard = async (
     state: CardState,
     choice: CardChoice,
     signal: AbortSignal,
     shownInApp = false,
   ): Promise<{ readonly card: CardOutcome; readonly next: NextStep | null }> => {
-    const relayed = await withRuntime(config, signal, async (client) => {
-      const relay = await cardSession(client);
-      const card = await relayCardAnswer({ relay, state, choice });
+    const relayed = await withRuntime(config, descriptions, signal, async (client) => {
+      const card = await relayCardAnswer({ client, state, choice });
       if (card.kind === 'decided') return { card, next: null };
-      const current = await currentProposal(relay, state.proposal);
+      const current = await currentProposal(client, state.proposal);
       if (current.kind === 'unreadable') return { card, next: null };
       const held = card.kind === 'not_decided' && isHeld(current.proposal);
       return {
@@ -1895,8 +1836,8 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (_input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-          reportCapabilities(client, described),
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
+          reportCapabilities(client),
         );
         const envelope = { ...CAPABILITIES_IDENTITY, ...outcome };
         return toolResult(envelope, envelope);
@@ -1916,8 +1857,8 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-          runQuery(client, described, input, config.now ?? (() => new Date())),
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
+          runQuery(client, input, config.now ?? (() => new Date())),
         );
         const envelope: QueryEnvelope = { tool: QUERY_TOOL, operation: input.kind, ...outcome };
         return toolResult(envelope, queryText(envelope));
@@ -1937,13 +1878,13 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
           runOperation({
             tool: EXCHANGE_PLAN_TOOL,
             client,
-            described,
-            contract: exchangePlanContract,
-            invocation: () => ({ kind: 'unkeyed', input }),
+            operation: operations.exchange.plan,
+            asked: input,
+            lost: (_sent, reason) => unkeyedResponseLost(reason),
             next: () => null,
           }),
         );
@@ -1971,7 +1912,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
       },
       async (input, context) => {
         const identity = { tool: PLAN_PROPOSE_TOOL, operation: actionProposeContract.operationId };
-        const { idempotencyKey } = ProposeKeySchema.parse(input);
+        const { idempotencyKey } = CallerKeySchema.parse(input);
         const returned = returnedCard(context, idempotencyKey);
         if (returned.kind === 'card') {
           const envelope = { ...identity, ...(await answeredCard(returned.state, context)) };
@@ -1980,27 +1921,28 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         const hostRead = cardHost(server, context);
         const shown = hostRead.kind === 'host' ? hostRead.host : null;
         const asked: { card: CardShown | null } = { card: null };
-        const outcome = await withRuntime(config, context.mcpReq.signal, async (client) => {
-          const proposed = await runOperation({
-            tool: PLAN_PROPOSE_TOOL,
-            client,
-            described,
-            contract: actionProposeContract,
-            invocation: durableInvocation(KEYED_CALLS[PLAN_PROPOSE_TOOL], input),
-            next: proposalNext,
-          });
-          if (shown === null || proposed.outcome !== 'succeeded') return proposed;
-          const relay = await cardSessionAfterProposal(client);
-          if (relay === null) return proposed;
-          const card = await readCard({
-            relay,
-            proposal: proposed.result,
-            idempotencyKey,
-            host: shown.host,
-          });
-          if (card.kind === 'ask') asked.card = card.card;
-          return card.kind === 'no-longer-asking' ? { ...proposed, next: null } : proposed;
-        });
+        const outcome = await withRuntime(
+          config,
+          descriptions,
+          context.mcpReq.signal,
+          async (client) => {
+            const proposed = await runOperation({
+              tool: PLAN_PROPOSE_TOOL,
+              client,
+              ...keyedChange(operations.actions.propose, KEYED_CALLS[PLAN_PROPOSE_TOOL], input),
+              next: proposalNext,
+            });
+            if (shown === null || proposed.outcome !== 'succeeded') return proposed;
+            const card = await readCard({
+              client,
+              proposal: proposed.result,
+              idempotencyKey,
+              host: shown.host,
+            });
+            if (card.kind === 'ask') asked.card = card.card;
+            return card.kind === 'no-longer-asking' ? { ...proposed, next: null } : proposed;
+          },
+        );
         if (asked.card !== null && shown?.surface === 'form') {
           return inputRequired({
             inputRequests: { [CARD_INPUT_KEY]: cardRequest(asked.card) },
@@ -2036,13 +1978,15 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
           runOperation({
             tool: CONTROL_REQUEST_TOOL,
             client,
-            described,
-            contract: controlChangeCreateContract,
-            invocation: durableInvocation(KEYED_CALLS[CONTROL_REQUEST_TOOL], input),
+            ...keyedChange(
+              operations.controlChanges.create,
+              KEYED_CALLS[CONTROL_REQUEST_TOOL],
+              input,
+            ),
             next: controlRequestNext,
           }),
         );
@@ -2068,13 +2012,15 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
           runOperation({
             tool: CONNECTION_REQUEST_TOOL,
             client,
-            described,
-            contract: enrollmentRequestCreateContract,
-            invocation: durableInvocation(KEYED_CALLS[CONNECTION_REQUEST_TOOL], input),
+            ...keyedChange(
+              operations.connections.createRequest,
+              KEYED_CALLS[CONNECTION_REQUEST_TOOL],
+              input,
+            ),
             next: connectionRequestNext,
           }),
         );
@@ -2100,13 +2046,11 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
           runOperation({
             tool: ACTION_CANCEL_TOOL,
             client,
-            described,
-            contract: actionCancelContract,
-            invocation: durableInvocation(KEYED_CALLS[ACTION_CANCEL_TOOL], input),
+            ...keyedChange(operations.actions.cancel, KEYED_CALLS[ACTION_CANCEL_TOOL], input),
             next: () => null,
           }),
         );
@@ -2132,13 +2076,11 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
           runOperation({
             tool: EMERGENCY_STOP_TOOL,
             client,
-            described,
-            contract: emergencyStopContract,
-            invocation: durableInvocation(KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
+            ...keyedChange(operations.emergency.stop, KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
             next: emergencyStopNext,
             refusedNext: emergencyStopRefusedNext,
           }),
@@ -2165,13 +2107,13 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
         },
       },
       async (input, context) => {
-        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        const outcome = await withRuntime(config, descriptions, context.mcpReq.signal, (client) =>
           runOperation({
             tool: OWNER_OFFER_ACCEPT_TOOL,
             client,
-            described,
-            contract: ownerAssociationOfferAcceptContract,
-            invocation: () => ({ kind: 'repeatable', input }),
+            operation: operations.owner.acceptOffer,
+            asked: input,
+            lost: (_sent, reason) => repeatableResponseLost(reason),
             next: () => null,
           }),
         );

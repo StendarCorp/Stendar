@@ -4,7 +4,6 @@ import { connect, Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
 import {
-  createInstallationClient,
   daemonLogOpenFlags,
   daemonLogPath,
   daemonStartupFailureByteLimit,
@@ -38,6 +37,7 @@ import {
   type StartFailureReason,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
+import { createInstallationClient } from '@stendar/client-wire';
 import {
   processMayRun,
   processRunning,

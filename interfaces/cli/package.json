@@ -32,11 +32,13 @@
   },
   "dependencies": {
     "@stendar/client-protocol": "workspace:*",
+    "@stendar/client-wire": "workspace:*",
     "@stendar/connections": "workspace:*",
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
     "@stendar/feature-exchange": "workspace:*",
     "@stendar/mcp": "workspace:*",
+    "@stendar/operation-client": "workspace:*",
     "commander": "^14.0.3",
     "effect": "4.0.0-rc.112",
     "local-runtime": "workspace:*",

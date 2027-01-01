@@ -52,6 +52,7 @@ import {
   secretHeading,
   secretWrittenHeading,
 } from './request-requester-fixture.js';
+import { unusedClient } from './checked-client.js';
 
 const requestIds = {
   first: `ccr_${'1'.repeat(32)}`,
@@ -152,6 +153,7 @@ const connection = (
   invoke: CuratedConnection['invoke'],
   overrides: Partial<CuratedConnection> = {},
 ): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke: previewing(null, invoke),
   beginFreshChallenge: async () => ({
@@ -3104,5 +3106,5 @@ outcomeUnknownCases(
       writeKeys: daemon.writeKeys,
     };
   },
-  { attempts: 1, firstRow: 'proves-the-shared-report' },
+  { through: 'the-older-calls', firstRow: 'proves-the-shared-report' },
 );

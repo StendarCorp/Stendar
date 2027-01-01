@@ -744,6 +744,40 @@ const validateSecretInputFields = (contract: OperationContract): void => {
   }
 };
 
+const publish = (contract: OperationContract): PublishedOperationContract => {
+  validateCombination(contract);
+  validateAuthorityEffect(contract);
+  validateSecretInputFields(contract);
+  const inputJsonSchema = markSecretInputFields(
+    schemaArtifact(contract.operationId, contract.input, 'input'),
+    contract.access.secretInputFields,
+  );
+  const outputJsonSchema = schemaArtifact(contract.operationId, contract.output, 'output');
+  validateResultOutcomes(contract, outputJsonSchema);
+  const artifact = normativeArtifact(contract, inputJsonSchema, outputJsonSchema);
+  const published = {
+    operationId: contract.operationId,
+    owner: contract.owner,
+    contractVersion: contract.contractVersion,
+    inputDigest: canonicalJsonSha256(inputJsonSchema),
+    outputDigest: canonicalJsonSha256(outputJsonSchema),
+    contractDigest: canonicalJsonSha256(artifact),
+    inputJsonSchema,
+    outputJsonSchema,
+    artifact,
+  };
+  OperationReferenceSchema.parse({
+    revision: 'operation-reference.v1',
+    kind: 'operation-reference',
+    operationId: published.operationId,
+    contractVersion: published.contractVersion,
+    inputDigest: published.inputDigest,
+    outputDigest: published.outputDigest,
+    contractDigest: published.contractDigest,
+  });
+  return deepFreeze(published);
+};
+
 const accept = (
   definition: OperationDefinition,
 ): {
@@ -776,40 +810,7 @@ const accept = (
   if (typeof candidate.handler !== 'function') {
     registryError(contract.operationId, 'handler-required', 'operation handler is required');
   }
-  validateCombination(contract);
-  validateAuthorityEffect(contract);
-  validateSecretInputFields(contract);
-  const inputJsonSchema = markSecretInputFields(
-    schemaArtifact(contract.operationId, contract.input, 'input'),
-    contract.access.secretInputFields,
-  );
-  const outputJsonSchema = schemaArtifact(contract.operationId, contract.output, 'output');
-  validateResultOutcomes(contract, outputJsonSchema);
-  const artifact = normativeArtifact(contract, inputJsonSchema, outputJsonSchema);
-  const published = {
-    operationId: contract.operationId,
-    owner: contract.owner,
-    contractVersion: contract.contractVersion,
-    inputDigest: canonicalJsonSha256(inputJsonSchema),
-    outputDigest: canonicalJsonSha256(outputJsonSchema),
-    contractDigest: canonicalJsonSha256(artifact),
-    inputJsonSchema,
-    outputJsonSchema,
-    artifact,
-  };
-  OperationReferenceSchema.parse({
-    revision: 'operation-reference.v1',
-    kind: 'operation-reference',
-    operationId: published.operationId,
-    contractVersion: published.contractVersion,
-    inputDigest: published.inputDigest,
-    outputDigest: published.outputDigest,
-    contractDigest: published.contractDigest,
-  });
-  return {
-    contract,
-    published: deepFreeze(published),
-  };
+  return { contract, published: publish(contract) };
 };
 
 export const makeOperationRegistry = (
@@ -874,6 +875,9 @@ const operationReference = (contract: PublishedOperationContract): OperationRefe
     outputDigest: contract.outputDigest,
     contractDigest: contract.contractDigest,
   });
+
+export const publishedOperationReference = (contract: OperationContract): OperationReference =>
+  operationReference(publish(contract));
 
 const queryRequestFieldPath = (
   path: readonly (string | number)[],

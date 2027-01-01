@@ -319,6 +319,11 @@ sys.stdout.buffer.write(b'CODE %d\\n' % (code if code >= 0 else 1))
 sys.stdout.buffer.write(base64.b64encode(b''.join(chunks)))
 `;
 import { requestedByAgent } from './request-requester-fixture.js';
+import {
+  enrollmentRequestClaimed,
+  enrollmentRequestCreated,
+  enrollmentRequestVisible,
+} from './enrollment-answers.js';
 
 const capturePtyPassphrase = async (input: {
   readonly argv: readonly string[];
@@ -4765,29 +4770,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     ],
     nextCursor: null,
   };
-  const pendingEnrollment = {
-    kind: 'visible',
-    request: {
-      requestId: enrollmentRequest,
-      workspaceId: 'workspace-1',
-      kind: 'new_connection',
-      connectorId: 'coinbase-advanced-trade',
-      rail: 'live_rail',
-      label: null,
-      targetConnectionId: null,
-      requesterKind: 'agent',
-      requesterId: 'agent-1',
-      state: 'pending',
-      activeClaimId: null,
-      lastFailureReason: null,
-      fulfilledConnectionId: null,
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      expiresAtMilliseconds: Date.now() + 3_600_000,
-      updatedAt: new Date().toISOString(),
-      version: 1,
-    },
-  };
+  const pendingEnrollment = enrollmentRequestVisible(enrollmentRequest);
   const firstChange: Readonly<
     Record<string, { readonly change: string; readonly reads?: Readonly<Record<string, unknown>> }>
   > = {
@@ -5616,12 +5599,8 @@ describe('every CLI command in the command registry, classified by what a lost a
     60_000,
   );
 
-  const enrollmentCreated = {
-    kind: 'accepted',
-    request: { requestId: enrollmentRequest },
-    replayed: false,
-  };
-  const enrollmentClaimed = { kind: 'accepted', claim: { claimId: `ccl_${'a'.repeat(32)}` } };
+  const enrollmentCreated = enrollmentRequestCreated(enrollmentRequest);
+  const enrollmentClaimed = enrollmentRequestClaimed(enrollmentRequest, `ccl_${'a'.repeat(32)}`);
 
   it.each([
     {

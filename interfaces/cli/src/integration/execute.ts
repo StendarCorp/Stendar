@@ -21,7 +21,7 @@ import {
   type RecoveryRequest,
   type WaitRequest,
 } from '@stendar/client-protocol';
-import { createInstallationClient } from '@stendar/client-protocol/installation';
+import { createInstallationClient } from '@stendar/client-wire';
 import type { SpawnDaemon, SpawnLockedDaemon } from './daemon-launch.js';
 import type { SystemHost } from './system-install.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
@@ -252,6 +252,7 @@ export interface FailureReading {
   readonly made: LostAnswerReport | undefined;
   readonly lookup: boolean;
   readonly connection: ConnectionFailureReport | undefined;
+  readonly statements: readonly string[];
   readonly told: (prose: string) => string;
 }
 
@@ -270,6 +271,7 @@ export const readFailure = (cause: unknown): FailureReading => {
     made,
     lookup,
     connection: connectionFailureReport(failure, { changedEarlier }),
+    statements,
     told: (prose) => [prose, ...statements].join('\n'),
   };
 };

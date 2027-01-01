@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import { readStoredRecords } from '../../apps/local-runtime/tests/fixtures/redesign/stored-records.ts';
 import { withoutAiClientMarkers } from '../../interfaces/cli/src/integration/index.ts';
+import type { ClientProtocolCredential } from '@stendar/client-protocol';
 import {
   createClientProtocolClient,
   createPinnedLocalIpcClientProtocolTransport,
-  type ClientProtocolCredential,
-} from '@stendar/client-protocol';
+} from '@stendar/client-wire';
 import {
   createInstallationTrustRecordReader,
   recordEncryptedFileCustody,
@@ -501,7 +501,7 @@ const signBytes = (message: Uint8Array, privateKey: KeyObject): Uint8Array =>
 
 const digest = (payload: Uint8Array): string => createHash('sha256').update(payload).digest('hex');
 
-const proofFor = (input: {
+export const proofFor = (input: {
   readonly privateKey: KeyObject;
   readonly session: { readonly runtimeInstanceId: string; readonly sessionId: string };
   readonly payload: Uint8Array;
@@ -519,7 +519,7 @@ const proofFor = (input: {
   return { ...fields, signature: signBytes(sessionProofSigningBytes(fields), input.privateKey) };
 };
 
-const credentialFor = (proof: SessionProof): ClientProtocolCredential => ({
+export const credentialFor = (proof: SessionProof): ClientProtocolCredential => ({
   kind: 'human-session-proof',
   sessionId: proof.sessionId,
   signature: Buffer.from(proof.signature).toString('base64url'),

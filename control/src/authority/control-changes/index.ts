@@ -291,6 +291,27 @@ export const ControlChangeDecisionMaterialSchema = z
   ])
   .superRefine(flagSecretMaterial);
 
+export const proposesTheSameChange = (
+  asked: unknown,
+  recorded: z.output<typeof ControlChangeProposalV2WireSchema>,
+): boolean => {
+  const proposal = ControlChangeCreateProposalV2Schema.parse(asked);
+  if (recorded.kind !== proposal.kind) return false;
+  const completed =
+    proposal.kind === 'change_capability_controls' && recorded.kind === proposal.kind
+      ? {
+          document: {
+            ...proposal.document,
+            worstPriceMargin:
+              proposal.document.worstPriceMargin ?? recorded.document.worstPriceMargin,
+          },
+        }
+      : proposal.kind === 'issue_credential' && recorded.kind === proposal.kind
+        ? { expiresAt: proposal.expiresAt ?? recorded.expiresAt }
+        : {};
+  return canonicalJsonSha256({ ...proposal, ...completed }) === canonicalJsonSha256(recorded);
+};
+
 const createInputShape = {
   idempotencyKey: safeToken,
   callerRequestId: safeToken,
