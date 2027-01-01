@@ -276,7 +276,7 @@ const phoneTypingWrongCodes = async (input: PhoneInput): Promise<PhoneRun> => {
   return { kind: 'refused', pairing: entered.pairing, attemptsLeft };
 };
 
-const phoneThroughPairing = async (
+export const phoneThroughPairing = async (
   input: PhoneInput & {
     readonly relayUrl: string;
     readonly waiting: () => boolean;
