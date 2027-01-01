@@ -14,7 +14,7 @@ import {
   type SourceCode,
 } from './plugin-api.ts';
 import { conditionalRepeatAdvice } from './rerun-advice.ts';
-import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
+import { binding, memberName, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
 
 const transportCodes: ReadonlySet<string> = new Set([
   'EADDRNOTAVAIL',
@@ -327,14 +327,15 @@ const plugin: Plugin = {
       },
       create(context) {
         if (ownedByConfiguredModule(context)) return {};
+        const claim = 'statingWhatIsStored';
         const check = (source: Node | null | undefined, imported: readonly Imported[]) => {
           const from = staticString(source ?? null, context.sourceCode);
           const wholeModuleClaims =
-            typeof from !== 'string' ||
-            from === '@stendar/control/resources' ||
-            importedModulePath(from, context.filename) === 'control/src/resources/index.ts';
+            typeof from === 'string' &&
+            (from === '@stendar/control/resources' ||
+              importedModulePath(from, context.filename) === 'control/src/resources/index.ts');
           for (const { node, name } of imported)
-            if (name === undefined ? wholeModuleClaims : name === 'statingWhatIsStored')
+            if (name === undefined ? wholeModuleClaims : name === claim)
               context.report({ node, messageId: 'claim' });
         };
         return {
@@ -350,6 +351,15 @@ const plugin: Plugin = {
           },
           ImportExpression(node) {
             check(node.source, [{ node, name: undefined }]);
+          },
+          MemberExpression(node) {
+            if (memberName(node, context.sourceCode) === claim)
+              context.report({ node, messageId: 'claim' });
+          },
+          ObjectPattern(node) {
+            for (const property of node.properties)
+              if (property.type === 'Property' && nameOrValue(property.key) === claim)
+                context.report({ node: property, messageId: 'claim' });
           },
         };
       },

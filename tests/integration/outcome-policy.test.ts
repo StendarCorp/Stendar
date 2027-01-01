@@ -566,6 +566,16 @@ describe('integration: only the database code states what a failed transaction s
       'control/src',
       "export const resources = async () => import('@stendar/control/resources');",
     ],
+    [
+      'the helper read from a module that is only known while running',
+      'control/src',
+      "export const claim = async (url: string) => (await import(url)).statingWhatIsStored('nothing');",
+    ],
+    [
+      'the helper taken out of a module that is only known while running',
+      'apps/local-runtime/src',
+      'export const claim = async (url: string) => { const { statingWhatIsStored: say } = await import(url); return say; };',
+    ],
   ])('rejects %s', (_name, root, source) => {
     const result = lintFixture(source, root);
     expect(result.status, result.output).toBe(1);
