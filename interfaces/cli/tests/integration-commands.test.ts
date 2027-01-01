@@ -86,7 +86,7 @@ import {
 } from './owned-human-harness.js';
 import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
-import { disclosureFailure, invocationRejected } from './runtime-refusals.js';
+import { disclosureFailure, invocationRejected, normalizedResult } from './runtime-refusals.js';
 import {
   cancelledSecretText,
   forbiddenSecretText,
@@ -2636,30 +2636,23 @@ describe('client protocol integration commands', () => {
       overrides: { invoke: answer as ClientProtocolListenerOptions['invoke'] },
     });
 
-  const normalizedStop = (output: unknown) => ({
-    revision: 'normalized-invocation-result.v1',
-    kind: 'normalized-result',
-    output,
-    trace: { ...disclosureFailure.trace },
-  });
-
   it.each([
-    ['a recorded stop', normalizedStop(recordedStop), 0, 'Accepted normalized-result.\n'],
+    ['a recorded stop', normalizedResult(recordedStop), 0, 'Accepted normalized-result.\n'],
     [
       'a stop that could not be recorded',
-      normalizedStop({ kind: 'nothing_recorded', scopeKey: 'global' }),
+      normalizedResult({ kind: 'nothing_recorded', scopeKey: 'global' }),
       2,
       `Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotency key can have recorded one. ${stopList} Try again with the same idempotency key. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.\n`,
     ],
     [
       'a stop that is not allowed',
-      normalizedStop({ kind: 'forbidden' }),
+      normalizedResult({ kind: 'forbidden' }),
       2,
       'Refused forbidden. This call stopped nothing.\n',
     ],
     [
       'a stop that was resumed since',
-      normalizedStop({ kind: 'needs_new_stop', scopeKey: 'global' }),
+      normalizedResult({ kind: 'needs_new_stop', scopeKey: 'global' }),
       2,
       'Refused needs_new_stop. This call stopped nothing. Send the stop with a new idempotency key.\n',
     ],
@@ -2681,7 +2674,7 @@ describe('client protocol integration commands', () => {
       6,
       `Disclosure failed. Run: stendar diagnostics show diagnostic-1\n${mayBeInForce}`,
     ],
-    ['an answer that does not fit a stop', normalizedStop({ kind: 'stopped' }), 6, mayBeInForce],
+    ['an answer that does not fit a stop', normalizedResult({ kind: 'stopped' }), 6, mayBeInForce],
   ])('invoke of a stop answered with %s', async (_case, answer, code, said) => {
     const result = await invokeStop(async () => answer);
 
@@ -2739,7 +2732,7 @@ describe('client protocol integration commands', () => {
     ])(
       'says that the stop may be in force when the operation ran and its output looks like %s, and exits 6',
       async (_case, output) => {
-        const result = await stopThrough({ invoke: async () => normalizedStop(output) });
+        const result = await stopThrough({ invoke: async () => normalizedResult(output) });
 
         expect(result.invoked).toHaveLength(1);
         expect(result.err).toContain('so it may be in force');
