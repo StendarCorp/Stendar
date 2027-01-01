@@ -78,7 +78,7 @@ const connectRuntime = async (input: {
     failRegistered = fail;
   });
   const socket = openRelaySocket({
-    url: input.relayUrl,
+    relayUrl: input.relayUrl,
     registration,
     onEvent: (event) => {
       switch (event.kind) {

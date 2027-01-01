@@ -46,6 +46,12 @@ After registration, data frames are binary WebSocket messages. The relay forward
 
 The relay serves the protocol at the path `RELAY_PATH`, which is `/relay`.
 
+## Routing key
+
+Each side adds a routing key to the relay address it connects to, such as `wss://relay.example.com/relay?r=7`. The key is the first four bits of the mailbox ID, written as one lowercase hex digit. Both sides of a mailbox therefore send the same key, and a proxy in front of several relays could send both to the same one without reading a message.
+
+`relayConnectionUrl` builds the address from a registration. It is the only function that returns a `RelayConnectionUrl`. `readRelayRoutingKey` reads the query of an address. It accepts only the spelling that `relayConnectionUrl` writes, so an address with a second key or another parameter holds no key. The relay refuses a registration whose mailbox does not match the key in the address with `MAILBOX_MISMATCH`.
+
 ## Notices
 
 The relay sends JSON text notices. `relayNoticeText` writes a notice, and `parseRelayNotice` reads one.
@@ -64,7 +70,7 @@ The relay sends JSON text notices. `relayNoticeText` writes a notice, and `parse
 | ---------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `INVALID_MESSAGE`      | 4000       | A first message that is not a registration, a binary frame before registration, a message while the relay checks the registration, or a text message after registration. |
 | `UNSUPPORTED_VERSION`  | 4001       | A registration for another protocol version.                                                                                                                             |
-| `MAILBOX_MISMATCH`     | 4002       | The token and the peer token hash do not derive the mailbox ID.                                                                                                          |
+| `MAILBOX_MISMATCH`     | 4002       | The token and the peer token hash do not derive the mailbox ID, or the address carries no routing key or not the one of that mailbox.                                    |
 | `MAILBOX_NOT_OPEN`     | 4003       | A device registered while no runtime held the mailbox.                                                                                                                   |
 | `ADMISSION_REFUSED`    | 4004       | The relay's admission mode refused the runtime.                                                                                                                          |
 | `REGISTRATION_TIMEOUT` | 4005       | The registration did not complete within the relay's registration timeout.                                                                                               |

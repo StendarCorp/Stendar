@@ -42,8 +42,13 @@ type PageLookup =
   | { readonly kind: 'missing' }
   | { readonly kind: 'bad-path' };
 
+const requestUrl = (request: IncomingMessage): URL | null =>
+  URL.parse(request.url ?? '/', 'http://relay.invalid');
+
 export const requestPathname = (request: IncomingMessage): string | undefined =>
-  URL.parse(request.url ?? '/', 'http://relay.invalid')?.pathname;
+  requestUrl(request)?.pathname;
+
+export const requestQuery = (request: IncomingMessage): string => requestUrl(request)?.search ?? '';
 
 const lookUp = async (directory: string, request: IncomingMessage): Promise<PageLookup> => {
   const encoded = requestPathname(request);
