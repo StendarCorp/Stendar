@@ -51,8 +51,8 @@ overrides:
   css-what@<8.1.0: ^8.1.0
   esbuild: 0.28.1
   i18next@<26.3.4: ^26.3.4
-  js-yaml@>=3.0.0 <3.15.2: ^3.15.2
-  js-yaml@>=4.0.0 <4.3.2: ^4.3.2
+  js-yaml@>=3.0.0 <3.15.3: ^3.15.3
+  js-yaml@>=4.0.0 <4.3.3: ^4.3.3
   nanoid@>=3.0.0 <3.3.16: ^3.3.16
   parse5@>=8.0.0 <8.1.1: ^8.1.1
   postcss: 8.5.26
@@ -65,8 +65,8 @@ overrides:
   undici@>=7.0.0 <7.30.1: ^7.30.1
   vite@>=7.0.0 <7.3.8: ^7.3.8
   vite@^7 || ^8>terser@^5.16.0: ^5.51.3
-  ws@>=7.0.0 <7.5.14: ^7.5.14
-  ws@>=8.0.0 <8.23.0: ^8.23.0
+  ws@>=7.0.0 <7.5.16: ^7.5.16
+  ws@>=8.0.0 <8.23.4: ^8.23.4
 
 packageExtensionsChecksum: sha256-ouvkxJuNjZJcDG8KP1naGRjJnv/xwLuYbBat+wD4KeE=
 
@@ -141,8 +141,8 @@ importers:
         specifier: ^3.2.2
         version: 3.2.2
       js-yaml:
-        specifier: 4.3.2
-        version: 4.3.2
+        specifier: 4.3.3
+        version: 4.3.3
       knip:
         specifier: 'catalog:'
         version: 6.50.0(@clack/prompts@1.9.0)
@@ -274,8 +274,8 @@ importers:
         specifier: 4.0.0-rc.112
         version: 4.0.0-rc.112
       ws:
-        specifier: 8.23.1
-        version: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: 8.23.4
+        version: 8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -370,8 +370,8 @@ importers:
         specifier: workspace:*
         version: link:../../harness/relay-protocol
       ws:
-        specifier: 8.23.1
-        version: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+        specifier: 8.23.4
+        version: 8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     devDependencies:
       '@stendar/typescript-config':
         specifier: workspace:*
@@ -431,6 +431,9 @@ importers:
       astro:
         specifier: ^7.4.7
         version: 7.4.13(@types/node@26.6.11)(esbuild@0.28.1)(idb-keyval@6.2.2)(ioredis@5.11.0(supports-color@7.2.0))(jiti@2.7.0)(tsx@4.22.4)(yaml@2.8.4)
+      parse5:
+        specifier: 8.1.1
+        version: 8.1.1
       remark-directive:
         specifier: 4.0.0
         version: 4.0.0(supports-color@7.2.0)
@@ -3746,8 +3749,8 @@ packages:
   js-tokens@10.0.0:
     resolution: {integrity: sha512-lM/UBzQmfJRo9ABXbPWemivdCW8V2G8FHaHdypQaIy523snUjog0W71ayWXTjiR+ixeMyVHN2XcpnTd/liPg/Q==}
 
-  js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
 
   jsdom@29.1.1:
@@ -5096,8 +5099,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -5224,7 +5227,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.4
       '@types/mdast': 4.0.4
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       picomatch: 4.0.4
       retext-smartypants: 6.2.0
       shiki: 4.0.2
@@ -5335,7 +5338,7 @@ snapshots:
       hast-util-to-string: 3.0.1
       hastscript: 9.0.1
       i18next: 26.3.6(typescript@6.0.3)
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       klona: 2.0.6
       magic-string: 0.30.21
       mdast-util-directive: 3.1.0(supports-color@7.2.0)
@@ -7880,7 +7883,7 @@ snapshots:
 
   js-tokens@10.0.0: {}
 
-  js-yaml@4.3.2:
+  js-yaml@4.3.3:
     dependencies:
       argparse: 2.0.1
 
@@ -9705,7 +9708,7 @@ snapshots:
   wrappy@1.0.2:
     optional: true
 
-  ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6):
+  ws@8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     optionalDependencies:
       bufferutil: 4.1.0
       utf-8-validate: 6.0.6

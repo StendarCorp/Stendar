@@ -49,6 +49,31 @@ export const deriveMailboxId = async (hashes: {
   return MailboxIdSchema.parse(toBase64url(await sha256(input)));
 };
 
+const RelayRoutingKeySchema = z
+  .string()
+  .regex(/^[0-9a-f]$/u)
+  .brand<'RelayRoutingKey'>();
+export type RelayRoutingKey = z.infer<typeof RelayRoutingKeySchema>;
+
+const ROUTING_KEY_PREFIX = '?r=';
+
+export const mailboxRoutingKey = (mailboxId: MailboxId): RelayRoutingKey => {
+  const [first = 0] = fromBase64url(mailboxId);
+  return RelayRoutingKeySchema.parse((first >> 4).toString(16));
+};
+
+export type RelayRoutingKeyReading =
+  | { readonly kind: 'key'; readonly key: RelayRoutingKey }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'invalid' };
+
+export const readRelayRoutingKey = (query: string): RelayRoutingKeyReading => {
+  if (query === '') return { kind: 'missing' };
+  if (!query.startsWith(ROUTING_KEY_PREFIX)) return { kind: 'invalid' };
+  const key = RelayRoutingKeySchema.safeParse(query.slice(ROUTING_KEY_PREFIX.length));
+  return key.success ? { kind: 'key', key: key.data } : { kind: 'invalid' };
+};
+
 export const RelayAdmissionValueSchema = z.string().min(1).max(1_024);
 
 const registrationFields = {
@@ -68,6 +93,18 @@ const RelayRegistrationSchema = z.discriminatedUnion('role', [
   z.strictObject({ ...registrationFields, role: z.literal('device') }),
 ]);
 export type RelayRegistration = z.infer<typeof RelayRegistrationSchema>;
+
+const RelayConnectionUrlSchema = z.string().brand<'RelayConnectionUrl'>();
+export type RelayConnectionUrl = z.infer<typeof RelayConnectionUrlSchema>;
+
+export const relayConnectionUrl = (
+  relayUrl: string,
+  registration: Pick<RelayRegistration, 'mailboxId'>,
+): RelayConnectionUrl => {
+  const url = new URL(relayUrl);
+  url.search = `${ROUTING_KEY_PREFIX}${mailboxRoutingKey(registration.mailboxId)}`;
+  return RelayConnectionUrlSchema.parse(url.href);
+};
 
 export const registrationMailboxId = async (
   registration: Pick<RelayRegistration, 'role' | 'token' | 'peerTokenHash'>,

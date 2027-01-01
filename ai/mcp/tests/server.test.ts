@@ -4779,8 +4779,8 @@ describe('operation tool output schemas', () => {
       'stendar_emergency_stop',
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
-      ['stopped', 'stopped', 'stopped'],
-      ['forbidden', 'rejected', 'unknown'],
+      ['stopped', 'stopped'],
+      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
     ],
     [
       'stendar_owner_association_accept',
@@ -5516,9 +5516,18 @@ describe('stendar_emergency_stop resume guidance', () => {
     expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
   });
 
+  it('passes on a stop that lists fewer than 100 actions and says that there are more', async () => {
+    const stopped = recordedStop({ coversUnlistedActions: true });
+    const ready = invokedOperation('authority.emergency.stop', () => normalized(stopped));
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.structuredContent).toMatchObject({ outcome: 'succeeded', result: stopped });
+  });
+
   it.each([
     ['a new stop without a list', { cancelledActionIds: null, coversUnlistedActions: null }],
-    ['a short list marked incomplete', { coversUnlistedActions: true }],
     ['a replay with a list', { replayed: true }],
   ])('does not pass on %s as a stop that succeeded', async (_case, overrides) => {
     const ready = invokedOperation('authority.emergency.stop', () =>
@@ -5587,81 +5596,92 @@ const STOP_CALL = [
   GLOBAL_STOP_INPUT,
 ] as const;
 
+const REFUSED_ANSWERS = [
+  [
+    'a blocked plan',
+    ...PLAN_CALL,
+    {
+      kind: 'blocked',
+      blocker: { code: 'EXECUTION_BINDING_UNKNOWN', message: 'no execution binding' },
+    },
+  ],
+  [
+    'a plan under an uncertain clock',
+    ...PLAN_CALL,
+    { kind: 'clock_uncertain', clock: CLOCK_STABILIZING },
+  ],
+  ['a proposal of an unknown plan', ...PROPOSE_CALL, { kind: 'rejected', reason: 'unknown-plan' }],
+  ['a proposal with a reused idempotencyKey', ...PROPOSE_CALL, IDEMPOTENCY_MISMATCH],
+  ['a proposal of an expired plan', ...PROPOSE_CALL, { kind: 'rejected', reason: 'plan-expired' }],
+  [
+    'a proposal under an uncertain clock',
+    ...PROPOSE_CALL,
+    { kind: 'rejected', reason: 'clock-uncertain', clock: CLOCK_STABILIZING },
+  ],
+  ['an invalid control request', ...CONTROL_CALL, { kind: 'rejected', reason: 'invalid-request' }],
+  [
+    'a control request with field issues',
+    ...CONTROL_CALL,
+    {
+      kind: 'rejected',
+      reason: 'invalid-request',
+      fieldIssues: [
+        {
+          revision: 'field-issue.v1',
+          kind: 'field-issue',
+          path: ['proposal', 'document', 'accounts'],
+          code: 'SECRET_MATERIAL_SHAPED',
+          message: 'value looks like secret material',
+        },
+      ],
+    },
+  ],
+  ['a control request with a reused idempotencyKey', ...CONTROL_CALL, IDEMPOTENCY_MISMATCH],
+  [
+    'a control request under an uncertain clock',
+    ...CONTROL_CALL,
+    { kind: 'rejected', reason: 'clock-uncertain' },
+  ],
+  [
+    'a control request over the pending limit',
+    ...CONTROL_CALL,
+    { kind: 'rejected', reason: 'admission-limited', limit: 'principal' },
+  ],
+  [
+    'a cancellation of an action that already ended',
+    ...CANCEL_CALL,
+    { kind: 'terminal', action: cancelledAction },
+  ],
+  ['a cancellation of an action the agent cannot see', ...CANCEL_CALL, { kind: 'unknown' }],
+  ['a cancellation with a reused idempotencyKey', ...CANCEL_CALL, IDEMPOTENCY_MISMATCH],
+  ['a stop at a scope a human may not stop', ...STOP_CALL, { kind: 'forbidden' }],
+  ['a stop at a scope the agent may not stop', ...STOP_CALL, { kind: 'unknown' }],
+  ['a stop with a reused idempotencyKey', ...STOP_CALL, IDEMPOTENCY_MISMATCH],
+  [
+    'a repeated stop whose scope a human resumed since',
+    ...STOP_CALL,
+    { kind: 'needs_new_stop', scopeKey: 'global' },
+  ],
+] as const;
+
 describe('operation tool refusals', () => {
   it.each([
-    [
-      'a blocked plan',
-      ...PLAN_CALL,
-      {
-        kind: 'blocked',
-        blocker: { code: 'EXECUTION_BINDING_UNKNOWN', message: 'no execution binding' },
-      },
-    ],
-    [
-      'a plan under an uncertain clock',
-      ...PLAN_CALL,
-      { kind: 'clock_uncertain', clock: CLOCK_STABILIZING },
-    ],
-    [
-      'a proposal of an unknown plan',
-      ...PROPOSE_CALL,
-      { kind: 'rejected', reason: 'unknown-plan' },
-    ],
-    ['a proposal with a reused idempotencyKey', ...PROPOSE_CALL, IDEMPOTENCY_MISMATCH],
-    [
-      'a proposal of an expired plan',
-      ...PROPOSE_CALL,
-      { kind: 'rejected', reason: 'plan-expired' },
-    ],
-    [
-      'a proposal under an uncertain clock',
-      ...PROPOSE_CALL,
-      { kind: 'rejected', reason: 'clock-uncertain', clock: CLOCK_STABILIZING },
-    ],
-    [
-      'an invalid control request',
-      ...CONTROL_CALL,
-      { kind: 'rejected', reason: 'invalid-request' },
-    ],
-    [
-      'a control request with field issues',
-      ...CONTROL_CALL,
-      {
-        kind: 'rejected',
-        reason: 'invalid-request',
-        fieldIssues: [
-          {
-            revision: 'field-issue.v1',
-            kind: 'field-issue',
-            path: ['proposal', 'document', 'accounts'],
-            code: 'SECRET_MATERIAL_SHAPED',
-            message: 'value looks like secret material',
-          },
-        ],
-      },
-    ],
-    ['a control request with a reused idempotencyKey', ...CONTROL_CALL, IDEMPOTENCY_MISMATCH],
-    [
-      'a control request under an uncertain clock',
-      ...CONTROL_CALL,
-      { kind: 'rejected', reason: 'clock-uncertain' },
-    ],
-    [
-      'a control request over the pending limit',
-      ...CONTROL_CALL,
-      { kind: 'rejected', reason: 'admission-limited', limit: 'principal' },
-    ],
-    [
-      'a cancellation of an action that already ended',
-      ...CANCEL_CALL,
-      { kind: 'terminal', action: cancelledAction },
-    ],
-    ['a cancellation of an action the agent cannot see', ...CANCEL_CALL, { kind: 'unknown' }],
-    ['a cancellation with a reused idempotencyKey', ...CANCEL_CALL, IDEMPOTENCY_MISMATCH],
-    ['a stop at a scope a human may not stop', ...STOP_CALL, { kind: 'forbidden' }],
-    ['a stop at a scope the agent may not stop', ...STOP_CALL, { kind: 'unknown' }],
-    ['a stop with a reused idempotencyKey', ...STOP_CALL, IDEMPOTENCY_MISMATCH],
-  ])(
+    exchangePlanContract,
+    actionProposeContract,
+    controlChangeCreateContract,
+    actionCancelContract,
+    emergencyStopContract,
+  ])('sends every refused kind of $operationId through its tool', (contract) => {
+    const refused = Object.entries(contract.resultOutcomes.outcomes).flatMap(([kind, outcome]) =>
+      outcome === 'refused' ? [kind] : [],
+    );
+    const sent = REFUSED_ANSWERS.flatMap(([, , operation, , output]) =>
+      operation === contract.operationId ? [output.kind] : [],
+    );
+    expect(new Set(sent)).toEqual(new Set(refused));
+  });
+
+  it.each(REFUSED_ANSWERS)(
     'returns the runtime answer for %s from %s, which records nothing, as an isError refused result with the full answer and no next step',
     async (_case, name, operation, input, output) => {
       const ready = invokedOperation(operation, () => normalized(output));
@@ -6108,8 +6128,8 @@ const SAME_KEY_REPEAT = [
 ] as const;
 
 const STOP_SAME_KEY_REPEAT = [
-  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+  'Once a stop is recorded, a repeat with the same arguments and the same idempotencyKey changes nothing and returns the stop in force now.',
+  'If a human lifted it and no newer stop is in force at that scope, a repeat with the same idempotencyKey returns needs_new_stop, and only a new key stops the scope again.',
 ] as const;
 
 const NEW_KEY_NEW_CALL = 'A repeat under a new idempotencyKey starts a new call.';

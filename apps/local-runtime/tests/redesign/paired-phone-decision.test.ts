@@ -98,6 +98,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { refuseEnding } from '../../../../control/tests/support/held-work-fixtures.js';
 import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
   damageStopFacts,
@@ -1497,6 +1498,21 @@ describe('registering the passkey of a paired phone', () => {
 });
 
 describe('stopping from a paired phone', () => {
+  it('says that more may wait when it could not cancel all of it', async () => {
+    const stopped = await withHarness(async (harness) => {
+      await refuseEnding(harness.financial, await harness.propose('refused'));
+      return run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+    });
+
+    expect(stopped).toEqual({
+      kind: 'stopped',
+      cancelledActionIds: [],
+      coversUnlistedActions: true,
+    });
+  });
+
   it('stops everything on the phone key alone: no passkey, and settings that offer no decision', async () => {
     const result = await withHarness(async (harness) => {
       await harness.settings(decisionSettings({ kind: 'notify' }));
@@ -1515,11 +1531,12 @@ describe('stopping from a paired phone', () => {
     expect(result.stopped).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.action.record.id],
+      coversUnlistedActions: false,
     });
     expect(result.action.record.state).toBe('cancelled');
   });
 
-  it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
+  it('stops nothing on a stop id the person already resumed, and says that it is out of date', async () => {
     const result = await withHarness(async (harness) => {
       const repeated = stopId();
       const request = { channelId: harness.channelId, stopId: repeated };
@@ -1541,12 +1558,9 @@ describe('stopping from a paired phone', () => {
     });
 
     expect(result.first).toMatchObject({ kind: 'stopped' });
-    expect(result.again).toEqual({
-      kind: 'stopped',
-      cancelledActionIds: [result.waiting.record.id],
-    });
-    expect(result.waiting.record.state).toBe('cancelled');
-    expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume', 'stop']);
+    expect(result.again).toEqual({ kind: 'stale' });
+    expect(result.waiting.record.state).toBe('awaiting_approval');
+    expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume']);
   });
 
   it('refuses the stop of a phone revoked after its request was read, writing no restriction', async () => {

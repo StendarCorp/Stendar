@@ -49,7 +49,7 @@ const workerInstance = 'worker-instance-1';
 export const venueA = 'venue-a';
 export const venueB = 'venue-b';
 const runtime = 'runtime-emergency-stop';
-export const operationContractDigest = 'c'.repeat(64);
+const operationContractDigest = 'c'.repeat(64);
 const planValidUntil = iso(financialStart + 900_000);
 export const globalScope: EmergencyScope = { kind: 'global' };
 

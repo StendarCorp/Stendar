@@ -19,7 +19,7 @@ This guide writes each result in its JSON form. At a terminal, the result shows 
 
 ## What the relay sees
 
-The daemon opens outbound WebSocket connections to the relay and opens no listener. The relay forwards end-to-end encrypted frames between the daemon and each paired phone, and it cannot read them. It does see connection metadata, such as IP addresses and connection times.
+The daemon opens outbound WebSocket connections to the relay and opens no listener. The relay forwards end-to-end encrypted frames between the daemon and each paired phone, and it cannot read them. It does see connection metadata, such as IP addresses and connection times, and a random mailbox ID for each phone. The address that the daemon and the phone connect to carries the first four bits of that ID, such as `?r=7`, so a proxy in front of the relay can see those too.
 
 The relay host also serves the phone page. The pairing link carries a one-time secret after `#`. The browser keeps that part of the link out of its HTTP requests, and the phone page reads it locally. The terminal shows a separate six-digit code that you enter on the phone. A relay host that serves a hostile page can read the link secret, the code you type, and what the daemon sends the phone. Pair only through a relay host you trust to serve the Stendar phone page.
 
@@ -27,7 +27,7 @@ The relay host also serves the phone page. The pairing link carries a one-time s
 
 Choose `stendar relay enable --hosted` to use the Stendar-operated relay at `wss://relay.stendar.com/relay`. Stendar Corp. runs the relay and serves the phone page from it. [Check the page from your computer](#check-the-page-the-relay-serves) before pairing.
 
-If you run your own relay, build it from the same source as your installation. Follow the [relay setup instructions](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) and [phone page build instructions](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md). Check the page before pairing, just as you would with the hosted relay.
+If you run your own relay, build it from the same source as your installation. Follow the [relay setup instructions](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) and [phone page build instructions](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md). Check the page before pairing, just as you would with the hosted relay. When you update, update Stendar first and your relay after it. A newer relay refuses an older Stendar, as [Read the relay status](#read-the-relay-status) describes.
 
 Either way, the relay forwards only end-to-end encrypted frames and sees the connection metadata that [What the relay sees](#what-the-relay-sees) describes.
 
@@ -62,7 +62,9 @@ The command prints `{"kind":"status","relay":{...},"phones":[...]}`. While the r
 - `endpoint`: the relay kind and address.
 - `connection`: `connected` while every relay connection of the daemon is registered, `connecting` while one is not yet, and `idle` while the daemon holds none, as when no phone is paired and no pairing is open. After a dropped connection, the daemon waits a random time of up to 1 second before it tries again, and doubles that bound after each failed try, up to 1 minute. The bound returns to 1 second once a connection has stayed up for 30 seconds.
 - `admission`: `none` when you gave no secret, `held` when custody holds it, and `missing` when custody no longer holds it. While it is `missing`, the daemon does not register with the relay. Run `stendar relay enable` again with the secret.
-- `lastRefusal`: the last refusal the relay sent, with its `code` and `at`, or `null`. The codes are `INVALID_MESSAGE`, `UNSUPPORTED_VERSION`, `MAILBOX_MISMATCH`, `MAILBOX_NOT_OPEN`, `ADMISSION_REFUSED`, `REGISTRATION_TIMEOUT`, `IDLE_TIMEOUT`, `RATE_LIMITED` and `REPLACED`. Turning the relay on or off clears it.
+- `lastRefusal`: the last refusal the relay sent, with its `code` and `at`, or `null`. The codes are `INVALID_MESSAGE`, `UNSUPPORTED_VERSION`, `MAILBOX_MISMATCH`, `MAILBOX_NOT_OPEN`, `ADMISSION_REFUSED`, `REGISTRATION_TIMEOUT`, `IDLE_TIMEOUT`, `RATE_LIMITED` and `REPLACED`. Turning the relay on or off clears it. `MAILBOX_MISMATCH` usually means that Stendar is older than the relay and sends no routing key, the `?r=` part of the address. Stendar keeps trying, but the relay refuses it until you [update Stendar](/guides/faq/#how-do-i-update-to-a-new-build). If Stendar is up to date and you run the relay, check that your reverse proxy forwards the query of each request.
+
+A phone page that was open while the relay was updated can stay on **Connecting**, because it still runs the older page. `lastRefusal` does not show this. Reload the page, or close the Home Screen app and open it again.
 
 Each entry of `phones` holds the phone's `channelId`, `name`, `lastContactAt`, and `connected`, which is true while the phone is on the relay. Stendar records `lastContactAt` at most once a minute for each phone.
 
@@ -200,9 +202,9 @@ A decision from the phone records the method `paired-device` in the audit log, w
 
 ## Stop everything from the phone
 
-Choose **Emergency stop** and confirm to stop trading globally. Even in notify mode, the paired phone can stop trading with its own key. It needs no passkey or separate stop grant. The page reports how many actions Stendar cancelled. An order with a recorded attempt can still settle.
+Choose **Emergency stop** and confirm to stop trading globally. Even in notify mode, the paired phone can stop trading with its own key. It needs no passkey or separate stop grant. The page reports how many actions Stendar cancelled. If Stendar can't confirm yet that it cancelled every waiting action, the page says so. None of them can start. An order with a recorded attempt can still settle.
 
-If the answer is lost, **Try again** repeats the same stop. Check the audit log for cancellations. If someone resumed trading in the meantime, another stop takes effect again. A revoked phone cannot stop trading, and no phone can while the relay is off.
+If the answer is lost, **Try again** sends a new stop, so Stendar is stopped afterwards, also when someone resumed trading in the meantime. Check the audit log for cancellations. A revoked phone cannot stop trading, and no phone can while the relay is off.
 
 To [resume from the terminal](/guides/financial-controls/#resume-trading), log in as the installation owner. You also need global resume authority.
 

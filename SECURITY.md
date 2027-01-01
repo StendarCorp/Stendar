@@ -50,7 +50,8 @@ Stendar applies policy and limits to agents that use its interfaces. A hostile a
 
 ### What holds
 
-- [MCP tools](https://docs.stendar.com/guides/mcp/#agent-tools) act under the credential's permissions. Planning places no order. A request to change the controls grants nothing until the owner accepts it. A client with `actions:approve-on-card` and card approvals enabled can answer a card without showing it to the user.
+- The MCP server has 9 agent tools. These [MCP tools](https://docs.stendar.com/guides/mcp/#agent-tools) act under the credential's permissions. Planning places no order. A request to change the controls grants nothing until the owner accepts it.
+- `stendar_approval_card_answer` is marked app-only. An app can ignore this visibility setting and show the tool to the agent. To answer a card through this tool, the client must declare MCP Apps and present a valid card token that matches the action ID, plan digest, and terms digest. Stendar uses form elicitation when the client supports it, even without MCP Apps. Both routes require `actions:approve-on-card` and card approvals enabled on the agent's credential. In either case, the client can answer a card without showing it to the user.
 - An [owner association](https://docs.stendar.com/guides/cli/#let-an-agent-credential-read-the-owners-view) can grant a credential access to workspace-wide action and audit records within its scopes. It grants no owner decision rights. Stendar records each use of the owner's view.
 - Stendar applies policy and live controls to each proposal. The default policy is `approval_required`. An eligible proposal can proceed without a separate decision when a policy rule allows it, or when approval is required and a standing authorization you accepted covers it. A policy denial takes precedence over a standing authorization.
 - A human-only operation needs a human session. A session comes from the login passphrase, is bound to an in-memory client key, and expires after ten minutes by default. A daemon restart ends every session.
@@ -121,7 +122,7 @@ Stendar accepts these limits:
 
 ## What reaches Stendar Corp.
 
-The Stendar-operated phone relay is the app's only built-in Stendar Corp. service. It stays off until you enable it with `stendar relay enable --hosted`. The relay forwards end-to-end encrypted frames and sees connection metadata such as IP addresses and connection times. The host also serves the phone page, which reads what the daemon sends the phone. A hostile page from that host could read it. See [Approve from your phone](./docs/src/content/docs/guides/paired-phones.md#what-the-relay-sees).
+The Stendar-operated phone relay is the app's only built-in Stendar Corp. service. It stays off until you enable it with `stendar relay enable --hosted`. The relay forwards end-to-end encrypted frames and sees connection metadata such as IP addresses and connection times, and a random mailbox ID for each phone. The address that both sides connect to carries the first four bits of that ID. The host also serves the phone page, which reads what the daemon sends the phone. A hostile page from that host could read it. See [Approve from your phone](./docs/src/content/docs/guides/paired-phones.md#what-the-relay-sees).
 
 If a relay is on, `stendar doctor` and `stendar relay check-page` fetch the phone page files from its host. The daemon log, disclosure diagnostics, audit log, and doctor report stay on your machine until you choose to share them. Stendar has no telemetry, crash reporting, update check, analytics, or upload.
 

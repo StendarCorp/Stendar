@@ -88,8 +88,10 @@ import {
   deriveMailboxId,
   hashRelayToken,
   parseRelayNotice,
+  relayConnectionUrl,
   type MailboxId,
   type RelayRefusalCode,
+  type RelayRegistration,
   type RelayToken,
   type RelayTokenHash,
 } from '@stendar/relay-protocol';
@@ -214,7 +216,7 @@ const makeInbox = (capacity: number) => {
 type LinkKind = 'phone' | 'pairing';
 
 type LinkRegistration =
-  | { readonly kind: 'register'; readonly text: string }
+  | { readonly kind: 'register'; readonly registration: RelayRegistration }
   | { readonly kind: 'withheld' };
 
 const withheld: LinkRegistration = { kind: 'withheld' };
@@ -462,7 +464,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     }
   };
 
-  const connectOnce = (link: Link): Effect.Effect<void> =>
+  const connectOnce = (link: Link, registration: RelayRegistration): Effect.Effect<void> =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
         const inbox = makeInbox(RELAY_LINK_QUEUE_DEPTH);
@@ -475,7 +477,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         const accept = (event: Exclude<InboxEvent, { readonly kind: 'closed' }>): void => {
           if (!inbox.push(event)) drop('the relay sent more messages than a link queues');
         };
-        socket = transport.connect(link.url, {
+        socket = transport.connect(relayConnectionUrl(link.url, registration), {
           onOpen: () => {
             accept({ kind: 'open' });
           },
@@ -508,8 +510,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
                 break;
               }
               case 'open': {
-                const registration = yield* link.events.registration;
-                if (registration.kind === 'withheld' || !socket.sendText(registration.text)) {
+                if (!socket.sendText(JSON.stringify(registration))) {
                   link.dropConnection('the relay registration was not sent');
                 }
                 break;
@@ -537,7 +538,10 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     Effect.gen(function* () {
       while (!link.closed) {
         link.registeredAt = null;
-        yield* connectOnce(link).pipe(
+        yield* link.events.registration.pipe(
+          Effect.flatMap((prepared) =>
+            prepared.kind === 'withheld' ? Effect.void : connectOnce(link, prepared.registration),
+          ),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
@@ -631,7 +635,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
           ...(admission.kind === 'held' ? { admission: admission.value } : {}),
         }),
       );
-      return { kind: 'register' as const, text: JSON.stringify(registration) };
+      return { kind: 'register' as const, registration };
     }).pipe(
       Effect.catchTag('ResourceUnavailable', (error) =>
         Effect.sync(() => {
@@ -853,7 +857,9 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
                   version: PAIRED_PHONE_PROTOCOL_VERSION,
                   type: 'stopped',
                   requestId,
-                  cancelled: stopped.cancelledActionIds.length,
+                  cancelled: stopped.coversUnlistedActions
+                    ? null
+                    : stopped.cancelledActionIds.length,
                 }
               : stopped.kind === 'already_stopped'
                 ? { version: PAIRED_PHONE_PROTOCOL_VERSION, type: 'already-stopped', requestId }

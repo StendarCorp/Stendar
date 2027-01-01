@@ -307,6 +307,18 @@ describe('CI selection preserves checks for shared inputs', () => {
     }
   });
 
+  it('runs the local runtime tests when only the phone page source changes, because the pairing test imports it', () => {
+    const phonePage = { name: '@stendar/phone-page', path: 'apps/phone-page' };
+    expect(
+      selectCiScope({
+        event: 'pull_request',
+        changed: ['apps/phone-page/src/paired-link.ts'],
+        packages: [...packages, phonePage],
+        affectedPackages: [phonePage.name],
+      }),
+    ).toEqual({ affected: true, runtime: true, packages: ['local-runtime'] });
+  });
+
   it('adds each reader once, in name order, beside the affected packages', () => {
     expect(
       pullRequest(

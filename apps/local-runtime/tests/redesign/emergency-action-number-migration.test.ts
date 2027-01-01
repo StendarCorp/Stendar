@@ -9,6 +9,8 @@ import {
   stopHolding,
   type EmergencyPersistenceAccess,
 } from '@stendar/control/authority/emergency/assembly';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
+import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { PRODUCTION_PERSISTENCE_DEFINITIONS } from '../../src/composition/daemon.js';
@@ -63,8 +65,16 @@ const insertAction = (database: Database.Database, index: number, agent: string)
     effect_facts_json: JSON.stringify({
       effectType: 'exchange',
       workspaceId: 'default',
+      accountId: 'venue-account-1',
+      instrumentIds: ['VTK-USD'],
+      side: 'buy',
       executionPosture: 'verification_fixture',
       bindingId: 'venue-a',
+      bindingRevision: 1,
+      capabilityDigest: digest,
+      recoveryStrength: 'conclusive_lookup',
+      worstCaseNotional: '6',
+      count: 1,
     }),
     preview_json: '{}',
     valid_until: instant,
@@ -287,4 +297,61 @@ describe('the number of an accepted action', () => {
       cause: { _tag: 'EmergencyStoredFactError', fact: 'accepted_action' },
     });
   });
+});
+
+const clock: TrustedClockResource = {
+  monotonicEpoch: () => Effect.succeed(monotonicEpoch('after-upgrade')),
+  monotonicNow: () => Effect.succeed(Date.parse(instant)),
+  wallClockNow: () => Effect.succeed(Date.parse(instant)),
+  withCheckpoint: (observe) => observe(() => Effect.succeed(null)),
+  readCheckpoint: () => Effect.succeed(null),
+};
+
+describe('the first round after an upgrade', () => {
+  it.each([
+    { history: 'a stop still in force', events: ['stop'] },
+    { history: 'a stop that a resume lifted since', events: ['stop', 'resume'] },
+  ] as const)(
+    'ends the work that $history had left waiting, and no other work',
+    async ({ events }) => {
+      const databasePath = await upgraded((database) => {
+        insertAction(database, 1, 'agent-1');
+        insertAction(database, 2, 'agent-2');
+        events.forEach((event, index) => insertEvent(database, index + 1, event));
+      });
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resource = yield* openSqliteTestDatabase(databasePath);
+            yield* makeStoppedWork({
+              resource,
+              access: {
+                queryRows: (context, sql, parameters) =>
+                  resource.readTransaction(context).queryRows(sql, parameters),
+                execute: (context, sql, parameters) =>
+                  resource.writeTransaction(context).execute(sql, parameters),
+              },
+              clock,
+            }).endHeldWork;
+          }),
+        ),
+      );
+
+      withDatabase(databasePath, (database) => {
+        expect(
+          database
+            .prepare('SELECT id, state, terminal_cause FROM stendar_actions_records ORDER BY id')
+            .all(),
+        ).toEqual([
+          {
+            id: generatedId('act', 1),
+            state: 'cancelled',
+            terminal_cause: 'emergency_stop',
+          },
+          { id: generatedId('act', 2), state: 'scheduled', terminal_cause: null },
+        ]);
+      });
+    },
+  );
 });

@@ -22,6 +22,7 @@ import { signedCursors } from '../../contracts/signed-cursor.js';
 import {
   ASSOCIATION_OFFER_ACCEPT_REFUSALS,
   ASSOCIATION_OFFER_LIST_MAXIMUM,
+  StoredAssociationTermsSchema,
   UnrestrictedAssociationTermsSchema,
   type AssociationOfferAcceptRefusal,
   type AssociationOfferView,
@@ -86,7 +87,7 @@ const rejectedOutput = z
 export const AssociationOfferViewSchema = z
   .object({
     offerId: offerIdSchema,
-    terms: UnrestrictedAssociationTermsSchema,
+    terms: StoredAssociationTermsSchema,
     termsDigest: digestSchema,
     confirmation: z.enum(['same-computer', 'paired-device']),
     state: z.enum(ASSOCIATION_OFFER_STATES),

@@ -42,7 +42,7 @@ type Channel =
 const none: Channel = { kind: 'none' };
 
 export const openChannelSocket = (input: {
-  readonly url: string;
+  readonly relayUrl: string;
   readonly registration: RelayRegistration;
   readonly initiate: () => Promise<AwaitingResponse>;
   readonly handshakeMilliseconds: number;
@@ -140,7 +140,7 @@ export const openChannelSocket = (input: {
   };
 
   const socket = openRelaySocket({
-    url: input.url,
+    relayUrl: input.relayUrl,
     registration: input.registration,
     onEvent: (event) => {
       serially(() => handle(event));

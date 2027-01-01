@@ -63,8 +63,8 @@ describe('the relay edge', () => {
   it('routes requests and opens a WebSocket mailbox with the configured edge header', async () => {
     const fixture = await startTestRelay();
     expect(await requestPage(fixture.relay.port, '/')).toMatchObject({ status: 404 });
-    const peer = await fixture.connect();
     const { runtime } = await pairing();
+    const peer = await fixture.connectFor(runtime);
     expect(await peer.register(runtime)).toEqual({ type: 'registered', peer: 'offline' });
   });
 
