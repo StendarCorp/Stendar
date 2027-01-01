@@ -3234,6 +3234,7 @@ describe('a secret descriptor number the caller did not open', () => {
       PATH: process.env.PATH,
       HOME: paths.env.HOME,
       TMPDIR: paths.env.TMPDIR,
+      NODE_COMPILE_CACHE: join(paths.root, 'cli-compile-cache'),
       XDG_CONFIG_HOME: paths.env.XDG_CONFIG_HOME,
       XDG_STATE_HOME: paths.env.XDG_STATE_HOME,
       XDG_CACHE_HOME: paths.env.XDG_CACHE_HOME,
