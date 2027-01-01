@@ -1420,7 +1420,7 @@ describe('a paired phone session', () => {
     { name: 'took it before a resume', stopped: { kind: 'stale' }, code: 'stale' },
     {
       name: 'cannot say whether it recorded it',
-      stopped: new StorageTransactionError({ kind: 'operation-failed', stored: 'unknown' }),
+      stopped: new StorageTransactionError({ kind: 'operation-failed' }),
       code: 'unavailable',
     },
   ] as const)(
