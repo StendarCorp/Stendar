@@ -1,5 +1,4 @@
 import { appendFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
 import { mergeGroupCi, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
@@ -131,7 +130,7 @@ async function judge(): Promise<Judged> {
   return { summary, judgment };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const summary = required('GITHUB_STEP_SUMMARY');
   try {
     const judged = await judge();

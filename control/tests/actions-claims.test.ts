@@ -33,6 +33,8 @@ import {
 import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
+import { checkNotStopped, createStopTables } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -118,6 +120,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         return yield* Effect.promise(() => operation({ resource, access, lifecycle }));
@@ -196,6 +199,10 @@ const claim = (
     claimAction(context, {
       access: database.access,
       actionId: action.record.id,
+      notStopped: checkNotStopped(context, {
+        access: database.access,
+        actionId: action.record.id,
+      }),
       admissionEpoch: fence.admissionEpoch,
       executionGeneration: fence.executionGeneration,
       instanceId,
@@ -230,7 +237,11 @@ const submit = (database: Database, action: ActionRow, presented: ActionClaim) =
       access: database.access,
       actionId: action.record.id,
       claim: presented,
-      authorization: mintSubmissionAuthorization(context, action.record.id),
+      authorization: mintSubmissionAuthorization(
+        context,
+        checkNotStopped(context, { access: database.access, actionId: action.record.id }),
+        action.record.id,
+      ),
       recordedAt: at(3),
     }),
   );
@@ -257,17 +268,21 @@ const cancel = (database: Database, action: ActionRow, executionGeneration: numb
 
 const attemptRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT id, kind, ordinal, correlation_id, admission_epoch, execution_generation, execution_posture, status FROM stendar_actions_attempts ORDER BY ordinal',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT id, kind, ordinal, correlation_id, admission_epoch, execution_generation, execution_posture, status FROM stendar_actions_attempts ORDER BY ordinal',
+      ),
     ),
   );
 
 const claimRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT action_id, admission_epoch, execution_generation, instance_id, status FROM stendar_actions_claims',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT action_id, admission_epoch, execution_generation, instance_id, status FROM stendar_actions_claims',
+      ),
     ),
   );
 
@@ -545,10 +560,12 @@ describe('submission attempts fenced by execution generation', () => {
       });
       expect(
         await read(database, (context) =>
-          database.access.queryRows(
-            context,
-            'SELECT state, version FROM stendar_actions_records WHERE id = ?',
-            [action.record.id],
+          columnsOf(
+            database.access.queryRows(
+              context,
+              'SELECT state, version FROM stendar_actions_records WHERE id = ?',
+              [action.record.id],
+            ),
           ),
         ),
       ).toEqual([{ state: 'scheduled', version: 1 }]);

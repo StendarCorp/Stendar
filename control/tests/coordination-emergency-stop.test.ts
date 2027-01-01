@@ -1,55 +1,34 @@
-import { createHash } from 'node:crypto';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ActionClaim, ActionCoverage, PlanDraft } from '@stendar/control/actions';
+import { transitionAction, type ActionRow } from '@stendar/control/actions/assembly';
 import {
-  createActionRecord,
-  transitionAction,
-  type ActionRow,
-} from '@stendar/control/actions/assembly';
-import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
-import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
-import {
-  applyAcceptedEmergencyAuthority,
   listActiveRestrictions,
-  resumeScope,
   revokeEmergencyGrants,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
-import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import {
-  StandingAuthorizationDocumentSchema,
-  standingAuthorizationId,
-} from '@stendar/control/authority/standing-authorizations';
-import { applyAcceptedStandingAuthorization } from '@stendar/control/authority/standing-authorizations/assembly';
-import { canonicalJsonSha256, EffectFactsSchema } from '@stendar/control/contracts';
+  MessagingChannelIdSchema,
+  PairedPhoneDeviceTokenHashSchema,
+  PairedPhoneKeySchema,
+  PairedPhoneNameSchema,
+  RelayCredentialHandleSchema,
+} from '@stendar/control/authority/messaging';
 import {
-  HumanSessionPrincipalContextSchema,
-  NonHumanCredentialPrincipalContextSchema,
-  type NonHumanCredentialPrincipalContext,
-} from '@stendar/control/contracts/domain-envelopes';
-import { makeCommitment } from '@stendar/control/coordination/commitment';
-import {
-  makeEmergencyStop,
-  type EmergencyStopInput,
-} from '@stendar/control/coordination/emergency-stop';
-import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
-import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
-import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
+  createPairedPhoneChannel,
+  MESSAGING_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/messaging/assembly';
+import { canonicalJsonSha256 } from '@stendar/control/contracts';
+import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
+import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
+import { makeStoppedWork } from '@stendar/control/coordination/stopped-work';
 import {
   createCredentialOwner,
   decisionReference,
 } from '@stendar/control/identity/credentials/assembly';
-import {
-  advanceExecutionGeneration,
-  commitAdmissionEpoch,
-} from '@stendar/control/lifecycle/assembly';
-import {
-  StorageTransactionError,
-  runtimeInstanceId,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { StorageTransactionError } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialEpoch,
@@ -59,409 +38,87 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { damageStopFacts, hideFromIndex, restrictionsTable } from './support/stop-check.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
+import {
+  iso,
+  day,
+  venueA,
+  venueB,
+  globalScope,
+  agentPrincipal,
+  agent,
+  dependencies,
+  otherAgent,
+  human,
+  selfScope,
+  stopInput,
+  stop,
+  attemptStop,
+  startWorker,
+  pendingAction,
+  installGlobalRoute,
+  propose,
+  routedProposal,
+  createStandingGrant,
+  grantHumanResume,
+  resumeAnswer,
+  resume,
+  grantHumanStop,
+  claimScheduled,
+  scheduledAction,
+  commitAttempt,
+} from './support/emergency-stop-fixtures.js';
 
-const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
-const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
-const day = 86_400_000;
-const workerInstance = 'worker-instance-1';
-const venueA = 'venue-a';
-const venueB = 'venue-b';
-const runtime = 'runtime-emergency-stop';
-const operationContractDigest = 'c'.repeat(64);
-const planValidUntil = iso(financialStart + 900_000);
-const globalScope: EmergencyScope = { kind: 'global' };
+const waitingActions = async (harness: FinancialHarness, count: number): Promise<ActionRow[]> => {
+  const waiting: ActionRow[] = [];
+  for (let index = 0; index < count; index += 1) waiting.push(await pendingAction(harness));
+  return waiting;
+};
 
-const agentPrincipal = (principalId: string): NonHumanCredentialPrincipalContext =>
-  NonHumanCredentialPrincipalContextSchema.parse({
-    kind: 'non-human-credential',
-    principalId,
-    principalKind: 'agent',
-    credentialId: `ncr_${'a'.repeat(32)}`,
-    expiresAt: '2027-01-01T00:00:00.000Z',
-    revocationVersion: 1,
-    workspaceId: 'default',
-    scopes: ['actions:propose'],
+const pairedPhone = MessagingChannelIdSchema.parse(`mch_${'d'.repeat(32)}`);
+
+const pairPhone = (harness: FinancialHarness) =>
+  harness.write((context) => {
+    for (const definition of MESSAGING_PERSISTENCE_DEFINITIONS) {
+      harness.access.execute(context, definition.createStatement);
+    }
+    createPairedPhoneChannel(context, {
+      access: harness.access,
+      channelId: pairedPhone,
+      humanId: enrolledHuman,
+      name: PairedPhoneNameSchema.parse('Phone'),
+      link: {
+        phoneKey: PairedPhoneKeySchema.parse(`${'a'.repeat(42)}A`),
+        deviceTokenHash: PairedPhoneDeviceTokenHashSchema.parse(`${'b'.repeat(42)}A`),
+        relayCredentialHandle: RelayCredentialHandleSchema.parse(`rcr_${'c'.repeat(32)}`),
+      },
+      recordedAt: iso(financialStart),
+    });
   });
 
-const agent = agentPrincipal('agent-1');
-const otherAgent = agentPrincipal('agent-2');
+setFlagsFromString('--expose-gc');
+const collectGarbage: unknown = runInNewContext('gc');
 
-const human = HumanSessionPrincipalContextSchema.parse({
-  kind: 'human-session',
-  humanId: 'human-1',
-  authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
-  runtimeInstanceId: runtime,
-  sessionId: 'session-human-1',
-  authenticatedAt: iso(financialStart),
-  authorityEpoch: 1,
-  workspaceId: 'default',
-  scopes: [],
-});
-
-const selfScope = (principalId: string): EmergencyScope => ({
-  kind: 'self',
-  principalKind: 'agent',
-  principalId,
-});
-
-const draft = (bindingId: string): PlanDraft => ({
-  effectType: 'exchange',
-  envelope: { side: 'buy', quantity: '10', accountId: 'venue-account-1' },
-  digest: sha256('{"accountId":"venue-account-1","quantity":"10","side":"buy"}'),
-  effectFacts: EffectFactsSchema.parse({
-    effectType: 'exchange',
-    workspaceId: 'default',
-    accountId: 'venue-account-1',
-    instrumentIds: ['VTK-USD'],
-    side: 'buy',
-    executionPosture: 'verification_fixture',
-    bindingId,
-    bindingRevision: 1,
-    capabilityDigest: 'b'.repeat(64),
-    recoveryStrength: 'conclusive_lookup',
-    worstCaseNotional: '6',
-    count: 1,
-  }),
-  preview: { summary: 'Buy VTK' },
-  executionPosture: 'verification_fixture',
-  validUntil: planValidUntil,
-});
-
-const exchangeMaterial: DecisionMaterialBuilder = (source) => ({
-  revision: 'decision-material.v1',
-  effectType: source.effectType,
-  title: 'Buy VTK',
-  lines: [{ label: 'Account', value: source.effectFacts.accountId, disclosureClass: 'identifier' }],
-  consequences: 'Debits venue-account-1',
-  feeExplanation: 'No fee',
-  expiresAt: source.validUntil,
-});
-
-const dependencies = (harness: FinancialHarness) => ({
-  resource: harness.resource,
-  access: harness.access,
-  clock: harness.clock,
-});
-
-const stopInput = (
-  principal: unknown,
-  scope: unknown,
-  idempotencyKey: string,
-): EmergencyStopInput => ({
-  principal,
-  scope,
-  idempotencyKey,
-  callerRequestId: `caller-${idempotencyKey}`,
-  operationContractDigest,
-});
-
-const stop = (harness: FinancialHarness, input: EmergencyStopInput) =>
-  Effect.runPromise(makeEmergencyStop(dependencies(harness)).emergencyStop(input));
-
-const attemptStop = (harness: FinancialHarness, input: EmergencyStopInput) =>
-  Effect.runPromise(Effect.result(makeEmergencyStop(dependencies(harness)).emergencyStop(input)));
-
-const acceptanceDependencies = (harness: FinancialHarness) => ({
-  ...dependencies(harness),
-  materialBuilders: { exchange: exchangeMaterial },
-  runtimeInstanceId: runtime,
-});
-
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: harness.access.execute,
-});
-
-interface Fence {
-  readonly admissionEpoch: number;
-  readonly executionGeneration: number;
-}
-
-const startWorker = (harness: FinancialHarness): Promise<Fence> =>
-  harness.write((context) => ({
-    admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
-      instanceId: workerInstance,
-      recordedAt: iso(financialStart),
-    }).epoch,
-    executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
-      ownerId: runtimeInstanceId(workerInstance),
-      recordedAt: iso(financialStart),
-    }),
-  }));
-
-const storedPlan = async (
-  harness: FinancialHarness,
-  principal: NonHumanCredentialPrincipalContext,
-  bindingId: string,
-) => {
-  const stored = await Effect.runPromise(
-    makePlanStorage(dependencies(harness))(principal, () => ({
-      kind: 'plan',
-      draft: draft(bindingId),
-    })),
-  );
-  if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
-  return stored.plan;
+const liveHeapBytes = (): number => {
+  if (typeof collectGarbage !== 'function') throw new Error('expected a garbage collector');
+  Reflect.apply(collectGarbage, undefined, []);
+  return process.memoryUsage().heapUsed;
 };
 
-const storedAction = async (
-  harness: FinancialHarness,
-  input: {
-    readonly principal?: NonHumanCredentialPrincipalContext;
-    readonly bindingId?: string;
-    readonly state: 'scheduled' | 'awaiting_approval';
-    readonly coverage: ActionCoverage;
-  },
-): Promise<ActionRow> => {
-  const principal = input.principal ?? agent;
-  const plan = await storedPlan(harness, principal, input.bindingId ?? venueA);
-  return harness.write((context) =>
-    createActionRecord(context, {
-      access: harness.access,
-      plan,
-      principal,
-      callerRequestId: 'caller-emergency-stop',
-      coverageCutoff: 1,
-      acceptedPolicyRevision: 1,
-      explanation: null,
-      initial: {
-        state: input.state,
-        coverage: input.coverage,
-        terminalCause: null,
-        pendingReason: null,
-      },
-      recordedAt: iso(financialStart),
-    }),
-  );
-};
+const stopAs = (principal: unknown, scope: EmergencyScope) => (harness: FinancialHarness) =>
+  stop(harness, stopInput(principal, scope, 'stop-key-1'));
 
-const pendingAction = (
-  harness: FinancialHarness,
-  input: {
-    readonly principal?: NonHumanCredentialPrincipalContext;
-    readonly bindingId?: string;
-  } = {},
-) =>
-  storedAction(harness, {
-    ...input,
-    state: 'awaiting_approval',
-    coverage: { kind: 'human_approval' },
-  });
-
-const installGlobalRoute = (harness: FinancialHarness) =>
-  harness.write((context) =>
-    commitEnrollmentGlobalRoute(context, {
-      access: harness.access,
-      choice: 'global',
+const stopFromPhone = (harness: FinancialHarness) =>
+  Effect.runPromise(
+    makeEmergencyStop(dependencies(harness)).emergencyStopFromPairedPhone({
       humanId: enrolledHuman,
-      attemptId: 'emergency-stop-route',
+      messagingChannelId: pairedPhone,
+      phoneName: 'Phone',
+      idempotencyKey: 'phone-stop-1',
+      callerRequestId: 'caller-phone-stop-1',
     }),
   );
-
-const propose = async (
-  harness: FinancialHarness,
-  principal: NonHumanCredentialPrincipalContext,
-  idempotencyKey: string,
-) => {
-  const plan = await storedPlan(harness, principal, venueA);
-  const result = await Effect.runPromise(
-    makeProposalAcceptance(acceptanceDependencies(harness)).acceptProposal({
-      principal,
-      body: {
-        planId: plan.id,
-        planDigest: plan.digest,
-        idempotencyKey,
-        callerRequestId: `caller-${idempotencyKey}`,
-        explanation: null,
-        operationContractDigest: 'e'.repeat(64),
-      },
-    }),
-  );
-  if (result.kind !== 'accepted') throw new Error(`expected an accepted proposal ${result.kind}`);
-  return result.action;
-};
-
-const routedProposal = async (harness: FinancialHarness) => {
-  await installGlobalRoute(harness);
-  const action = await propose(harness, agent, 'proposal-key-1');
-  if (action.record.state !== 'awaiting_approval') {
-    throw new Error(`expected a routed proposal ${action.record.state}`);
-  }
-  return action;
-};
-
-const grantDocument = StandingAuthorizationDocumentSchema.parse({
-  subject: { principalKind: 'agent', principalId: 'agent-1' },
-  workspaceId: 'default',
-  effectType: 'exchange',
-  accounts: { kind: 'list', values: ['venue-account-1'] },
-  instruments: { kind: 'list', values: ['VTK-USD'] },
-  sides: { kind: 'any' },
-  executionPostures: { kind: 'list', values: ['verification_fixture'] },
-  executionBindings: { kind: 'any' },
-  perActionNotional: { kind: 'bounded', amount: '10' },
-  rollingNotional: { kind: 'bounded', amount: '100', windowMilliseconds: day },
-  rollingCount: { kind: 'bounded', count: 10, windowMilliseconds: day },
-  expiry: { kind: 'no_expiry' },
-  composition: { kind: 'standalone_only' },
-  uncertainty: { kind: 'none' },
-});
-
-const createStandingGrant = async (harness: FinancialHarness) => {
-  const requestId = controlChangeRequestId(`ccr_${'1'.repeat(32)}`);
-  await harness.write((context) =>
-    applyAcceptedStandingAuthorization(context, {
-      appendAudit: () => undefined,
-      access: harness.access,
-      humanId: enrolledHuman,
-      recordedAt: iso(financialStart),
-      request: {
-        id: requestId,
-        requester: { kind: 'agent', id: 'agent-1' },
-        requesterDisplayName: null,
-        workspaceId: 'default',
-        category: 'financial_authority',
-        proposal: { kind: 'create_standing_authorization', document: grantDocument },
-        revisionDigest: 'ab'.repeat(32),
-        disclosureDigest: 'cd'.repeat(32),
-        expiresAt: iso(financialStart + day),
-        state: 'accepted',
-        pendingReason: null,
-        decisionEpoch: 1,
-        recordVersion: 2,
-        callerRequestId: 'caller-grant-1',
-        assignment: null,
-      },
-    }),
-  );
-  const rows = await harness.query(
-    'SELECT id FROM stendar_authority_standing_authorizations WHERE accepted_request_id = ?',
-    [requestId],
-  );
-  return standingAuthorizationId(String(rows[0]?.id));
-};
-
-const grantHumanResume = (harness: FinancialHarness, scope: EmergencyScope) =>
-  harness.write((context) =>
-    applyAcceptedEmergencyAuthority(context, {
-      appendAudit: () => undefined,
-      access: harness.access,
-      humanId: enrolledHuman,
-      recordedAt: iso(financialStart),
-      request: {
-        id: controlChangeRequestId(`ccr_${'3'.repeat(32)}`),
-        requester: { kind: 'human', id: 'human-1' },
-        requesterDisplayName: null,
-        workspaceId: 'default',
-        category: 'execution_controls',
-        proposal: { kind: 'grant_emergency_authority', capability: 'resume', scope },
-        revisionDigest: 'ab'.repeat(32),
-        disclosureDigest: 'cd'.repeat(32),
-        expiresAt: iso(financialStart + day),
-        state: 'accepted',
-        pendingReason: null,
-        decisionEpoch: 1,
-        recordVersion: 2,
-        callerRequestId: 'caller-emergency-resume-grant-1',
-        assignment: null,
-      },
-    }),
-  );
-
-const resumeAnswer = (harness: FinancialHarness, scope: EmergencyScope, idempotencyKey: string) =>
-  harness.write((context) =>
-    resumeScope(context, {
-      access: harness.access,
-      principal: { principalKind: 'human', principalId: enrolledHuman },
-      scope,
-      idempotency: {
-        workspaceId: 'default',
-        operationContractDigest,
-        idempotencyKey,
-        callerRequestId: `caller-${idempotencyKey}`,
-      },
-      recordedAt: iso(financialStart),
-      appendAudit: () => undefined,
-    }),
-  );
-
-const resume = async (
-  harness: FinancialHarness,
-  scope: EmergencyScope,
-  idempotencyKey: string,
-): Promise<void> => {
-  await grantHumanResume(harness, scope);
-  const result = await resumeAnswer(harness, scope, idempotencyKey);
-  if (result.kind !== 'resumed') throw new Error(`expected a resume ${result.kind}`);
-};
-
-const grantHumanStop = (harness: FinancialHarness, scope: EmergencyScope) =>
-  harness.write((context) =>
-    applyAcceptedEmergencyAuthority(context, {
-      appendAudit: () => undefined,
-      access: harness.access,
-      humanId: enrolledHuman,
-      recordedAt: iso(financialStart),
-      request: {
-        id: controlChangeRequestId(`ccr_${'2'.repeat(32)}`),
-        requester: { kind: 'human', id: 'human-1' },
-        requesterDisplayName: null,
-        workspaceId: 'default',
-        category: 'execution_controls',
-        proposal: { kind: 'grant_emergency_authority', capability: 'stop', scope },
-        revisionDigest: 'ab'.repeat(32),
-        disclosureDigest: 'cd'.repeat(32),
-        expiresAt: iso(financialStart + day),
-        state: 'accepted',
-        pendingReason: null,
-        decisionEpoch: 1,
-        recordVersion: 2,
-        callerRequestId: 'caller-emergency-grant-1',
-        assignment: null,
-      },
-    }),
-  );
-
-const claimScheduled = async (harness: FinancialHarness, fence: Fence, action: ActionRow) => {
-  const result = await Effect.runPromise(
-    makeExecutionStart(acceptanceDependencies(harness)).startExecution({
-      actionId: action.record.id,
-      admissionEpoch: fence.admissionEpoch,
-      executionGeneration: fence.executionGeneration,
-      instanceId: workerInstance,
-    }),
-  );
-  if (result.kind !== 'reserved') throw new Error(`expected a reserved start ${result.kind}`);
-  return result.claim;
-};
-
-const scheduledAction = async (
-  harness: FinancialHarness,
-  grant: Awaited<ReturnType<typeof createStandingGrant>>,
-) =>
-  storedAction(harness, {
-    state: 'scheduled',
-    coverage: {
-      kind: 'standing_authorization',
-      standingAuthorizationId: grant,
-      standingAuthorizationVersion: 1,
-    },
-  });
-
-const commitAttempt = async (harness: FinancialHarness, action: ActionRow, claim: ActionClaim) => {
-  const committed = await Effect.runPromise(
-    makeCommitment(dependencies(harness)).commitAttempt({
-      actionId: action.record.id,
-      claim,
-      bindingId: venueA,
-    }),
-  );
-  if (committed.kind !== 'committed') throw new Error(`expected a commitment ${committed.kind}`);
-};
 
 const issueAgentThroughM2 = async (harness: FinancialHarness) => {
   const credential = await harness.write((context) => {
@@ -548,6 +205,30 @@ const stopAudits = (harness: FinancialHarness) =>
     "SELECT scope, event_type, actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.emergency.stopped' ORDER BY ordinal",
   );
 
+const endedAudits = async (harness: FinancialHarness) =>
+  (
+    await harness.query(
+      "SELECT scope, actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'action.execution.ended' ORDER BY json_extract(evidence_json, '$.actionId')",
+    )
+  ).map((row) => ({
+    scope: row.scope,
+    actorId: row.actor_id,
+    evidence: auditEvidence(row),
+  }));
+
+const endedByStop = (actionId: string, restrictionId: string) => ({
+  scope: 'default',
+  actorId: 'kernel',
+  evidence: {
+    actionId,
+    state: 'cancelled',
+    terminalCause: 'emergency_stop',
+    restrictionId,
+    executionPosture: 'verification_fixture',
+    stendarAttribution: { actorId: 'kernel', subjectCredentialIds: [] },
+  },
+});
+
 const auditEvidence = (row: Readonly<Record<string, unknown>> | undefined): unknown =>
   JSON.parse(String(row?.evidence_json));
 
@@ -570,6 +251,14 @@ const durableState = async (harness: FinancialHarness) => ({
   ),
 });
 
+const unreadableStop = {
+  _tag: 'Failure',
+  failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
+};
+
+const newestFirst = (actions: readonly ActionRow[]): string[] =>
+  actions.map(({ record }) => record.id).toReversed();
+
 const sortedIds = (actions: readonly ActionRow[]): string[] =>
   actions.map((action) => action.record.id).sort();
 
@@ -590,7 +279,7 @@ describe('emergency stop transition', () => {
 
       const result = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
 
-      const expectedIds = sortedIds([routed, scheduled]);
+      const expectedIds = newestFirst([routed, scheduled]);
       if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
       expect(result.replayed).toBe(false);
       expect(result.cancelledActionIds).toStrictEqual(expectedIds);
@@ -623,12 +312,13 @@ describe('emergency stop transition', () => {
         restrictionId: result.restriction.id,
         scopeKey: 'global',
         authoritySource: 'emergency_grant',
-        cancelled: expectedIds.map((actionId) => ({
-          actionId,
-          executionPosture: 'verification_fixture',
-        })),
         stendarAttribution: { actorId: 'human-1', subjectCredentialIds: [] },
       });
+      expect(await endedAudits(harness)).toStrictEqual(
+        sortedIds([routed, scheduled]).map((actionId) =>
+          endedByStop(actionId, result.restriction.id),
+        ),
+      );
     });
   });
 
@@ -673,7 +363,7 @@ describe('emergency stop transition', () => {
         await snapshot(executing.record.id),
         await snapshot(reconciling.record.id),
       ]).toStrictEqual(before);
-      expect(auditEvidence((await stopAudits(harness))[0])).toMatchObject({ cancelled: [] });
+      expect(await endedAudits(harness)).toStrictEqual([]);
     });
   });
 
@@ -941,6 +631,51 @@ describe('emergency stop transition', () => {
     });
   });
 
+  it('stores the stop first and then its audit record whole or not at all', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      await waitingActions(harness, 3);
+      const before = await durableState(harness);
+      const counters = () => harness.query('SELECT next_ordinal FROM stendar_audit_chain_state');
+      const countersBefore = await counters();
+      const { resource, access } = harness;
+      let counted = 0;
+      const { emergencyStop } = makeEmergencyStop({
+        ...dependencies(harness),
+        resource: {
+          ...resource,
+          write: (operation) =>
+            resource.write((context) => {
+              access.execute(context, 'COMMIT');
+              return operation(context);
+            }),
+        },
+        access: {
+          ...access,
+          execute: (context, sql, parameters) => {
+            if (sql.startsWith('INSERT INTO stendar_audit_chain_state')) counted += 1;
+            if (counted === 1) {
+              throw new StorageTransactionError({ kind: 'operation-failed', cause: null });
+            }
+            access.execute(context, sql, parameters);
+          },
+        },
+      });
+
+      const answer = await Effect.runPromise(
+        Effect.result(emergencyStop(stopInput(agent, selfScope('agent-1'), 'stop-key-1'))),
+      );
+
+      expect(answer._tag).toBe('Failure');
+      expect(counted).toBe(1);
+      expect(await durableState(harness)).toMatchObject({
+        ...before,
+        restrictions: [{ scope_key: 'self:agent:agent-1' }],
+      });
+      expect(await counters()).toEqual(countersBefore);
+    });
+  });
+
   it('replays a repeated key as the recorded restriction with replayed true and null cancelled IDs and writes nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
@@ -957,6 +692,7 @@ describe('emergency stop transition', () => {
         kind: 'stopped',
         restriction: first.restriction,
         cancelledActionIds: null,
+        coversUnlistedActions: null,
         replayed: true,
       });
       expect(await durableState(harness)).toStrictEqual(written);
@@ -989,39 +725,178 @@ describe('emergency stop transition', () => {
         kind: 'stopped',
         restriction: first.restriction,
         cancelledActionIds: null,
+        coversUnlistedActions: null,
         replayed: true,
       });
       expect(await durableState(harness)).toStrictEqual(written);
     });
   });
 
-  it('stops again on a key the person already resumed instead of replaying the resumed restriction', async () => {
+  it('asks for a new stop and changes nothing when the key of a lifted stop is repeated', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       const input = stopInput(human, globalScope, 'stop-key-1');
-      const first = await stop(harness, input);
-      if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
+      await stop(harness, input);
       await resume(harness, globalScope, 'resume-key-1');
-      const waiting = await pendingAction(harness);
+      const proposedSince = await pendingAction(harness);
+      const before = await durableState(harness);
 
-      const again = await stop(harness, input);
+      const repeated = await stop(harness, input);
 
-      expect(again).toMatchObject({
-        kind: 'stopped',
-        cancelledActionIds: [waiting.record.id],
-        replayed: false,
+      expect(repeated).toStrictEqual({ kind: 'needs_new_stop', scopeKey: 'global' });
+      expect(await durableState(harness)).toStrictEqual(before);
+      expect(await actionRecord(harness, proposedSince.record.id)).toMatchObject({
+        state: 'awaiting_approval',
       });
-      if (again.kind !== 'stopped') throw new Error(`expected a stop ${again.kind}`);
-      expect(again.restriction.id).not.toBe(first.restriction.id);
+    });
+  });
+
+  it('answers a repeated key with the stop in force when someone stopped the scope again after a resume, and changes nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      const input = stopInput(human, globalScope, 'stop-key-1');
+      await stop(harness, input);
+      await resume(harness, globalScope, 'resume-key-1');
+      const inForce = await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+      if (inForce.kind !== 'stopped') throw new Error(`expected a stop ${inForce.kind}`);
+      const before = await durableState(harness);
+
+      const repeated = await stop(harness, input);
+
+      expect(repeated).toStrictEqual({
+        kind: 'stopped',
+        restriction: inForce.restriction,
+        cancelledActionIds: null,
+        coversUnlistedActions: null,
+        replayed: true,
+      });
+      expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('records a new stop for a key that an earlier build had stored together with a resume', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await resume(harness, globalScope, 'resume-key-1');
+      const lift = (await restrictionRows(harness)).at(-1);
+      await stop(
+        harness,
+        stopInput(
+          human,
+          globalScope,
+          canonicalJsonSha256({ idempotencyKey: 'stop-key-2', resumedBy: lift?.['id'] }),
+        ),
+      );
+
+      const repeated = await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+
+      expect(repeated).toMatchObject({ kind: 'stopped', replayed: false });
       expect((await restrictionRows(harness)).map((row) => row.event)).toStrictEqual([
         'stop',
         'resume',
         'stop',
+        'stop',
       ]);
-      expect(await actionRecord(harness, waiting.record.id)).toMatchObject({
-        state: 'cancelled',
-        terminal_cause: 'emergency_stop',
+    });
+  });
+
+  it.each(
+    (['first', 'last'] as const).flatMap((lift) => [
+      { lift, name: 'the number 0', change: 'sequence = 0' },
+      { lift, name: 'a negative number', change: 'sequence = -5' },
+      { lift, name: 'a text as its number', change: "sequence = 'x'" },
+      { lift, name: 'a number that is too large', change: 'sequence = 1152921504606846976' },
+      { lift, name: 'the name of a stop', change: "event = 'stop'" },
+    ]),
+  )(
+    'a used key records nothing at any scope beside a $lift resume with $name',
+    async ({ lift, change }) => {
+      await withFinancialDatabase(async (harness) => {
+        await grantHumanStop(harness, globalScope);
+        await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+        await resume(harness, globalScope, 'resume-key-1');
+        await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+        if (lift === 'last') await resumeAnswer(harness, globalScope, 'resume-key-2');
+        await pendingAction(harness);
+        await damageStopFacts(
+          harness,
+          `UPDATE ${restrictionsTable} SET ${change} WHERE sequence = ?`,
+          [lift === 'first' ? 2 : 4],
+        );
+        const before = await durableState(harness);
+
+        for (const key of ['stop-key-1', 'stop-key-2']) {
+          expect(
+            await stop(harness, stopInput(human, { kind: 'connector', bindingId: venueA }, key)),
+          ).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+          expect(await attemptStop(harness, stopInput(human, globalScope, key))).toMatchObject(
+            unreadableStop,
+          );
+        }
+
+        expect(await durableState(harness)).toStrictEqual(before);
       });
+    },
+  );
+
+  it('answers a used key from the stored stops, and writes nothing', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await resume(harness, globalScope, 'resume-key-1');
+      const inForce = await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+      if (inForce.kind !== 'stopped') throw new Error(`expected a stop ${inForce.kind}`);
+      await hideFromIndex(harness, `${restrictionsTable}_resume`, 'AND sequence < 2');
+      const before = await durableState(harness);
+
+      for (const key of ['stop-key-1', 'stop-key-2']) {
+        expect(
+          await stop(harness, stopInput(human, { kind: 'connector', bindingId: venueA }, key)),
+        ).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+        expect(await stop(harness, stopInput(human, globalScope, key))).toMatchObject({
+          kind: 'stopped',
+          restriction: { id: inForce.restriction.id },
+          replayed: true,
+        });
+      }
+
+      expect(await durableState(harness)).toStrictEqual(before);
+    });
+  });
+
+  it('reads the stops by their numbers, whatever order the table stores them in', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await resume(harness, globalScope, 'resume-key-1');
+      const again = await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+      if (again.kind !== 'stopped') throw new Error(`expected a stop ${again.kind}`);
+      await damageStopFacts(harness, `UPDATE ${restrictionsTable} SET rowid = 10 - sequence`, []);
+
+      const listed = await harness.write((context) =>
+        listActiveRestrictions(context, { access: harness.access }),
+      );
+
+      expect(listed.map(({ id }) => id)).toStrictEqual([again.restriction.id]);
+    });
+  });
+
+  it('lists a stop in force and denies a proposal under it although the index of scopes lacks it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      await grantHumanStop(harness, globalScope);
+      const stopped = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
+      await hideFromIndex(harness, `${restrictionsTable}_scope`, 'WHERE sequence < 1');
+
+      const listed = await harness.write((context) =>
+        listActiveRestrictions(context, { access: harness.access }),
+      );
+      const denied = await propose(harness, agent, 'proposal-key-1');
+
+      expect(listed.map(({ id }) => id)).toStrictEqual([stopped.restriction.id]);
+      expect(denied.record).toMatchObject({ state: 'denied', terminalCause: 'emergency_stop' });
     });
   });
 
@@ -1062,35 +937,6 @@ describe('emergency stop transition', () => {
         { kind: 'rejected', reason: 'idempotency-mismatch' },
       ]);
       expect(await durableState(harness)).toStrictEqual(before);
-    });
-  });
-
-  it('records a new stop when the key was never used at another scope, though another scope holds a stop whose plain key equals this key bound to a lift elsewhere', async () => {
-    await withFinancialDatabase(async (harness) => {
-      const liftedElsewhere: EmergencyScope = { kind: 'connector', bindingId: venueA };
-      await grantHumanStop(harness, globalScope);
-      await stop(harness, stopInput(human, liftedElsewhere, 'stop-key-0'));
-      await resume(harness, liftedElsewhere, 'resume-key-0');
-      const lift = (await restrictionRows(harness)).find((row) => row['event'] === 'resume');
-      await stop(
-        harness,
-        stopInput(
-          human,
-          { kind: 'connector', bindingId: venueB },
-          canonicalJsonSha256({ idempotencyKey: 'stop-key-1', resumedBy: lift?.['id'] }),
-        ),
-      );
-
-      const result = await stop(
-        harness,
-        stopInput(human, { kind: 'workspace', workspaceId: 'workspace-beta' }, 'stop-key-1'),
-      );
-
-      expect(result).toMatchObject({
-        kind: 'stopped',
-        restriction: { scopeKey: 'workspace:workspace-beta' },
-        replayed: false,
-      });
     });
   });
 
@@ -1140,27 +986,29 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('returns idempotency-mismatch and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
+  it('fails and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      await harness.execute('DROP TRIGGER stendar_authority_emergency_restrictions_kept_update');
       await harness.execute(
         `UPDATE stendar_authority_emergency_restrictions SET intent_digest = ? WHERE event = 'stop'`,
         ['e'.repeat(64)],
       );
       const before = await durableState(harness);
 
-      const result = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      const result = await attemptStop(harness, stopInput(human, globalScope, 'stop-key-1'));
 
-      expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
+      expect(result).toMatchObject(unreadableStop);
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });
 
-  it('returns idempotency-mismatch and writes nothing when a key is repeated for the same scope under a changed operation contract digest', async () => {
+  it('replays a repeated key for the same scope under a changed operation contract digest and writes nothing', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
-      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      const first = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      if (first.kind !== 'stopped') throw new Error(`expected a stop ${first.kind}`);
       await pendingAction(harness);
       const before = await durableState(harness);
 
@@ -1169,30 +1017,11 @@ describe('emergency stop transition', () => {
         operationContractDigest: 'f'.repeat(64),
       });
 
-      expect(result).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
-      expect(await durableState(harness)).toStrictEqual(before);
-    });
-  });
-
-  it('leaves no restriction, both actions unchanged, and no audit record when a storage fault hits transitionAction for the second of two actions', async () => {
-    await withFinancialDatabase(async (harness) => {
-      await grantHumanStop(harness, globalScope);
-      await pendingAction(harness);
-      await pendingAction(harness);
-      await harness.execute(
-        "CREATE TRIGGER inject_storage_fault BEFORE UPDATE ON stendar_actions_records WHEN NEW.state = 'cancelled' AND (SELECT COUNT(*) FROM stendar_actions_records WHERE state = 'cancelled') = 1 BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
-      );
-      const before = await durableState(harness);
-
-      const result = await attemptStop(harness, stopInput(human, globalScope, 'stop-key-1'));
-
-      if (result._tag !== 'Failure') throw new Error('expected the stop to fail');
-      expect(result.failure).toBeInstanceOf(StorageTransactionError);
-      expect(before.restrictions).toStrictEqual([]);
-      expect(before.actions.map((row) => row.state)).toStrictEqual([
-        'awaiting_approval',
-        'awaiting_approval',
-      ]);
+      expect(result).toMatchObject({
+        kind: 'stopped',
+        restriction: first.restriction,
+        replayed: true,
+      });
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });
@@ -1217,21 +1046,23 @@ describe('emergency stop transition', () => {
 
 type ReplayChange = 'stop' | 'resume';
 type ReplayCall = { change: ReplayChange; binding: string; key: string };
-type ReplayAnswer = 'stopped' | 'resumed' | 'not_stopped' | 'rejected' | 'idempotency_conflict';
+type ReplayAnswer =
+  | 'stopped'
+  | 'needs_new_stop'
+  | 'resumed'
+  | 'not_stopped'
+  | 'rejected'
+  | 'idempotency_conflict';
 
 interface ReplayModel {
   readonly events: Map<string, ReplayChange[]>;
-  readonly lastResume: Map<string, number>;
   readonly stopScopes: Map<string, string>;
-  readonly stopKeys: Set<string>;
   readonly resumeKeys: Map<string, string>;
 }
 
 const emptyReplayModel = (): ReplayModel => ({
   events: new Map(),
-  lastResume: new Map(),
   stopScopes: new Map(),
-  stopKeys: new Set(),
   resumeKeys: new Map(),
 });
 
@@ -1251,12 +1082,11 @@ const modelCall = (
   const { change, scope, key } = call;
   if (change === 'stop') {
     const keyScope = model.stopScopes.get(key);
-    if (keyScope !== undefined && keyScope !== scope) return { answer: 'rejected', writes: false };
-    const resumed = model.lastResume.get(scope);
-    const bound = resumed === undefined ? key : `${key} after resume ${String(resumed)}`;
-    if (model.stopKeys.has(bound)) return { answer: 'stopped', writes: false };
+    if (keyScope !== undefined) {
+      const answer = modelStopped(model, scope) ? 'stopped' : 'needs_new_stop';
+      return { answer: keyScope === scope ? answer : 'rejected', writes: false };
+    }
     model.stopScopes.set(key, scope);
-    model.stopKeys.add(bound);
     modelRecord(model, scope, 'stop');
     return { answer: 'stopped', writes: true };
   }
@@ -1271,9 +1101,128 @@ const modelCall = (
   if (!modelStopped(model, scope)) return { answer: 'not_stopped', writes: false };
   modelRecord(model, scope, 'resume');
   model.resumeKeys.set(key, scope);
-  model.lastResume.set(scope, model.resumeKeys.size);
   return { answer: 'resumed', writes: true };
 };
+
+describe('emergency stop audit records', () => {
+  const stopRoutes = [
+    ['a human stops everything', stopAs(human, globalScope)],
+    ['an agent stops itself', stopAs(agent, selfScope('agent-1'))],
+    ['a paired phone stops everything', stopFromPhone],
+  ] as const;
+
+  it.each(stopRoutes)(
+    '%s, and every action the stop cancels has its own audit record that names the stop',
+    async (_route, send) => {
+      await withFinancialDatabase(async (harness) => {
+        await grantHumanStop(harness, globalScope);
+        await seedAgentInWorkspace(harness, 'agent-1', 'default');
+        await pairPhone(harness);
+        const waiting = await waitingActions(harness, 2_000);
+
+        const result = await send(harness);
+
+        if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
+        expect(result.cancelledActionIds).toStrictEqual(newestFirst(waiting).slice(0, 100));
+        expect(result.coversUnlistedActions).toBe(true);
+        const { endHeldWork } = makeStoppedWork(dependencies(harness));
+        for (let round = 0; round < 19; round += 1) await Effect.runPromise(endHeldWork);
+        expect(
+          await harness.query(
+            'SELECT state, terminal_cause, COUNT(*) AS actions FROM stendar_actions_records GROUP BY state, terminal_cause',
+          ),
+        ).toStrictEqual([
+          { state: 'cancelled', terminal_cause: 'emergency_stop', actions: waiting.length },
+        ]);
+        expect((await restrictionRows(harness)).map((row) => row.id)).toStrictEqual([
+          result.restriction.id,
+        ]);
+        expect(await stopAudits(harness)).toHaveLength(1);
+        expect(await endedAudits(harness)).toStrictEqual(
+          sortedIds(waiting).map((actionId) => endedByStop(actionId, result.restriction.id)),
+        );
+      });
+    },
+    60_000,
+  );
+
+  it('ends the work of a stopped connector, and no other work', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      const covered = await waitingActions(harness, 60);
+      const others = [];
+      for (let index = 0; index < 60; index += 1) {
+        others.push(await pendingAction(harness, { bindingId: venueB }));
+      }
+
+      const result = await stop(
+        harness,
+        stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-1'),
+      );
+
+      if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
+      expect(result.cancelledActionIds).toStrictEqual(newestFirst(covered));
+      expect(await endedAudits(harness)).toStrictEqual(
+        sortedIds(covered).map((actionId) => endedByStop(actionId, result.restriction.id)),
+      );
+      expect(
+        await harness.query(
+          "SELECT id FROM stendar_actions_records WHERE state = 'awaiting_approval' ORDER BY id",
+        ),
+      ).toStrictEqual(sortedIds(others).map((id) => ({ id })));
+    });
+  });
+
+  it('keeps no plan in memory after it has read it, in the answer to the stop and in the round after it', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      const covered = await waitingActions(harness, 160);
+      const others = [];
+      for (let index = 0; index < 60; index += 1) {
+        others.push(await pendingAction(harness, { principal: otherAgent }));
+      }
+      const planCharacters = 200_000;
+      await harness.execute('UPDATE stendar_actions_plans SET preview_json = ?', [
+        JSON.stringify({ summary: 'é'.repeat(planCharacters) }),
+      ]);
+      const { access } = harness;
+      const heapAtEachRead: number[] = [];
+      const measured: ReturnType<typeof dependencies> = {
+        ...dependencies(harness),
+        access: {
+          ...access,
+          queryRows: (context, sql, parameters) => {
+            if (sql.includes('FROM stendar_actions_plans')) heapAtEachRead.push(liveHeapBytes());
+            return access.queryRows(context, sql, parameters);
+          },
+        },
+      };
+      const heapBefore = liveHeapBytes();
+
+      const result = await Effect.runPromise(
+        makeEmergencyStop(measured).emergencyStop(
+          stopInput(agent, selfScope('agent-1'), 'stop-key-1'),
+        ),
+      );
+      const { endHeldWork } = makeStoppedWork(measured);
+      await Effect.runPromise(endHeldWork);
+      await Effect.runPromise(endHeldWork);
+
+      if (result.kind !== 'stopped') throw new Error(`expected a stop ${result.kind}`);
+      expect(result.cancelledActionIds).toStrictEqual(newestFirst(covered).slice(0, 100));
+      expect(await endedAudits(harness)).toStrictEqual(
+        sortedIds(covered).map((actionId) => endedByStop(actionId, result.restriction.id)),
+      );
+      expect(
+        await harness.query(
+          "SELECT id FROM stendar_actions_records WHERE state = 'awaiting_approval' ORDER BY id",
+        ),
+      ).toStrictEqual(sortedIds(others).map((id) => ({ id })));
+      expect(heapAtEachRead).toHaveLength(covered.length);
+      expect(Math.max(...heapAtEachRead) - heapBefore).toBeLessThan(10 * planCharacters);
+    });
+  }, 60_000);
+});
 
 describe('emergency stop and resume replays', () => {
   it('answers every stop and resume as a reference model that replays a reused resume key while its scope is not stopped now does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {

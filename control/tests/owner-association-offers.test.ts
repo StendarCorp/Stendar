@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { canonicalJsonSha256, canonicalJsonStringify } from '@stendar/control/contracts';
 import { matching } from '../../tests/matchers.js';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import {
@@ -15,7 +16,10 @@ import {
   readOwnerAssociationOffer,
   withdrawAssociationOffer,
 } from '@stendar/control/identity/owner/association-offer-programs';
-import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
+import {
+  ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+  insertAssociationOffer,
+} from '@stendar/control/identity/owner/association-offers';
 import { OwnerGrantWithdrawn } from '@stendar/control/identity/owner/assembly';
 import {
   createCredentialAssociation,
@@ -29,7 +33,14 @@ import {
   ownerAssociationOfferAcceptContract,
   ownerAssociationOfferCreateContract,
   ownerAssociationOfferInspectContract,
+  ownerAssociationOfferReadContract,
 } from '@stendar/control/identity/owner/operations';
+import { commitEnrollmentAuthenticator } from '@stendar/control/identity/assembly';
+import {
+  RECOVERY_CODE_PERSISTENCE_DEFINITIONS,
+  commitEnrollmentRecoverySet,
+  recoveryCodeSetId,
+} from '@stendar/control/identity/recovery/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -216,8 +227,18 @@ const offerState = async (harness: FinancialHarness, offerId: string) =>
     )
   )[0]?.state;
 
-const ownerRows = (harness: FinancialHarness) =>
-  harness.query('SELECT * FROM stendar_identity_owner ORDER BY rowid');
+const ownerRows = async (harness: FinancialHarness) => ({
+  owner: await harness.query('SELECT * FROM stendar_identity_owner ORDER BY rowid'),
+  passphrase: await harness.query(
+    'SELECT * FROM stendar_identity_passphrase_authenticators ORDER BY human_id',
+  ),
+  recoverySets: await harness.query(
+    'SELECT * FROM stendar_identity_recovery_code_sets ORDER BY id',
+  ),
+  recoveryCodes: await harness.query(
+    'SELECT * FROM stendar_identity_recovery_codes ORDER BY set_id, ordinal',
+  ),
+});
 
 describe('owner association offers', () => {
   it('shows the owner every owner-view operation the credential can use, and offers exactly those terms to that credential for ten minutes', async () => {
@@ -230,6 +251,9 @@ describe('owner association offers', () => {
           ownerId: String(enrolledHuman),
           credentialId: 'cred-agent',
           agentId: 'principal-cred-agent',
+          agentDisplayName: 'Agent',
+          credentialIssuedAt: iso(financialStart - day),
+          credentialExpiresAt: iso(financialStart + 60 * day),
           credentialScopes: ['action:read', 'audit:read'],
           access: 'unrestricted',
           expiresAt: iso(financialStart + 30 * day),
@@ -267,10 +291,117 @@ describe('owner association offers', () => {
     });
   });
 
-  it('makes the association only when the credential accepts the same terms, attributes the offer to the owner and the acceptance to the agent, and leaves the owner unchanged', async () => {
+  it('requires a fresh review if the registered name or issue date changes', async () => {
     await withOffers(async (harness) => {
       await seedCredential(harness, 'cred-agent');
+      const shown = await preview(harness, 'cred-agent');
+      if (shown.kind !== 'previewed') throw new Error('expected terms');
+      await harness.execute(
+        "UPDATE stendar_identity_non_human_principals SET display_name = 'Renamed' WHERE id = 'principal-cred-agent'",
+      );
+      expect(
+        await offer(harness, { credentialId: 'cred-agent', termsDigest: shown.termsDigest }),
+      ).toEqual({ kind: 'refused', reason: 'terms-changed' });
+      const pending = await offered(harness, 'cred-agent');
+      await harness.execute(
+        "UPDATE stendar_identity_credentials SET issued_at = ? WHERE id = 'cred-agent'",
+        [iso(financialStart)],
+      );
+      expect(await accept(harness, pending)).toEqual({ kind: 'refused', reason: 'terms-changed' });
+      expect(await offerState(harness, pending.offerId)).toBe('void');
+      expect(
+        await harness.query('SELECT id FROM stendar_identity_credential_associations'),
+      ).toEqual([]);
+    });
+  });
+
+  it('reads a stored revision 1 offer and accepts only its original terms', async () => {
+    await withOffers(async (harness) => {
+      await seedCredential(harness, 'cred-agent');
+      const terms = {
+        revision: 1,
+        ownerId: String(enrolledHuman),
+        ownerAuthorityEpoch: 1,
+        credentialId: 'cred-agent',
+        agentId: 'principal-cred-agent',
+        credentialScopes: ['action:read', 'audit:read'],
+        credentialExpiresAt: iso(financialStart + 60 * day),
+        access: 'unrestricted',
+        expiresAt: iso(financialStart + 30 * day),
+        ownerView: ['action.list', 'audit.read'],
+      };
+      const termsDigest = canonicalJsonSha256(terms);
+      const stored = await harness.write((context) =>
+        insertAssociationOffer(context, {
+          access: harness.access,
+          principalId: enrolledHuman,
+          credentialKind: 'agent-credential',
+          credentialRef: terms.credentialId,
+          offerAccess: 'unrestricted',
+          expiresAt: terms.expiresAt,
+          termsJson: canonicalJsonStringify(terms),
+          termsDigest,
+          confirmation: 'same-computer',
+          ownerAuthorityEpoch: terms.ownerAuthorityEpoch,
+          createdAt: now.recordedAt,
+          offerExpiresAt: iso(financialStart + 10 * minute),
+          decisionOperationId: 'identity.owner.association.offer.create',
+          decisionInputDigest: 'b'.repeat(64),
+        }),
+      );
+      const read = await harness.write((context) =>
+        readOwnerAssociationOffer(context, {
+          access: harness.access,
+          grant: grantFor('identity.owner.association.offer.read'),
+          offerId: stored.id,
+          now,
+        }),
+      );
+      expect(ownerAssociationOfferReadContract.output.parse(read)).toMatchObject({
+        kind: 'found',
+        offer: { terms, termsDigest },
+      });
+      const fresh = await preview(harness, 'cred-agent');
+      if (fresh.kind !== 'previewed') throw new Error('expected terms');
+      expect(await accept(harness, { offerId: stored.id, termsDigest: fresh.termsDigest })).toEqual(
+        { kind: 'refused', reason: 'terms-digest-mismatch' },
+      );
+      expect(await accept(harness, { offerId: stored.id, termsDigest })).toMatchObject({
+        kind: 'accepted',
+        offer: { terms, termsDigest },
+      });
+    });
+  });
+
+  it('makes the association only when the credential accepts the same terms, attributes the offer to the owner and the acceptance to the agent, and preserves the owner, passphrase and recovery codes', async () => {
+    await withOffers(async (harness) => {
+      await seedCredential(harness, 'cred-agent');
+      await harness.write((context) => {
+        for (const definition of RECOVERY_CODE_PERSISTENCE_DEFINITIONS) {
+          harness.access.execute(context, definition.createStatement);
+        }
+        commitEnrollmentAuthenticator(context, {
+          access: harness.access,
+          humanId: enrolledHuman,
+          salt: new Uint8Array(16).fill(1),
+          verifier: new Uint8Array(32).fill(2),
+        });
+        commitEnrollmentRecoverySet(context, {
+          access: harness.access,
+          humanId: enrolledHuman,
+          choice: 'create',
+          setId: recoveryCodeSetId(`rcs_${'d'.repeat(32)}`),
+          createdAt: now.recordedAt,
+          records: Array.from({ length: 8 }, (_, index) => ({
+            salt: new Uint8Array(16).fill(index + 1),
+            verifier: new Uint8Array(32).fill(index + 2),
+          })),
+        });
+      });
       const ownerBefore = await ownerRows(harness);
+      expect(ownerBefore.passphrase).toHaveLength(1);
+      expect(ownerBefore.recoverySets).toHaveLength(1);
+      expect(ownerBefore.recoveryCodes).toHaveLength(8);
       const pending = await offered(harness, 'cred-agent');
       const accepted = await accept(harness, {
         offerId: pending.offerId,

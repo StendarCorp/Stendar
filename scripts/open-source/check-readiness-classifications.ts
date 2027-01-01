@@ -2,9 +2,9 @@
 
 import process from 'node:process';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const CLASSIFICATIONS = new Set<unknown>(['public', 'private']);
 
@@ -291,18 +291,6 @@ function main(): void {
   process.exitCode = result.fatal ? 2 : 1;
 }
 
-function isDirectInvocation(): boolean {
-  const invokedPath = process.argv[1];
-  if (!invokedPath) {
-    return false;
-  }
-  try {
-    return import.meta.url === pathToFileURL(realpathSync(invokedPath)).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isDirectInvocation()) {
+if (import.meta.main) {
   main();
 }

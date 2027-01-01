@@ -650,6 +650,7 @@ describe('Telegram proposal notice rendering', () => {
     ['expired', 'Expired'],
     ['cancelled', 'Cancelled'],
     ['stopped', 'Stopped by an emergency stop'],
+    ['held', 'Held by an emergency stop, so it cannot start'],
     ['no_longer_waiting', 'No longer waits on you'],
   ] as const)('shows the %s result with the title and without the list command', (result, line) => {
     expect(renderProposalNoticeResult({ title: 'Buy 0.5 BTC-USD', result })).toBe(
@@ -771,6 +772,10 @@ describe('Telegram callback answers', () => {
     ['action_stale', 'This proposal changed or ended. Nothing was decided.'],
     ['approval_expired', 'This proposal expired. Nothing was decided.'],
     ['not_allowed', 'Your Telegram decision settings do not allow this. Nothing was decided.'],
+    [
+      'emergency_stop',
+      'An emergency stop holds this proposal, so it cannot start. Nothing was decided. After a resume, ask for a new proposal.',
+    ],
     ['clock_uncertain', 'Stendar cannot trust its clock right now. Try again in a minute.'],
     ['refused', 'This button cannot decide anything.'],
   ] as const satisfies readonly (readonly [TelegramTapAnswer, string])[])(

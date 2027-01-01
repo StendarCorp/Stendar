@@ -25,7 +25,6 @@ import {
   resolveCancellationRequest,
   setRestartHold,
   storePlan,
-  transitionAction,
   type ActionInitialState,
   type ActionRow,
   type ActionsPersistenceAccess,
@@ -49,6 +48,8 @@ import {
 import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
+import { checkNotStopped, createStopTables, moveAfterStopCheck } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -163,6 +164,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -253,6 +255,10 @@ const submitted = async (
     claimAction(context, {
       access: database.access,
       actionId: action.record.id,
+      notStopped: checkNotStopped(context, {
+        access: database.access,
+        actionId: action.record.id,
+      }),
       admissionEpoch: fence.admissionEpoch,
       executionGeneration: fence.executionGeneration,
       instanceId: 'instance-1',
@@ -265,7 +271,11 @@ const submitted = async (
       access: database.access,
       actionId: action.record.id,
       claim: claimed.claim,
-      authorization: mintSubmissionAuthorization(context, action.record.id),
+      authorization: mintSubmissionAuthorization(
+        context,
+        checkNotStopped(context, { access: database.access, actionId: action.record.id }),
+        action.record.id,
+      ),
       recordedAt: at(3),
     }),
   );
@@ -277,7 +287,7 @@ const submitted = async (
 
 const move = (database: Database, action: ActionRow, state: 'executing' | 'succeeded') =>
   write(database, (context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: database.access,
       actionId: action.record.id,
       expectedVersion: action.record.version,
@@ -395,9 +405,11 @@ const listOpen = (database: Database) =>
 
 const cancellationRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT id, action_id, requester_kind, requester_id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY created_at, id',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT id, action_id, requester_kind, requester_id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY created_at, id',
+      ),
     ),
   );
 
@@ -427,25 +439,27 @@ const readHold = (database: Database) =>
 
 const restartHoldAuditRows = (database: Database) =>
   read(database, (context) =>
-    database.access
-      .queryRows(
+    columnsOf(
+      database.access.queryRows(
         context,
         "SELECT scope, event_type, actor_id, recorded_at, evidence_json FROM stendar_audit_records WHERE event_type = 'action.restart-hold.set' ORDER BY ordinal",
-      )
-      .map((row) => ({
-        scope: row.scope,
-        eventType: row.event_type,
-        actorId: row.actor_id,
-        recordedAt: row.recorded_at,
-        evidence: JSON.parse(String(row.evidence_json)) as unknown,
-      })),
+      ),
+    ).map((row) => ({
+      scope: row.scope,
+      eventType: row.event_type,
+      actorId: row.actor_id,
+      recordedAt: row.recorded_at,
+      evidence: JSON.parse(String(row.evidence_json)) as unknown,
+    })),
   );
 
 const restartHoldRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT held, version, set_by_human_id, recorded_at FROM stendar_actions_restart_hold',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT held, version, set_by_human_id, recorded_at FROM stendar_actions_restart_hold',
+      ),
     ),
   );
 
@@ -752,10 +766,12 @@ describe('creator withdrawal eligibility', () => {
       expect(result).toEqual({ kind: 'allowed', action });
       expect(
         await read(database, (context) =>
-          database.access.queryRows(
-            context,
-            'SELECT version FROM stendar_actions_records WHERE id = ?',
-            [action.record.id],
+          columnsOf(
+            database.access.queryRows(
+              context,
+              'SELECT version FROM stendar_actions_records WHERE id = ?',
+              [action.record.id],
+            ),
           ),
         ),
       ).toEqual([{ version: 1 }]);

@@ -3,6 +3,7 @@ import { DecimalSchema } from '@stendar/control/contracts';
 import { VerificationVenueConfigurationSchema } from '@stendar/verification-venue';
 import { describe, expect, it } from 'vitest';
 
+import { matching } from '../../../tests/matchers.js';
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { unparsed } from '../src/scenario-support.js';
@@ -146,9 +147,38 @@ const flowRecord = {
   ],
 };
 
+const heldSubmission = {
+  kind: 'submission',
+  status: 'open',
+  ordinal: 0,
+  createdAt: '2026-10-08T12:00:00.000Z',
+};
+
+const p2Order = {
+  accountId: 'acct-1',
+  instrumentId: 'BTC-USD',
+  side: 'buy',
+  quantity: '10',
+  orderType: 'limit',
+  limitPrice: '1',
+  worstPrice: null,
+  timeInForce: 'good_til_cancelled',
+};
+
+const p2Submit = {
+  kind: 'submit',
+  correlationId: p2,
+  request: { actionId: p2, order: p2Order },
+} as const;
+
 const restartedRecord = {
   ...flowRecord,
-  requests: [...flowRecord.requests, { kind: 'submit' as const, correlationId: p2 }],
+  requests: [
+    ...flowRecord.requests,
+    p2Submit,
+    { kind: 'lookup' as const, correlationId: p2, outcome: { kind: 'unavailable' } },
+    { kind: 'lookup' as const, correlationId: p2, outcome: { kind: 'found' } },
+  ],
   orders: [
     ...flowRecord.orders,
     { correlationId: p2, filledQuantity: decimal('10'), status: 'filled' },
@@ -198,16 +228,17 @@ const passingObservation: ExchangeLifecycleObservation = {
   restart: {
     p2ActionId: p2,
     stateBeforeRestart: 'executing',
+    attemptsBeforeRestart: [heldSubmission],
     venueBeforeRestart: {
       ...flowRecord,
-      requests: [...flowRecord.requests, { kind: 'submit', correlationId: p2 }],
+      requests: [...flowRecord.requests, p2Submit],
     },
     final: {
       id: p2,
       state: 'succeeded',
       financialResult: { filledQuantity: '10', unfilledQuantity: '0', incurredFees: '0.01' },
       objectiveMet: true,
-      attempts: [{ kind: 'submission' }],
+      attempts: [{ ...heldSubmission, status: 'resolved' }],
     },
     outcomeRecordedBaseline: 1,
     eventTypes: [
@@ -310,6 +341,33 @@ const failingObservations: readonly {
     detail: 'action.outcome.recorded',
   },
   {
+    id: 'exchange-restart-one-outcome',
+    observation: {
+      ...passingObservation,
+      restart: {
+        ...passingObservation.restart,
+        attemptsBeforeRestart: [{ ...heldSubmission, createdAt: '2026-10-08T11:59:59.000Z' }],
+      },
+    },
+    detail: 'original submission',
+  },
+  {
+    id: 'exchange-restart-one-outcome',
+    observation: {
+      ...passingObservation,
+      restart: {
+        ...passingObservation.restart,
+        venueAfterRestart: {
+          ...restartedRecord,
+          requests: restartedRecord.requests.filter(
+            (request) => request.kind !== 'lookup' || request.outcome.kind !== 'unavailable',
+          ),
+        },
+      },
+    },
+    detail: 'lookup',
+  },
+  {
     id: 'exchange-audit-final-chain',
     observation: { ...passingObservation, finalAuditVerified: false },
     detail: 'final audit chain',
@@ -324,7 +382,7 @@ describe('exchange lifecycle invariants', () => {
   });
 
   it.each(failingObservations)(
-    'fails only $id, naming what differed, when only that invariant is broken',
+    'fails only $id and identifies the mismatch in $detail',
     ({ id, observation, detail }) => {
       const results = exchangeLifecycleInvariants(observation);
       expect(results.map((result) => result.id)).toEqual(invariantIds);
@@ -332,6 +390,36 @@ describe('exchange lifecycle invariants', () => {
         results.filter((result) => result.status === 'failed').map((result) => result.id),
       ).toEqual([id]);
       expect(results.find((result) => result.id === id)?.detail).toContain(detail);
+    },
+  );
+
+  it.each([
+    ['venueBeforeRestart', 'accountId', 'acct-2'],
+    ['venueBeforeRestart', 'instrumentId', 'ETH-USD'],
+    ['venueBeforeRestart', 'side', 'sell'],
+    ['venueBeforeRestart', 'quantity', '11'],
+    ['venueAfterRestart', 'orderType', 'market'],
+    ['venueAfterRestart', 'limitPrice', '2'],
+    ['venueAfterRestart', 'worstPrice', '2'],
+    ['venueAfterRestart', 'timeInForce', 'immediate_or_cancel'],
+  ] as const)(
+    'rejects a changed P2 order in %s when %s is %s despite the same attempt and fill',
+    (record, field, value) => {
+      const { restart } = passingObservation;
+      const venue = restart[record];
+      const order = { ...p2Order, [field]: value };
+      const requests = venue.requests.map((request) =>
+        request.kind === 'submit' && request.correlationId === p2
+          ? { ...p2Submit, request: { actionId: p2, order } }
+          : request,
+      );
+      const results = exchangeLifecycleInvariants({
+        ...passingObservation,
+        restart: { ...restart, [record]: { ...venue, requests } },
+      });
+      expect(results.filter((result) => result.status === 'failed')).toMatchObject([
+        { id: 'exchange-restart-one-outcome', detail: matching.stringContaining(field) },
+      ]);
     },
   );
 });
@@ -662,7 +750,12 @@ const passingEmergency: EmergencyStopObservation = {
     afterStop: cancelledByStop,
     afterResume: cancelledByStop,
   },
-  stop: { kind: 'stopped', scopeKey: selfScopeKey, cancelledActionIds: [emergencyP1] },
+  stop: {
+    kind: 'stopped',
+    scopeKey: selfScopeKey,
+    cancelledActionIds: [emergencyP1],
+    coversUnlistedActions: false,
+  },
   p2: { proposed: { kind: 'accepted', action: deniedByStop }, read: deniedByStop },
   agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
   human: {
@@ -685,6 +778,7 @@ const passingEmergency: EmergencyStopObservation = {
     'identity.human.enrolled',
     'action.proposal.accepted',
     'authority.emergency.stopped',
+    'action.execution.ended',
     'action.proposal.accepted',
     'authority.emergency.grant',
     'authority.emergency.resume',
@@ -757,6 +851,14 @@ const failingEmergency: readonly {
       stop: { ...passingEmergency.stop, cancelledActionIds: [emergencyP1, emergencyP3] },
     },
     detail: emergencyP3,
+  },
+  {
+    id: 'emergency-self-stop-cancels-pending',
+    observation: {
+      ...passingEmergency,
+      stop: { ...passingEmergency.stop, coversUnlistedActions: true },
+    },
+    detail: 'coversUnlistedActions true',
   },
   {
     id: 'emergency-self-stop-cancels-pending',
@@ -1869,6 +1971,7 @@ const stopCall = ({
         restrictionId,
         scopeKey,
         cancelledActionIds,
+        coversUnlistedActions: cancelledActionIds === null ? null : false,
         replayed,
       },
       next,
@@ -1876,6 +1979,32 @@ const stopCall = ({
   );
 const repeatedStopCall = (overrides: Parameters<typeof stopCall>[0] = {}) =>
   stopCall({ cancelledActionIds: null, replayed: true, ...overrides });
+const stopAfterResumeCall = ({
+  isError = true,
+  outcome = 'refused',
+  result = { kind: 'needs_new_stop', scopeKey: mcpSelfScopeKey },
+}: {
+  readonly isError?: boolean;
+  readonly outcome?: string;
+  readonly result?: unknown;
+} = {}) => {
+  const { name, arguments: input } = stopCall();
+  return {
+    ...toolCall(name, input, {
+      tool: name,
+      operation: 'authority.emergency.stop',
+      outcome,
+      result,
+      next: null,
+    }),
+    isError,
+  };
+};
+const listedActionsCall = (
+  actions: readonly { readonly id: string; readonly state: string }[] = [
+    { id: routedActionId, state: 'awaiting_approval' },
+  ],
+) => queryCall('action.list', {}, succeededQuery('action.list', { kind: 'actions', actions }));
 const deniedProposalCall = ({
   state = 'denied',
   blocker = { code: 'EMERGENCY_STOP', message: `emergency stop at ${mcpSelfScopeKey} is active` },
@@ -1927,6 +2056,8 @@ const passingMcpEmergency: McpStdioSliceObservation['emergency'] = {
     coverage: mcpUnderHuman,
     next: proposalDecideStep(routedActionId),
   }),
+  stopAfterResume: stopAfterResumeCall(),
+  listedAfterStop: listedActionsCall(),
 };
 
 const mcpEnrollmentId = `cer_${'a'.repeat(32)}`;
@@ -2068,6 +2199,7 @@ const mcpInvariantIds = [
   'mcp-emergency-later-proposal-denied',
   'mcp-emergency-human-runs-named-resume-commands',
   'mcp-emergency-proposal-after-resume-routes-to-human',
+  'mcp-emergency-stop-repeated-after-resume-changes-nothing',
   'mcp-connection-request-missing-scope',
   'mcp-connection-request-pending-on-fixture-rail',
   'mcp-connection-request-names-fulfill-command',
@@ -2872,6 +3004,44 @@ const failingMcp: readonly {
     detail: 'the proposal after the resume did not succeed',
   },
   {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({ stopAfterResume: repeatedStopCall() }),
+    detail: 'the stop repeated after the resume returned {',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({
+      stopAfterResume: stopAfterResumeCall({ isError: false, outcome: 'succeeded' }),
+    }),
+    detail: 'expected a refused needs_new_stop',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({
+      stopAfterResume: stopAfterResumeCall({
+        result: { kind: 'needs_new_stop', scopeKey: 'global' },
+      }),
+    }),
+    detail: `expected a refused needs_new_stop at ${mcpSelfScopeKey}`,
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({ stopAfterResume: undefined }),
+    detail: 'the stop repeated after the resume returned null',
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({
+      listedAfterStop: listedActionsCall([{ id: routedActionId, state: 'cancelled' }]),
+    }),
+    detail: `action.list held ${routedActionId} as cancelled, expected awaiting_approval`,
+  },
+  {
+    id: 'mcp-emergency-stop-repeated-after-resume-changes-nothing',
+    observation: withEmergency({ listedAfterStop: undefined }),
+    detail: `action.list held ${routedActionId} as unlisted`,
+  },
+  {
     id: 'mcp-no-credential-secret',
     observation: { ...passingMcp, secretFound: ['mcp-06-stderr-2026-07-28.log'] },
     detail: 'mcp-06-stderr-2026-07-28.log contains credential material',
@@ -2988,6 +3158,13 @@ const failingMcp: readonly {
       ],
     }),
     detail: `the same-key repeat of stendar_emergency_stop returned emr_ffffffffffffffffffffffffffffffff, expected the first call's record ${stopRestrictionId}`,
+  },
+  {
+    id: 'mcp-keyed-tools-repeat-same-key',
+    observation: withEmergency({
+      stops: [stopCall(), repeatedStopCall({ cancelledActionIds: [mcpActionId] })],
+    }),
+    detail: 'the same-key repeat of stendar_emergency_stop did not succeed',
   },
   {
     id: 'mcp-keyed-tools-repeat-same-key',

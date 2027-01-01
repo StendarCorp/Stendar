@@ -115,6 +115,7 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -380,7 +381,7 @@ const read = <A>(harness: Harness, operation: (context: TransactionContext) => A
   Effect.runPromise(harness.resource.read((context) => Effect.sync(() => operation(context))));
 
 const query = (harness: Harness, sql: string, parameters?: readonly unknown[]) =>
-  read(harness, (context) => harness.access.queryRows(context, sql, parameters));
+  read(harness, (context) => columnsOf(harness.access.queryRows(context, sql, parameters)));
 
 const injectFault = (harness: Harness, sql: string) =>
   write(harness, (context) => harness.resource.writeTransaction(context).execute(sql));

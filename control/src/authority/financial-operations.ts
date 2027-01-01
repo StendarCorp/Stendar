@@ -193,6 +193,7 @@ const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action',
   challenge_limit: 'bare',
   challenge_capacity: 'bare',
   clock_uncertain: 'bare',
+  emergency_stop: 'bare',
   material_changed: 'bare',
   assignment_stale: 'bare',
   action_stale: 'with-action',
@@ -285,6 +286,7 @@ export const proposalDecisionBeginContract = {
         .strict(),
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     begun: 'succeeded' as const,
@@ -294,6 +296,7 @@ export const proposalDecisionBeginContract = {
     challenge_limit: 'refused' as const,
     challenge_capacity: 'refused' as const,
     clock_uncertain: 'refused' as const,
+    emergency_stop: 'refused' as const,
     material_changed: 'refused' as const,
     assignment_stale: 'refused' as const,
     action_stale: 'refused' as const,
@@ -451,9 +454,10 @@ export const proposalRoutingRetryContract = {
         })
         .strict(),
       actionStaleSchema,
-      bareKinds(['unknown', 'clock_uncertain']),
+      bareKinds(['unknown', 'clock_uncertain', 'emergency_stop']),
     ]),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     assigned: 'succeeded' as const,
@@ -462,6 +466,7 @@ export const proposalRoutingRetryContract = {
     action_stale: 'refused' as const,
     unknown: 'refused' as const,
     clock_uncertain: 'refused' as const,
+    emergency_stop: 'refused' as const,
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: { kind: 'neither' as const },
@@ -604,10 +609,12 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    4,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
+    needs_new_stop: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
@@ -1117,6 +1124,7 @@ export type ProposalDecisionBeginResult =
   | { readonly kind: 'challenge_limit' }
   | { readonly kind: 'challenge_capacity' }
   | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'emergency_stop' }
   | { readonly kind: 'material_changed' }
   | { readonly kind: 'assignment_stale' };
 
@@ -1183,7 +1191,7 @@ export interface ProposalOperationDependencies {
       }
     | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
     | { readonly kind: 'unknown' }
-    | { readonly kind: 'clock_uncertain' }
+    | { readonly kind: 'clock_uncertain' | 'emergency_stop' }
   >;
   readonly assignments: Pick<ReturnType<typeof createProposalAssignmentReader>, 'list'>;
 }
@@ -1306,6 +1314,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         case 'challenge_limit':
         case 'challenge_capacity':
         case 'clock_uncertain':
+        case 'emergency_stop':
         case 'material_changed':
         case 'forbidden':
         case 'unknown':
@@ -1360,6 +1369,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         case 'action_stale':
           return { kind: result.kind, ...actionView(result.action) };
         case 'clock_uncertain':
+        case 'emergency_stop':
         case 'unknown':
         default:
           return { kind: result.kind };
@@ -1425,9 +1435,18 @@ export interface FinancialAuthorityOperationDependencies {
     | {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
-        readonly cancelledActionIds: readonly string[] | null;
-        readonly replayed: boolean;
+        readonly cancelledActionIds: readonly string[];
+        readonly coversUnlistedActions: boolean;
+        readonly replayed: false;
       }
+    | {
+        readonly kind: 'stopped';
+        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly cancelledActionIds: null;
+        readonly coversUnlistedActions: null;
+        readonly replayed: true;
+      }
+    | { readonly kind: 'needs_new_stop'; readonly scopeKey: string }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
     | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' }
@@ -1750,13 +1769,18 @@ export const createFinancialAuthorityOperations = (
         }),
       );
       if (result.kind !== 'stopped') return result;
+      const { kind, restriction } = result;
+      const stopped = { kind, restrictionId: restriction.id, scopeKey: restriction.scopeKey };
+      if (result.replayed) {
+        const { cancelledActionIds, coversUnlistedActions, replayed } = result;
+        return { ...stopped, cancelledActionIds, coversUnlistedActions, replayed };
+      }
+      const { cancelledActionIds, coversUnlistedActions, replayed } = result;
       return {
-        kind: result.kind,
-        restrictionId: result.restriction.id,
-        scopeKey: result.restriction.scopeKey,
-        cancelledActionIds:
-          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
-        replayed: result.replayed,
+        ...stopped,
+        cancelledActionIds: [...cancelledActionIds],
+        coversUnlistedActions,
+        replayed,
       };
     },
   }),

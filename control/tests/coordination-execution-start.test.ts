@@ -8,11 +8,7 @@ import type {
   PlanDraft,
   StoredPlan,
 } from '@stendar/control/actions';
-import {
-  createActionRecord,
-  transitionAction,
-  type ActionRow,
-} from '@stendar/control/actions/assembly';
+import { createActionRecord, type ActionRow } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   CapabilityControlsDocumentSchema,
@@ -78,6 +74,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { moveAfterStopCheck } from './support/stop-check.js';
 import { matching } from '../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -277,7 +274,7 @@ const humanApprovedAction = async (
     coverageCutoff: 0,
   });
   return harness.write((context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: harness.access,
       actionId: pending.record.id,
       expectedVersion: pending.record.version,
@@ -846,7 +843,7 @@ describe('execution start coordinated transition', () => {
     });
   });
 
-  it('ends a pinned human-approved action cancelled with emergency_stop under an active stop and writes no claim', async () => {
+  it('starts no pinned human-approved action that a stop holds, and writes no claim and no ending', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await startWorker(harness);
       await acceptPolicyDocument(harness, {
@@ -864,15 +861,16 @@ describe('execution start coordinated transition', () => {
 
       const result = await start(harness, startInput(action, fence));
 
-      expect(result).toMatchObject({
-        kind: 'ended',
-        action: { record: { state: 'cancelled', terminalCause: 'emergency_stop' } },
-      });
+      expect(result).toStrictEqual({ kind: 'held' });
       expect(await claimRows(harness)).toStrictEqual([]);
+      expect(await actionRecord(harness, action.record.id)).toMatchObject({
+        state: 'scheduled',
+        version: action.record.version,
+      });
     });
   });
 
-  it('releases the reservation and stale claim of a started action when an emergency stop ends it in a later generation', async () => {
+  it('starts no action again that a stop holds in a later generation, ends nothing, and keeps its earlier claim and its reserved budget', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await startWorker(harness);
       const grant = await createGrant(harness, '1', grantDocument('10', '10'));
@@ -882,25 +880,28 @@ describe('execution start coordinated transition', () => {
         coverageCutoff: 1,
       });
       await start(harness, startInput(action, fence));
+      const reserved = await activeReservations(harness, action.record.id);
+      expect(reserved).not.toEqual([]);
       await stopAgentSelf(harness);
       const restarted = await advanceGeneration(harness, fence);
 
       const result = await start(harness, startInput(action, restarted));
 
-      expect(result).toMatchObject({
-        kind: 'ended',
-        action: { record: { state: 'cancelled', terminalCause: 'emergency_stop' } },
-      });
-      expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
+      expect(result).toStrictEqual({ kind: 'held' });
+      expect(await activeReservations(harness, action.record.id)).toStrictEqual(reserved);
       expect(await claimRows(harness)).toStrictEqual([
         {
           action_id: action.record.id,
           admission_epoch: fence.admissionEpoch,
           execution_generation: fence.executionGeneration,
           instance_id: workerInstance,
-          status: 'released',
+          status: 'active',
         },
       ]);
+      expect(await actionRecord(harness, action.record.id)).toMatchObject({
+        state: 'scheduled',
+        version: action.record.version,
+      });
     });
   });
 
@@ -946,6 +947,28 @@ describe('execution start coordinated transition', () => {
         kind: 'ended',
         action: { record: { state: 'cancelled', terminalCause: 'approval_expired' } },
       });
+    });
+  });
+
+  it('ends a human-approved action whose approval validity is missing, naming the missing validity, and takes no claim or reservation', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await startWorker(harness);
+      const action = await humanApprovedAction(harness, {
+        approvalValidity: { kind: 'none' },
+        pinnedPolicyRevision: null,
+      });
+
+      const result = await start(harness, startInput(action, fence));
+
+      expect(result).toMatchObject({
+        kind: 'ended',
+        action: {
+          record: { state: 'cancelled', terminalCause: 'approval_expired' },
+          blocker: { code: 'APPROVAL_VALIDITY_MISSING' },
+        },
+      });
+      expect(await claimRows(harness)).toStrictEqual([]);
+      expect(await activeReservations(harness, action.record.id)).toStrictEqual([]);
     });
   });
 
@@ -1496,6 +1519,16 @@ const disableParity = (harness: FinancialHarness) =>
     }),
   );
 
+const recordApprovalWithoutExpiry = async (
+  harness: FinancialHarness,
+  action: ActionRow,
+): Promise<ActionRow> => {
+  await harness.execute('UPDATE stendar_actions_records SET approval_no_expiry = 1 WHERE id = ?', [
+    action.record.id,
+  ]);
+  return { ...action, approvalValidity: { kind: 'no_expiry' } };
+};
+
 const connectionAction = async (harness: FinancialHarness, worstCaseNotional: string) => {
   const result = await Effect.runPromise(
     makePlanStorage({ resource: harness.resource, access: harness.access, clock: harness.clock })(
@@ -1504,12 +1537,13 @@ const connectionAction = async (harness: FinancialHarness, worstCaseNotional: st
     ),
   );
   if (result.kind !== 'stored') throw new Error(`expected a stored plan ${result.kind}`);
-  return createAction(harness, {
+  const action = await createAction(harness, {
     plan: result.plan,
     state: 'scheduled',
     coverage: { kind: 'human_approval' },
     coverageCutoff: 0,
   });
+  return recordApprovalWithoutExpiry(harness, action);
 };
 
 const controlRef = (field: CapabilityControlField) => ({

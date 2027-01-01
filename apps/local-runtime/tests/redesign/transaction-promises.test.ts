@@ -1,0 +1,19 @@
+import { Effect } from 'effect';
+import { assert } from 'vitest';
+import { openSqliteTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
+import { describeTransactionPromises } from '../../../../control/tests/support/transaction-promises-contract.js';
+import {
+  initializeFreshSqliteProductDatabase,
+  openSqliteProductDatabase,
+} from '../../src/adapters/sqlite-product-database.js';
+
+describeTransactionPromises({
+  'the database that Stendar ships': (databasePath) =>
+    Effect.gen(function* () {
+      yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
+      const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
+      assert(resource.kind === 'healthy');
+      return resource;
+    }),
+  'the database that the tests use': openSqliteTestDatabase,
+});

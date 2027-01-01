@@ -15,7 +15,6 @@ import {
   mintSubmissionAuthorization,
   recordSubmissionAttempt,
   storePlan,
-  transitionAction,
   uncertainInterpretation,
   type ActionRow,
   type ActionsPersistenceAccess,
@@ -40,6 +39,8 @@ import {
 import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
+import { checkNotStopped, createStopTables, moveAfterStopCheck } from './support/stop-check.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -146,6 +147,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             ]) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         return yield* Effect.promise(() => operation({ resource, access, lifecycle }));
@@ -250,6 +252,10 @@ const executingAction = async (
     const claim = claimAction(context, {
       access: database.access,
       actionId: proposed.record.id,
+      notStopped: checkNotStopped(context, {
+        access: database.access,
+        actionId: proposed.record.id,
+      }),
       admissionEpoch: fence.admissionEpoch,
       executionGeneration: fence.executionGeneration,
       instanceId: 'instance-1',
@@ -260,13 +266,17 @@ const executingAction = async (
       access: database.access,
       actionId: proposed.record.id,
       claim: claim.claim,
-      authorization: mintSubmissionAuthorization(context, proposed.record.id),
+      authorization: mintSubmissionAuthorization(
+        context,
+        checkNotStopped(context, { access: database.access, actionId: proposed.record.id }),
+        proposed.record.id,
+      ),
       recordedAt: at(3),
     });
     if (attempt.kind !== 'recorded') {
       throw new Error(`expected an attempt, received ${attempt.kind}`);
     }
-    const action = transitionAction(context, {
+    const action = moveAfterStopCheck(context, {
       access: database.access,
       actionId: proposed.record.id,
       expectedVersion: 1,
@@ -307,18 +317,22 @@ const record = (
 
 const evidenceRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT attempt_id, sequence, evidence_digest FROM stendar_actions_outcome_evidence ORDER BY attempt_id, sequence',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT attempt_id, sequence, evidence_digest FROM stendar_actions_outcome_evidence ORDER BY attempt_id, sequence',
+      ),
     ),
   );
 
 const actionRow = (database: Database, action: ActionRow) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT state, terminal_cause, version, filled_quantity, unfilled_quantity, incurred_fees, objective_met FROM stendar_actions_records WHERE id = ?',
-      [action.record.id],
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT state, terminal_cause, version, filled_quantity, unfilled_quantity, incurred_fees, objective_met FROM stendar_actions_records WHERE id = ?',
+        [action.record.id],
+      ),
     ),
   );
 
@@ -327,10 +341,12 @@ const storedVersion = async (database: Database, action: ActionRow) =>
 
 const attemptStatuses = (database: Database, action: ActionRow) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT kind, ordinal, status FROM stendar_actions_attempts WHERE action_id = ? ORDER BY ordinal',
-      [action.record.id],
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT kind, ordinal, status FROM stendar_actions_attempts WHERE action_id = ? ORDER BY ordinal',
+        [action.record.id],
+      ),
     ),
   );
 

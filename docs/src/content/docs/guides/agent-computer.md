@@ -5,15 +5,15 @@ sidebar:
   order: 5
 ---
 
-This guide is experimental. Use it to install Stendar on a hosted computer that an agent controls, such as Grok Bot's cloud computer. Some of its steps have not been tested on every such computer, and [What has not been tested](#what-has-not-been-tested) lists them.
+This experimental guide covers installation on a hosted computer that an agent controls. Read [what remains untested](#what-has-not-been-tested) before you start.
 
 Before you start, you need:
 
-- A computer you control, to create the Coinbase key and check the release tarball.
+- A computer you control, to create your exchange key and check the release tarball.
 - A way to type at the agent computer's terminal yourself, such as Grok Bot's Take control.
-- A [dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar).
+- An [API key restricted to a dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar).
 
-On such a computer, the agent shares Stendar's operating system account and can read or change its files. The computer's provider has access too. To keep the Coinbase key on a computer you control and still connect a hosted agent, follow [Remote agents](/guides/remote-agents/#worked-example-grok-bot) instead.
+On such a computer, the agent shares Stendar's operating system account and can read or change its files. The computer's provider has access too. To keep your exchange key on a computer you control and still connect a hosted agent, follow [Remote agents](/guides/remote-agents/#worked-example-grok-bot) instead.
 
 ## What the profile changes
 
@@ -36,13 +36,15 @@ Setup and `stendar doctor` describe the risks of sharing the agent's computer. T
 - With the default policy, an eligible proposal waits for you unless a standing authorization covers it. If you change policy to allow an order directly, that order can run within your live trading limits. Stendar records the decision.
 - A hostile agent, one that follows injected instructions and knows Stendar, is not stopped. It shares this OS account and may have sudo. It can read and rewrite `product.sqlite`, including your standing authorizations, the audit log and this profile setting, read every agent credential, run any `stendar` command, and replace the launcher to catch a passphrase.
 - The provider that runs this computer can read everything on it.
-- Coinbase enforces the key's permissions and portfolio restriction. Use a key with view and trade permissions on a dedicated portfolio, with transfer permission off.
+- Your exchange enforces the key's permissions and account restrictions. Use a key with view and trade permissions on a dedicated account or portfolio. Leave transfers disabled.
 
-## Start with the Coinbase key
+<span id="start-with-the-coinbase-key"></span>
 
-On a computer you control, [create a dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions, with transfer permission off. Fund the portfolio with only what you are willing to lose. Keep the key for the connection step after setup.
+## Start with the exchange key
 
-Never sign in to Coinbase in the agent computer's browser. The agent can use that browser, and a signed-in session lets it create a key of its own with any permission. `stendar connections add coinbase` repeats this advice on this profile.
+On a computer you control, [create an API key for a dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions. Leave transfers disabled. Keep only what you are willing to lose in that account or portfolio. Save the key for the connection step after setup.
+
+Never sign in to your exchange in the agent computer's browser. The agent can use that browser, and a signed-in session lets it create a key of its own with any permission. `stendar connections add coinbase` repeats this advice on this profile.
 
 ## Check the tarball yourself
 
@@ -55,12 +57,13 @@ A matching digest shows that the file arrived unchanged. It does not prove that 
 
 ## Install and set up
 
-Put the checked tarball in your home directory on the agent's computer. Unpack it there, replacing `<version>` with the version in its filename. Keep the unpacked directory in your home directory, because [Repair the install](#repair-the-install) runs it again.
+Put the checked tarball in your home directory on the agent's computer. Enter the version from the filename after `version=`. Keep the unpacked directory in your home directory, because [Repair the install](#repair-the-install) runs it again.
 
 ```sh
-cd ~
-tar -xzf stendar-<version>-linux-x64.tar.gz
-./stendar-<version>/bin/stendar install
+version=
+cd ~ &&
+  tar -xzf "stendar-${version:?}-linux-x64.tar.gz" &&
+  "./stendar-${version:?}/bin/stendar" install
 ```
 
 [Add `~/.local/bin` to PATH](/getting-started/#3-add-localbin-to-path) if the installer asks you to. While you control the computer, run setup and follow the prompts for the unlock and login passphrases.
@@ -69,7 +72,7 @@ tar -xzf stendar-<version>-linux-x64.tar.gz
 stendar setup --profile agent-computer
 ```
 
-Setup starts the daemon. Run `stendar daemon status` and check that its `runState` line says `running`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
+Setup starts the daemon. Run `stendar daemon status` and check that its `runState` line says `running`. Then [connect your exchange key](/guides/coinbase/) from the terminal while you control the computer.
 
 ## Connect the agent
 
@@ -79,9 +82,9 @@ On this profile, Stendar asks for no approval card, because the credential lacks
 
 ## Let the agent read status
 
-On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. With it, the agent can run these four commands without the login passphrase, naming the credential that setup wrote:
+On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. The agent can run these commands without the login passphrase. Replace `<name>` with the credential name from setup.
 
-```sh
+```text
 stendar relay status --credential <name>
 stendar relay check-page --credential <name>
 stendar relay devices list --credential <name>
@@ -118,7 +121,7 @@ A hosted agent computer can pause, move to a fresh machine, or roll back to a sa
 
 The daemon's database keeps recent changes in a second file beside `product.sqlite`. A copy taken while the daemon runs can pair the two files from different moments and lose committed changes. Before you update or reset the computer:
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish.
+1. Settle or cancel any open orders on your exchange, and wait for any action you started to finish.
 2. [Export the audit log](#export-the-audit-log) and copy it off the computer. The export needs the daemon running.
 3. Stop the daemon:
 
@@ -130,12 +133,7 @@ The daemon's database keeps recent changes in a second file beside `product.sqli
 
 ### After an update or a reset
 
-Check the install and start the daemon while you control the computer:
-
-```sh
-stendar doctor
-stendar daemon start
-```
+While you control the computer, run `stendar doctor`. Check that the installation still uses your state and configuration. If the daemon stopped and the files are intact, run `stendar daemon start`.
 
 If you are not at the computer, the agent can start the daemon locked:
 
@@ -143,19 +141,20 @@ If you are not at the computer, the agent can start the daemon locked:
 stendar daemon start --locked
 ```
 
-The command reads no passphrase. The locked daemon opens no secret, accepts no AI client and sends nothing to Coinbase or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and AI clients get `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
+The command reads no passphrase. The locked daemon opens no secret, accepts no client connections and sends nothing to your exchange or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and clients receive `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
 
-Compare the open orders and fills at Coinbase with `stendar books orders` and `stendar books fills` before you let the agent trade again. A rolled-back database can forget an order, and the standing authorization use that came with it.
+Compare the open orders and fills on your exchange with `stendar books orders` and `stendar books fills` before you let the agent trade again. A rolled-back database can forget an order, and the standing authorization use that came with it.
 
 When the program files or launchers are gone, [repair the install](#repair-the-install). When the state is gone too, run `stendar install --set-aside-old-data` as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) does. With no database in the state, it moves the config directory aside, whichever build set it up. Then set Stendar up again with `stendar setup --profile agent-computer`, because the profile record moved with the config.
 
 ## Repair the install
 
-When the state and config directories are still there but the program files or the launchers are gone, run `stendar install` again from the unpacked release in your home directory:
+When the state and config directories are still there but the program files or the launchers are gone, run `stendar install` again from the unpacked release in your home directory. Enter the version from its folder name after `version=`.
 
 ```sh
-~/stendar-<version>/bin/stendar install
-stendar daemon start
+version=
+"$HOME/stendar-${version:?}/bin/stendar" install &&
+  stendar daemon start
 ```
 
 `stendar install` reports `repaired`. It copies the release back, links the launchers again, keeps every file in the state and config directories, and asks no question. It prints both directories and says to run `stendar daemon start`, or to restart the daemon when it is still running.
@@ -180,7 +179,7 @@ The export lands in `~/stendar/state/audit-exports`, as a JSONL file and a signe
 
 ## Worked example: Grok Bot
 
-Grok Bot's cloud computer is one hosted agent computer. The agent runs there as the OS account `box` with passwordless sudo, so assume it has root.
+The agent runs as `box` with passwordless sudo, so assume it has root. The server listed its tools on this computer, but the [connector itself remains untested](#what-has-not-been-tested).
 
 ### Install on Grok Bot's computer
 
@@ -201,7 +200,7 @@ The command asks for the login passphrase and prints an `mcpServers` entry. `--p
 3. Add `--credential` and `grok-bot` as separate arguments.
 4. Choose **Add plugin**.
 
-[Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types. On Grok Bot's computer, the installed `stendar-mcp-stdio` starts and lists its ten tools. [Use the nine tools](/guides/mcp/#use-the-nine-tools) describes the nine that the agent calls and the one that only the approval card calls.
+[Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types. See [Agent tools](/guides/mcp/#agent-tools) for what a connected client can call.
 
 Grok Bot's client could not show an approval card even with the card scope. A test server on its computer found that the client declares form elicitation and MCP Apps, declines the server's form at once, and returns an MCP App page as plain text.
 

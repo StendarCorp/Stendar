@@ -91,6 +91,12 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  actionNumbersTable,
+  checkNotStopped,
+  damageStopFacts,
+} from '../../../../control/tests/support/stop-check.js';
+import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -411,8 +417,13 @@ const decide = (
       },
       recordedAt,
     };
+    const checked =
+      outcome === 'approved_once'
+        ? { notStopped: checkNotStopped(context, { access, actionId }) }
+        : {};
     recordProposalDecision(context, {
       access,
+      ...checked,
       decision:
         outcome === 'approved_once'
           ? {
@@ -432,6 +443,7 @@ const decide = (
         outcome === 'approved_once'
           ? { state: 'scheduled', terminalCause: null, pendingReason: null }
           : { state: 'denied', terminalCause: outcome, pendingReason: null },
+      ...checked,
       recordedAt,
     });
   });
@@ -604,6 +616,45 @@ describe('messaging delivery work', () => {
       expect(await run(harness.programs.deliveryWork())).toMatchObject([
         { kind: 'edit', result: 'no_longer_waiting' },
       ]);
+    });
+  });
+
+  it('lists no send for a proposal that a stop holds, and shows a sent one as held, also after the resume', async () => {
+    await withDelivery(async (harness) => {
+      const sent = await harness.propose('proposal-1');
+      await harness.propose('proposal-2');
+      await sendAndRecord(harness, sent);
+      await holdWaitingWork(harness.financial);
+
+      expect(await run(harness.programs.deliveryWork())).toMatchObject([
+        { kind: 'edit', messageId: 52, result: 'held' },
+      ]);
+    });
+  });
+
+  it('still lists the other proposals when it cannot tell whether a stop holds a sent one', async () => {
+    await withDelivery(async (harness) => {
+      const sent = await harness.propose('proposal-1');
+      await sendAndRecord(harness, sent);
+      await holdWaitingWork(harness.financial);
+      const fresh = await harness.propose('proposal-2');
+      await damageStopFacts(
+        harness.financial,
+        `UPDATE ${actionNumbersTable} SET accepted_after = 'x' WHERE action_id = ?`,
+        [sent.record.id],
+      );
+
+      const work = await run(harness.programs.deliveryWork());
+      expect(work).toHaveLength(2);
+      expect(work).toContainEqual(
+        matching.objectContaining({ kind: 'edit', messageId: 52, result: 'no_longer_waiting' }),
+      );
+      expect(work).toContainEqual(
+        matching.objectContaining({
+          kind: 'send',
+          subject: { actionId: fresh.record.id, assignmentVersion: 1 },
+        }),
+      );
     });
   });
 
@@ -1055,6 +1106,87 @@ describe('messaging delivery loop', () => {
       });
     },
   );
+
+  it.each([
+    ['without buttons', 'notify'],
+    ['with buttons', 'approvals'],
+  ] as const)(
+    'sends no notice %s for a proposal that a stop takes after the pass read its work',
+    async (_name, mode) => {
+      await withDelivery(async (harness) => {
+        await harness.setSettings(mode === 'notify' ? notifyOnly : approvals);
+        await harness.propose('proposal-1');
+        const telegram = recordingTelegram();
+        const { programs } = harness;
+        const stoppedAfterTheRead = {
+          ...programs,
+          deliveryWork: () =>
+            Effect.tap(programs.deliveryWork(), (work) => {
+              expect(work).toMatchObject([{ kind: 'send' }]);
+              return Effect.promise(() => holdWaitingWork(harness.financial));
+            }),
+        };
+
+        await run(
+          deliverMessagingOnce({
+            deliveries: stoppedAfterTheRead,
+            transport: telegram.transport,
+            pacing: makeMessagingChatPacing(),
+          }),
+        );
+
+        expect(telegram.requests).toEqual([]);
+        expect(await referenceStates(harness)).toEqual([]);
+      });
+    },
+  );
+
+  it('sends the next proposal of a chat, and nothing for the first one, when no stop was ever recorded and the number of the first one cannot be read', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      await harness.propose('proposal-1');
+      await harness.propose('proposal-2');
+      const [first, second] = await run(harness.programs.deliveryWork());
+      if (first === undefined || second === undefined) throw new Error('expected two sends');
+      await damageStopFacts(
+        harness.financial,
+        `UPDATE ${actionNumbersTable} SET accepted_after = 'x' WHERE action_id = ?`,
+        [first.subject.actionId],
+      );
+      const telegram = recordingTelegram();
+
+      await run(deliverOnce(harness, telegram.transport));
+      await run(deliverOnce(harness, telegram.transport));
+
+      expect(telegram.of('sendMessage')).toHaveLength(1);
+      expect(await harness.deliveryRows()).toMatchObject([
+        { action_id: second.subject.actionId, state: 'sent', message_id: 52 },
+      ]);
+      expect(
+        await harness.financial.query(
+          'SELECT DISTINCT action_id FROM stendar_authority_messaging_references',
+        ),
+      ).toEqual([{ action_id: second.subject.actionId }]);
+    });
+  });
+
+  it('sends the next proposal of a chat, and nothing for the first one, when a stop holds the first one', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      await harness.propose('proposal-1');
+      await holdWaitingWork(harness.financial);
+      const fresh = await harness.propose('proposal-2');
+      const telegram = recordingTelegram();
+
+      await run(deliverOnce(harness, telegram.transport));
+      await run(deliverOnce(harness, telegram.transport));
+
+      expect(telegram.of('sendMessage')).toHaveLength(1);
+      expect(await harness.deliveryRows()).toMatchObject([
+        { action_id: fresh.record.id, state: 'sent', message_id: 52 },
+      ]);
+    });
+  });
 
   it('stops sending a notice that Telegram refuses with a 403, and records the delivery as failed', async () => {
     await withDelivery(async (harness) => {
@@ -2732,6 +2864,17 @@ describe('messaging decision references and the trusted-time discontinuity count
 
       expect(issued).toEqual({ kind: 'clock_uncertain' });
       expect(await referenceStates(harness)).toEqual([]);
+    });
+  });
+
+  it('issues no reference for a proposal that a stop holds, also after the resume', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      await holdWaitingWork(harness.financial);
+
+      expect(await issueFor(harness, action)).toEqual({ kind: 'stale' });
+      expect(await referenceStatesOf(harness, action)).toEqual([]);
     });
   });
 

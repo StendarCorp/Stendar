@@ -359,6 +359,7 @@ export type ProposalNoticeResult =
   | 'expired'
   | 'cancelled'
   | 'stopped'
+  | 'held'
   | 'no_longer_waiting';
 
 const proposalNoticeHeading = 'Stendar: a proposal waits for your decision';
@@ -373,6 +374,7 @@ const proposalNoticeResultLines: Readonly<Record<ProposalNoticeResult, string>> 
   expired: 'Expired',
   cancelled: 'Cancelled',
   stopped: 'Stopped by an emergency stop',
+  held: 'Held by an emergency stop, so it cannot start',
   no_longer_waiting: 'No longer waits on you',
 };
 
@@ -426,6 +428,7 @@ export type TelegramTapAnswer =
   | 'action_stale'
   | 'approval_expired'
   | 'not_allowed'
+  | 'emergency_stop'
   | 'clock_uncertain'
   | 'refused';
 
@@ -443,6 +446,8 @@ const tapAnswerTexts: Readonly<Record<TelegramTapAnswer, string>> = {
     'This button no longer works. Use the newest message or stendar proposals list.',
   action_stale: 'This proposal changed or ended. Nothing was decided.',
   approval_expired: 'This proposal expired. Nothing was decided.',
+  emergency_stop:
+    'An emergency stop holds this proposal, so it cannot start. Nothing was decided. After a resume, ask for a new proposal.',
   not_allowed: 'Your Telegram decision settings do not allow this. Nothing was decided.',
   clock_uncertain: 'Stendar cannot trust its clock right now. Try again in a minute.',
   refused: 'This button cannot decide anything.',

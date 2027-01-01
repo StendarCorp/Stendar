@@ -61,6 +61,7 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
 import { recordFixtureOwner } from '../../../../control/tests/support/owner-decision.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type CustodyCall = keyof ProtectedSecretHandleCustody;
@@ -176,6 +177,7 @@ interface Harness {
   readonly access: ConnectionsPersistenceAccess;
   readonly custody: ProtectedSecretHandleCustody;
   readonly unavailableCustody: Set<CustodyCall>;
+  readonly secretEffects: ReturnType<typeof makeSecretEffects>;
   readonly verifierCalls: VerifierCall[];
   readonly setVerifierOutcome: (outcome: EnrollmentVerification) => void;
   readonly duringVerification: (step: Effect.Effect<void>) => void;
@@ -303,6 +305,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           if (digest === undefined) throw new Error(`unpublished contract ${operationId}`);
           return digest;
         };
+        const secretEffects = makeSecretEffects({ ...ports, custody });
         const operations = [
           ...createEnrollmentRequestOperations({
             requests: makeEnrollmentRequests({
@@ -321,7 +324,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
               lineageRails: ['live_rail'],
               definitions: [definition],
               custody,
-              secretEffects: makeSecretEffects({ ...ports, custody }),
+              secretEffects,
               verifiers: [verifier],
             }),
             reads: makeConnectionReads({ resource, access }),
@@ -394,6 +397,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
             access,
             custody: configured.custody,
             unavailableCustody,
+            secretEffects,
             verifierCalls,
             setVerifierOutcome: (next) => {
               outcome = next;
@@ -451,7 +455,9 @@ const read = <A>(harness: Harness, run: (context: TransactionContext) => A): Pro
   Effect.runPromise(harness.resource.read((context) => Effect.sync(() => run(context))));
 
 const rows = (harness: Harness, table: string): Promise<readonly Row[]> =>
-  read(harness, (context) => harness.access.queryRows(context, `SELECT * FROM ${table}`));
+  read(harness, (context) =>
+    columnsOf(harness.access.queryRows(context, `SELECT * FROM ${table}`)),
+  );
 
 const executeInOwnWrite = (harness: Harness, sql: string): Promise<void> =>
   Effect.runPromise(
@@ -572,6 +578,55 @@ const expectNothingCommittedFor = async (
     ),
   ).toEqual([]);
 };
+
+const staleOwner = {
+  kind: 'invocation-rejected',
+  code: 'OPERATION_UNAVAILABLE',
+  fieldIssues: [{ path: ['operation'], message: matching.stringContaining('authority-stale') }],
+};
+
+const expectHandlerFailure = (harness: Harness, result: InvocationDispatchResult) => {
+  expect(result).toMatchObject({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' });
+  expect(harness.diagnostics).toMatchObject([
+    { operationId: operationIds.fulfill, phase: 'handler' },
+  ]);
+  expect(result).toMatchObject({
+    diagnosticReference: harness.diagnostics[0]?.diagnosticReference,
+  });
+};
+
+const expectPrivateKeyHidden = (
+  harness: Harness,
+  key: ReturnType<typeof generatedP256Key>,
+  ...results: InvocationDispatchResult[]
+) => {
+  for (const text of [
+    JSON.stringify(results),
+    JSON.stringify(harness.diagnostics),
+    ...harness.logLines,
+  ]) {
+    expect(sharesPartOfKey(text, key.pem)).toBe(false);
+    expect(text).not.toContain(keyName);
+    expect(text).not.toContain(key.fingerprint);
+    expect(text).not.toMatch(/pcr_[0-9a-f]{32}/u);
+    expect(text).not.toContain('injected');
+  }
+};
+
+const fulfillmentBindings = async (harness: Harness) =>
+  (await rows(harness, 'stendar_connections_idempotency_bindings')).filter(
+    (row) => row.operation_id === operationIds.fulfill,
+  );
+
+const fulfillmentEvents = (harness: Harness) =>
+  read(harness, (context) =>
+    columnsOf(
+      harness.access.queryRows(
+        context,
+        "SELECT event_type FROM stendar_audit_records WHERE event_type LIKE 'connections.fulfillment.%' OR event_type LIKE 'connections.secret-effect.%' ORDER BY ordinal",
+      ),
+    ).map((row) => row.event_type),
+  );
 
 const AcceptedSchema = z
   .object({
@@ -853,6 +908,58 @@ describe('connections enrollment request fulfillment operation', () => {
       expect(harness.verifierCalls).toHaveLength(1);
     });
   });
+
+  it('reports a failed view read after a fulfillment commits and refuses a stale retry without repeating the effect or diagnostic', async () => {
+    await withHarness(async (harness) => {
+      const key = generatedP256Key();
+      const { requestId, claimId } = await claimedRequest(harness);
+      await executeInOwnWrite(
+        harness,
+        `CREATE TRIGGER withdraw_during_commit AFTER INSERT ON stendar_connections_observation_status BEGIN
+          UPDATE stendar_identity_humans SET authority_epoch = 2 WHERE id = 'human-1';
+          UPDATE stendar_connections_observation_status SET updated_at = 'unreadable' WHERE connection_id = NEW.connection_id;
+        END`,
+      );
+      const input = fulfillInput({ requestId, claimId, privateKeyPem: key.pem });
+      const failed = await harness.invoke(human, operationIds.fulfill, input);
+      expectHandlerFailure(harness, failed);
+      const committed = await rows(harness, 'stendar_connections_records');
+      expect(committed).toMatchObject([{ state: 'active', provider_account_ref: portfolioUuid }]);
+      const connectionId = committed[0]?.connection_id;
+      expect(await readRequest(harness, requestId)).toMatchObject({
+        state: 'fulfilled',
+        activeClaimId: null,
+        fulfilledConnectionId: connectionId,
+      });
+
+      const refused = await harness.invoke(human, operationIds.fulfill, input);
+      expect(refused).toMatchObject(staleOwner);
+      expectPrivateKeyHidden(harness, key, failed, refused);
+      expect(harness.diagnostics).toHaveLength(1);
+      expect(harness.verifierCalls).toHaveLength(1);
+      expect(await rows(harness, 'stendar_connections_records')).toEqual(committed);
+      expect(await rows(harness, 'stendar_connections_enrollment_claims')).toMatchObject([
+        { claim_id: claimId, state: 'consumed' },
+      ]);
+      expect(await fulfillmentBindings(harness)).toMatchObject([
+        {
+          idempotency_key: input.idempotencyKey,
+          target_kind: 'connection',
+          target_id: connectionId,
+        },
+      ]);
+      const handles = await listedHandles(harness);
+      expect(handles).toHaveLength(1);
+      expect(await rows(harness, 'stendar_connections_secret_effects')).toMatchObject([
+        { state: 'applied', credential_handle: handles[0] },
+      ]);
+      expect(await fulfillmentEvents(harness)).toEqual([
+        'connections.secret-effect.intended',
+        'connections.fulfillment.committed',
+      ]);
+    });
+  });
+
   const failureCases: ReadonlyArray<{
     readonly reason: string;
     readonly arrange: (harness: Harness) => Promise<string>;
@@ -1002,38 +1109,92 @@ describe('connections enrollment request fulfillment operation', () => {
     });
   });
 
-  it("refuses a fulfillment with OPERATION_UNAVAILABLE and commits no connection when the owner's authority changes while the provider verifies the key, leaving the request pending with its claim released and no handle stored", async () => {
-    await withHarness(async (harness) => {
-      const key = generatedP256Key();
-      const { requestId, claimId } = await claimedRequest(harness);
-      harness.duringVerification(
-        Effect.orDie(
-          harness.resource.write((context) =>
-            Effect.sync(() => {
-              harness.resource
-                .writeTransaction(context)
-                .execute(
-                  "UPDATE stendar_identity_humans SET authority_epoch = 2 WHERE id = 'human-1'",
-                );
-            }),
+  it.each(['success', 'deletion failure', 'recording failure'] as const)(
+    'releases the claim on owner withdrawal during verification and reports the cleanup outcome for %s',
+    async (cleanup) => {
+      await withHarness(async (harness) => {
+        const key = generatedP256Key();
+        const { requestId, claimId } = await claimedRequest(harness);
+        if (cleanup === 'deletion failure') harness.unavailableCustody.add('deleteHandle');
+        if (cleanup === 'recording failure') {
+          await executeInOwnWrite(
+            harness,
+            "CREATE TRIGGER fail_removal BEFORE UPDATE ON stendar_connections_secret_effects WHEN NEW.state = 'removed' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
+          );
+        }
+        harness.duringVerification(
+          Effect.orDie(
+            harness.resource.write((context) =>
+              Effect.sync(() => {
+                harness.resource
+                  .writeTransaction(context)
+                  .execute(
+                    "UPDATE stendar_identity_humans SET authority_epoch = 2 WHERE id = 'human-1'",
+                  );
+              }),
+            ),
           ),
-        ),
-      );
-      const result = await harness.invoke(
-        human,
-        operationIds.fulfill,
-        fulfillInput({ requestId, claimId, privateKeyPem: key.pem }),
-      );
-      expect(result).toMatchObject({ code: 'OPERATION_UNAVAILABLE' });
-      expect(harness.verifierCalls).toHaveLength(1);
-      expect(await rows(harness, 'stendar_connections_records')).toEqual([]);
-      expect(await readRequest(harness, requestId)).toMatchObject({
-        state: 'pending',
-        activeClaimId: null,
+        );
+        const result = await harness.invoke(
+          human,
+          operationIds.fulfill,
+          fulfillInput({ requestId, claimId, privateKeyPem: key.pem }),
+        );
+        if (cleanup === 'success') {
+          expect(result).toMatchObject(staleOwner);
+          expect(harness.diagnostics).toEqual([]);
+        } else {
+          expectHandlerFailure(harness, result);
+          expect(harness.diagnostics[0]).toMatchObject({
+            phase: 'handler',
+            errorType:
+              cleanup === 'deletion failure' ? 'ResourceUnavailable' : 'StorageTransactionError',
+          });
+        }
+        expectPrivateKeyHidden(harness, key, result);
+        expect(harness.verifierCalls).toHaveLength(1);
+        expect(await rows(harness, 'stendar_connections_records')).toEqual([]);
+        expect(await fulfillmentBindings(harness)).toEqual([]);
+        expect(await readRequest(harness, requestId)).toMatchObject({
+          state: 'pending',
+          activeClaimId: null,
+          fulfilledConnectionId: null,
+        });
+        expect(await rows(harness, 'stendar_connections_enrollment_claims')).toMatchObject([
+          { claim_id: claimId, state: 'released' },
+        ]);
+        if (cleanup !== 'success') {
+          const imports = await rows(harness, 'stendar_connections_secret_effects');
+          expect(imports).toMatchObject([
+            { kind: 'import', state: 'abandoned', request_id: requestId },
+          ]);
+          expect(await listedHandles(harness)).toEqual(
+            cleanup === 'deletion failure' ? [imports[0]?.credential_handle] : [],
+          );
+          expect(await fulfillmentEvents(harness)).toEqual(['connections.secret-effect.intended']);
+          harness.unavailableCustody.clear();
+          if (cleanup === 'recording failure') {
+            await executeInOwnWrite(harness, 'DROP TRIGGER fail_removal');
+          }
+          expect(await Effect.runPromise(harness.secretEffects.recoverAtStartup())).toEqual({
+            applied: 0,
+            removed: 1,
+            unrecovered: [],
+          });
+        }
+        expect(await listedHandles(harness)).toEqual([]);
+        expect(await rows(harness, 'stendar_connections_secret_effects')).toMatchObject([
+          { kind: 'import', state: 'removed', request_id: requestId },
+        ]);
+        expect(await fulfillmentEvents(harness)).toEqual([
+          'connections.secret-effect.intended',
+          cleanup === 'success'
+            ? 'connections.secret-effect.removed'
+            : 'connections.secret-effect.recovered',
+        ]);
       });
-      expect(await listedHandles(harness)).toEqual([]);
-    });
-  });
+    },
+  );
 
   it('hides fulfillment from agent and automation discovery and answers their dispatch with OPERATION_UNKNOWN without reading the submitted key', async () => {
     await withHarness(async (harness) => {

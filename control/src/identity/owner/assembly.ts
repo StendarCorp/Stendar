@@ -4,10 +4,16 @@ import type {
   HumanSessionPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
-import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  OwnerGrantWithdrawn,
+  type OperationGrantEvidence,
+  type OwnerDecisionRefusal,
+} from '../../contracts/operation-contract.js';
+import type { StoredRow, StoredRows, TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
+
+export { OwnerGrantWithdrawn, type OwnerDecisionRefusal };
 
 export const OWNER_FACT_ID = 'identity.owner' as const;
 export const OWNER_ESTABLISHED_EVENT_TYPE = 'identity.owner.established' as const;
@@ -97,14 +103,43 @@ export type Ownership =
       readonly reason: 'no-owner-recorded' | 'owner-inactive' | 'owner-association-missing';
     };
 
-const countOf = (rows: readonly Readonly<Record<string, unknown>>[]): number => {
-  const count = Number(rows[0]?.count);
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
-  return count;
-};
+const countOfRow = (row: StoredRow) =>
+  row.decode('count', ({ count: value }): number => {
+    const count = Number(value);
+    if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
+    return count;
+  });
+
+const countOf = (rows: StoredRows): number => countOfRow(rows.only);
 
 const isEstablishment = (value: unknown): value is OwnerEstablishment =>
   OWNER_ESTABLISHMENTS.some((candidate) => candidate === value);
+
+const passphraseAssociationOfRow = (row: StoredRow) =>
+  row.decode('credential association', ({ id }): OwnerAssociation => {
+    if (typeof id !== 'string') throw new TypeError('invalid owner association record');
+    return { id, credentialKind: 'passphrase', access: 'unrestricted' };
+  });
+
+const ownerOfRow = (row: StoredRow) =>
+  row.decode('owner', (row) => {
+    if (typeof row.principal_id !== 'string' || !isEstablishment(row.established_by)) {
+      throw new TypeError('invalid owner record');
+    }
+    return row.authority_state === 'active'
+      ? {
+          kind: 'active' as const,
+          ownerId: humanId(row.principal_id),
+          establishedBy: row.established_by,
+        }
+      : { kind: 'inactive' as const };
+  });
+
+const isActiveInEpoch = (row: StoredRow, epoch: number) =>
+  row.decode(
+    'user',
+    (row): boolean => row.authority_state === 'active' && row.authority_epoch === epoch,
+  );
 
 const passphraseAssociationOf = (
   context: TransactionContext,
@@ -115,10 +150,8 @@ const passphraseAssociationOf = (
     context,
     `SELECT id FROM ${associationTable} WHERE principal_id = ? AND credential_kind = 'passphrase' AND credential_ref = ? AND access = 'unrestricted'`,
     [owner, owner],
-  )[0];
-  if (row === undefined) return null;
-  if (typeof row.id !== 'string') throw new TypeError('invalid owner association record');
-  return { id: row.id, credentialKind: 'passphrase', access: 'unrestricted' };
+  ).first;
+  return row === undefined ? null : passphraseAssociationOfRow(row);
 };
 
 export const readOwnership = (
@@ -127,22 +160,20 @@ export const readOwnership = (
 ): Ownership => {
   const humans = countOf(access.queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`));
   if (humans === 0) return { kind: 'not-enrolled' };
-  const owner = access.queryRows(
+  const stored = access.queryRows(
     context,
     `SELECT o.principal_id, o.established_by, h.authority_state FROM ${ownerTable} o JOIN ${humansTable} h ON h.id = o.principal_id WHERE o.slot = 1`,
-  )[0];
-  if (owner === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
-  if (typeof owner.principal_id !== 'string' || !isEstablishment(owner.established_by)) {
-    throw new TypeError('invalid owner record');
-  }
-  if (owner.authority_state !== 'active') return { kind: 'unresolved', reason: 'owner-inactive' };
-  const ownerId = humanId(owner.principal_id);
+  ).first;
+  if (stored === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
+  const owner = ownerOfRow(stored);
+  if (owner.kind === 'inactive') return { kind: 'unresolved', reason: 'owner-inactive' };
+  const { ownerId } = owner;
   const association = passphraseAssociationOf(context, access, ownerId);
   if (association === null) return { kind: 'unresolved', reason: 'owner-association-missing' };
   return {
     kind: 'confirmed',
     ownerId,
-    establishedBy: owner.established_by,
+    establishedBy: owner.establishedBy,
     association,
   };
 };
@@ -239,14 +270,6 @@ const mintOwnerDecision = (
   decision: Omit<OwnerDecision, typeof ownerDecisionMark>,
 ): OwnerDecision => ({ ...decision, [ownerDecisionMark]: true });
 
-export type OwnerDecisionRefusal =
-  | 'not-a-member-session'
-  | 'not-enrolled'
-  | 'ownership-unresolved'
-  | 'not-the-owner'
-  | 'authority-stale'
-  | 'credential-not-associated';
-
 export type OwnerDecisionResult =
   | OwnerDecision
   | { readonly kind: 'refused'; readonly reason: OwnerDecisionRefusal };
@@ -272,12 +295,15 @@ export const decideAsOwner = (
   if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
   if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
   if (String(ownership.ownerId) !== String(principal.humanId)) return refused('not-the-owner');
-  const member = input.access.queryRows(
-    context,
-    `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
-    [principal.humanId],
-  )[0];
-  if (member?.authority_state !== 'active' || member.authority_epoch !== principal.authorityEpoch) {
+  const isCurrentMember = isActiveInEpoch(
+    input.access.queryRows(
+      context,
+      `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
+      [principal.humanId],
+    ).only,
+    principal.authorityEpoch,
+  );
+  if (!isCurrentMember) {
     return refused('authority-stale');
   }
   if (sessionCredentialKind(principal) !== ownership.association.credentialKind) {
@@ -292,15 +318,6 @@ export const decideAsOwner = (
   });
 };
 
-export class OwnerGrantWithdrawn extends Error {
-  readonly reason: OwnerDecisionRefusal;
-  constructor(reason: OwnerDecisionRefusal) {
-    super(`the owner decision no longer holds (${reason})`);
-    this.name = 'OwnerGrantWithdrawn';
-    this.reason = reason;
-  }
-}
-
 export const confirmGrantInTransaction = (
   context: TransactionContext,
   input: {
@@ -314,6 +331,6 @@ export const confirmGrantInTransaction = (
     operationId: input.grant.operationId,
     inputDigest: input.grant.inputDigest,
   });
-  if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(decision.reason);
+  if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(input.grant, decision.reason);
   return decision;
 };

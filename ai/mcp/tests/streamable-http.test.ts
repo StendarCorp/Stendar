@@ -29,6 +29,7 @@ import {
   expectToolInputLimitError,
   queryWithInputElements,
 } from './fixtures/query-with-input-elements.js';
+import { HOW_TO_STOP, lineCodexShows } from './fixtures/shown-instructions.js';
 
 const credentialName = parseCredentialName('grok-bot');
 if (credentialName === undefined) throw new Error('test credential name is invalid');
@@ -252,6 +253,17 @@ describe('stendar-mcp-http endpoint', () => {
       isError: true,
       structuredContent: { error: { code: 'credential_file_invalid', reason: 'missing' } },
     });
+  });
+
+  it('tells a model that Codex shows only the first line how to stop, when to say stopped, and who stops more', async () => {
+    const { env, writeToken } = installation();
+    const token = newToken();
+    writeToken(token);
+    const { url } = await serve(env);
+
+    const client = await connectClient(url, token);
+
+    expect(lineCodexShows(client.getInstructions())).toMatch(HOW_TO_STOP);
   });
 
   it('refuses a request without the right, current token file', async () => {

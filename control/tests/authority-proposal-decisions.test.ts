@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ActionId } from '@stendar/control/actions';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import { CONTROL_CHANGE_DECIDE_OPERATION } from '@stendar/control/authority/decisions';
 import {
   PROPOSAL_DECISION_DECIDE_OPERATION,
   proposalDecisionChallengeMaterial,
+  type ProposalDecision,
 } from '@stendar/control/authority/proposals';
 import {
   PROPOSAL_DECISION_TABLE_DEFINITIONS,
@@ -50,6 +52,14 @@ import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
+import {
+  removeFinancialDatabases,
+  withFinancialDatabase,
+  type FinancialHarness,
+} from './support/coordination-financial-harness.js';
+import { pendingAction } from './support/emergency-stop-fixtures.js';
+import { checkNotStopped } from './support/stop-check.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -289,6 +299,7 @@ const read = <A>(resource: SqliteTestDatabase, operation: (context: TransactionC
   Effect.runPromise(resource.read((context) => Effect.sync(() => operation(context))));
 
 afterEach(() => {
+  removeFinancialDatabases();
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -365,13 +376,59 @@ const rejectedRow = {
   approvalNoExpiry: 0,
 };
 
+const withPendingAction = (
+  run: (harness: FinancialHarness, id: ActionId) => Promise<void>,
+): Promise<void> =>
+  withFinancialDatabase(async (harness) => {
+    await harness.write((context) => {
+      for (const definition of PROPOSAL_DECISION_TABLE_DEFINITIONS) {
+        harness.access.execute(context, definition.createStatement);
+      }
+    });
+    await run(harness, (await pendingAction(harness)).record.id);
+  });
+
+const sessionFacts = (id: ActionId) => ({
+  actionId: id,
+  actionVersion: 1,
+  planDigest,
+  materialDigest,
+  assignmentVersion: 1,
+  decisionEpoch: 1,
+  humanId: enrolledHuman,
+  proof: {
+    kind: 'session' as const,
+    sessionId: `hse_${'1'.repeat(32)}`,
+    methodClass: 'secret-knowledge' as const,
+  },
+  recordedAt: '2026-10-08T12:01:00.000Z',
+});
+
+const approvalFacts = (id: ActionId) => ({
+  ...sessionFacts(id),
+  outcome: 'approved_once' as const,
+});
+
+const recordApproval = (
+  context: TransactionContext,
+  harness: FinancialHarness,
+  decision: ProposalDecision & { readonly actionId: ActionId },
+): void =>
+  recordProposalDecision(context, {
+    access: harness.access,
+    decision,
+    notStopped: checkNotStopped(context, { access: harness.access, actionId: decision.actionId }),
+  });
+
 const storedDecisionCount = async (harness: Harness) =>
   Number(
     (
       await read(harness.resource, (context) =>
-        harness.access.queryRows(
-          context,
-          'SELECT COUNT(*) AS count FROM stendar_authority_proposal_decisions',
+        columnsOf(
+          harness.access.queryRows(
+            context,
+            'SELECT COUNT(*) AS count FROM stendar_authority_proposal_decisions',
+          ),
         ),
       )
     )[0]?.count,
@@ -424,50 +481,30 @@ describe('proposal decision records', () => {
     expect(result?.proof).toStrictEqual(proof);
   });
 
-  it('read back an approved-once decision with its pinned policy revision and approval validity', async () => {
-    const result = await withHarness(async (harness) => {
-      const decision = {
-        ...decisionFacts(harness),
-        outcome: 'approved_once' as const,
+  it.each([
+    [
+      'its pinned policy revision and approval validity',
+      {
         pinnedPolicyRevision: 4,
         approvalValidUntil: '2026-10-08T13:00:00.000Z',
-        approvalNoExpiry: false as const,
-      };
-      await attemptWrite(harness.resource, (context) =>
-        recordProposalDecision(context, { access: harness.access, decision }),
-      );
-      return {
-        decision,
-        read: await read(harness.resource, (context) =>
-          readProposalDecision(context, { access: harness.access, actionId }),
+        approvalNoExpiry: false,
+      },
+    ],
+    [
+      'explicit no-expiry and no pinned policy revision',
+      { pinnedPolicyRevision: null, approvalValidUntil: null, approvalNoExpiry: true },
+    ],
+  ] as const)('read back an approved-once decision with %s', async (_, terms) => {
+    await withPendingAction(async (harness, id) => {
+      const decision = { ...approvalFacts(id), ...terms };
+      await harness.write((context) => recordApproval(context, harness, decision));
+
+      expect(
+        await harness.write((context) =>
+          readProposalDecision(context, { access: harness.access, actionId: id }),
         ),
-      };
+      ).toEqual(decision);
     });
-
-    expect(result.read).toEqual(result.decision);
-  });
-
-  it('read back an approved-once decision with explicit no-expiry and no pinned policy revision', async () => {
-    const result = await withHarness(async (harness) => {
-      const decision = {
-        ...decisionFacts(harness),
-        outcome: 'approved_once' as const,
-        pinnedPolicyRevision: null,
-        approvalValidUntil: null,
-        approvalNoExpiry: true as const,
-      };
-      await attemptWrite(harness.resource, (context) =>
-        recordProposalDecision(context, { access: harness.access, decision }),
-      );
-      return {
-        decision,
-        read: await read(harness.resource, (context) =>
-          readProposalDecision(context, { access: harness.access, actionId }),
-        ),
-      };
-    });
-
-    expect(result.read).toEqual(result.decision);
   });
 
   it('read back a rejection without approval fields and report an undecided action as null', async () => {
@@ -497,38 +534,28 @@ describe('proposal decision records', () => {
     });
   });
 
-  it('fail a second decision for the same action with a storage transaction error and keep the first', async () => {
-    const result = await withHarness(async (harness) => {
-      const first = { ...decisionFacts(harness), outcome: 'changes_requested' as const };
-      const second = {
-        ...decisionFacts(harness),
-        outcome: 'approved_once' as const,
+  it('fail a second decision for the same action and keep the first', async () => {
+    await withPendingAction(async (harness, id) => {
+      const approval = {
+        ...approvalFacts(id),
         pinnedPolicyRevision: null,
         approvalValidUntil: null,
         approvalNoExpiry: true as const,
       };
-      const firstWrite = await attemptWrite(harness.resource, (context) =>
+      const first = { ...sessionFacts(id), outcome: 'changes_requested' as const };
+      await harness.write((context) =>
         recordProposalDecision(context, { access: harness.access, decision: first }),
       );
-      const secondWrite = await attemptWrite(harness.resource, (context) =>
-        recordProposalDecision(context, { access: harness.access, decision: second }),
-      );
-      return {
-        first,
-        firstWrite,
-        secondWrite,
-        stored: await read(harness.resource, (context) =>
-          readProposalDecision(context, { access: harness.access, actionId }),
-        ),
-      };
-    });
 
-    expect(result.firstWrite._tag).toBe('Success');
-    expect(result.secondWrite).toMatchObject({
-      _tag: 'Failure',
-      failure: matching.any(StorageTransactionError),
+      await expect(
+        harness.write((context) => recordApproval(context, harness, approval)),
+      ).rejects.toThrow(StorageTransactionError);
+      expect(
+        await harness.write((context) =>
+          readProposalDecision(context, { access: harness.access, actionId: id }),
+        ),
+      ).toEqual(first);
     });
-    expect(result.stored).toEqual(result.first);
   });
 
   it.each([

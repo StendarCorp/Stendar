@@ -1,10 +1,100 @@
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 
+import {
+  ControlChangeCreateInputSchema,
+  ControlChangeCreateInputV2Schema,
+  ControlChangeRecoveryInputSchema,
+} from '@stendar/control/authority/control-changes';
+import { emergencyStopContract } from '@stendar/control/authority/financial-operations';
+import { safeTokenCheck } from '@stendar/control/contracts/persistence-checks';
 import { operationToolEntries, toolListing } from '../../ai/mcp/src/server.ts';
 import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
 import { docsPages, readDocsPage } from './docs-pages.ts';
 
 const toolListOwner = 'guides/mcp.md';
+
+const documentedKeyLimit = (): number => {
+  const paragraph = readDocsPage(toolListOwner)
+    .split('\n\n')
+    .find((text) => text.includes('`idempotencyKey`') && text.includes('control request'));
+  const limits = paragraph?.match(/\b\d+\b/gu);
+  expect(limits).toHaveLength(1);
+  return Number(limits?.[0]);
+};
+
+it('documents a common idempotency key limit that control requests, recovery and stop storage admit', () => {
+  const limit = documentedKeyLimit();
+  const db = new DatabaseSync(':memory:');
+  try {
+    const accepted = db.prepare(
+      `SELECT ${safeTokenCheck('idempotency_key')} AS accepted FROM (SELECT ? AS idempotency_key)`,
+    );
+    for (const length of [limit, limit + 1]) {
+      const key = 'a'.repeat(length);
+      const fits = length === limit;
+      expect(ControlChangeCreateInputSchema.shape.idempotencyKey.safeParse(key).success).toBe(fits);
+      expect(ControlChangeCreateInputV2Schema.shape.idempotencyKey.safeParse(key).success).toBe(
+        fits,
+      );
+      expect(ControlChangeRecoveryInputSchema.shape.idempotencyKey.safeParse(key).success).toBe(
+        fits,
+      );
+      expect(accepted.get(key)).toEqual({ accepted: Number(fits) });
+    }
+  } finally {
+    db.close();
+  }
+});
+
+const mcpReadme = readFileSync(new URL('../../ai/mcp/README.md', import.meta.url), 'utf8');
+
+const sectionOf = (text: string, heading: string): string =>
+  text.split(`\n### ${heading}\n`)[1]?.split(/^#{1,3} /mu)[0] ?? '';
+
+const promisesAboutRepeatedStops = (text: string): string[] =>
+  text
+    .split(/(?<=[.:|])\s+/u)
+    .filter(
+      (sentence) =>
+        /\bstop/iu.test(sentence) &&
+        /\brepeat|(?:same|original) (?:key|`idempotencyKey`)/iu.test(sentence) &&
+        /\b(?:lift|resum)/iu.test(sentence),
+    );
+
+it('explains under Lost answers that a repeat of a recorded stop changes nothing, returns the stop in force now, and needs a new key once none is', () => {
+  const guide = readDocsPage(toolListOwner);
+  const advice = sectionOf(guide, 'Lost answers')
+    .split('\n\n')
+    .find((paragraph) => paragraph.startsWith('A repeated `stendar_emergency_stop`'));
+  expect(advice).toMatch(/not recorded that stop, the repeat can record it/iu);
+  expect(advice).toMatch(/If it has, the repeat changes nothing/iu);
+  expect(advice).toMatch(/stop in force at that scope now, which can be a newer one/iu);
+  expect(advice).toMatch(/no newer stop.*`needs_new_stop`.*only a new key stops.*again/iu);
+  expect(guide).toMatch(
+    /lose an answer, \[[^\]]+\]\(#lost-answers\).*`authority\.emergency\.list`/iu,
+  );
+  expect(guide).toMatch(/a repeat of a recorded stop.*`needs_new_stop`.*\]\(#lost-answers\)/iu);
+});
+
+it('promises on no public page that a repeated stop stops a resumed scope again', () => {
+  const texts = [...docsPages(), { file: 'ai/mcp/README.md', text: mcpReadme }];
+  const promises = texts.flatMap(({ file, text }) =>
+    promisesAboutRepeatedStops(text).map((sentence) => ({ file, sentence })),
+  );
+  expect(promises.map(({ file }) => file)).toContain('ai/mcp/README.md');
+  expect(promises.filter(({ sentence }) => !sentence.includes('`needs_new_stop`'))).toEqual([]);
+});
+
+it('names every refused answer of an emergency stop in the MCP README', () => {
+  const section = sectionOf(mcpReadme, 'Cancellation and emergency stops');
+  const refused = Object.entries(emergencyStopContract.resultOutcomes.outcomes).flatMap(
+    ([kind, outcome]) => (outcome === 'refused' ? [kind] : []),
+  );
+  expect(refused).toContain('needs_new_stop');
+  expect(refused.filter((kind) => !section.includes(`\`${kind}\``))).toEqual([]);
+});
 
 interface RegisteredTool {
   readonly name: string;
@@ -40,9 +130,39 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     expect(appOnlyTools.length).toBeGreaterThan(0);
   });
 
-  it('lists exactly the agent tools on the page that owns the tool list', () => {
-    expect(listedTools(readDocsPage(toolListOwner)).toSorted()).toEqual(agentTools.toSorted());
+  it('keeps the security summary in sync with the agent tool count and app-only visibility', () => {
+    const security = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
+    expect(security).toContain(`The MCP server has ${String(agentTools.length)} agent tools.`);
+    for (const name of appOnlyTools) {
+      expect(security).toContain(`\`${name}\` is marked app-only`);
+      expect(security).not.toContain(`Only the app can call \`${name}\``);
+    }
   });
+
+  it('distinguishes the card answer tool from form elicitation in the security summary', () => {
+    const summary = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8')
+      .split('\n')
+      .find((line) => line.startsWith('- `stendar_approval_card_answer`'));
+    expect(summary).toMatch(/through this tool[^.]*must declare MCP Apps[^.]*valid card token/iu);
+    expect(summary).toMatch(/form elicitation[^.]*without MCP Apps/iu);
+    expect(summary).toMatch(/without showing (?:it|the card) to the user/iu);
+  });
+
+  it('keeps the registered agent tools together at the stable guide link', () => {
+    const section = readDocsPage(toolListOwner)
+      .split(/^## Agent tools\s*$/mu)[1]
+      ?.split(/^## /mu)[0];
+    expect(listedTools(section ?? '').toSorted()).toEqual(agentTools.toSorted());
+  });
+
+  it.each(['getting-started/how-it-works.md', 'guides/glossary.md'])(
+    'links %s to the tool list instead of maintaining a second copy',
+    (page) => {
+      const text = readDocsPage(page);
+      expect(text).toContain('](/guides/mcp/#agent-tools)');
+      expect(listedTools(text)).toEqual([]);
+    },
+  );
 
   it('lists exactly the agent tools and names every app-only tool on each page that lists tools', () => {
     const pages = pagesListingTools();

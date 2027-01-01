@@ -386,7 +386,7 @@ jobs:
 
   pull-request-unit-tests:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    name: Pull request unit tests (${{ matrix.shard }}/3)
+    name: Pull request tests (${{ matrix.suite }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -397,7 +397,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        suite: [packages, root]
+        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -452,17 +453,20 @@ jobs:
         run: corepack pnpm install --frozen-lockfile
 
       - name: Select affected work
+        if: matrix.suite == 'packages'
         id: scope
         run: node scripts/ci/select-scope.ts
 
-      - name: Run the root contract tests before any package build
-        run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}/3
+      - name: Run root contracts without package builds
+        if: matrix.suite == 'root'
+        run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}
 
       - name: Run unit tests
+        if: matrix.suite == 'packages'
         env:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}
           CI_PACKAGES: ${{ steps.scope.outputs.packages }}
-        run: node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests
+        run: node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }} --passWithNoTests
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 30
@@ -566,6 +570,69 @@ jobs:
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 35
 
+  cli-mutation-dry-run:
+    if: github.event_name == 'merge_group'
+    name: Mutation dry run of CLI tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 35
+    env:
+      STENDAR_TEST_LANE: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/3', '2/3', '3/3']
+    steps:
+      - name: Start the job clock
+        run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
+
+      - name: Install Linux native dependency headers
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        run: *compiler-inputs
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
+      - name: Install dependencies
+        env: *native-compilers
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Run the CLI tests in the mutation setup
+        env:
+          STENDAR_MUTATION_SLICE: cli-request-terms
+        run: node scripts/ci/mutation/dry-run-cli-tests.ts "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" ${{ matrix.shard }}
+
+      - name: Check the job stayed inside its time budget
+        run: node scripts/ci/job-time-budget.ts 35
+
   pull-request-checks:
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: Pull request checks
@@ -573,6 +640,7 @@ jobs:
       [
         pull-request-static,
         pull-request-unit-tests,
+        cli-mutation-dry-run,
         pull-request-model,
         review-plan,
         integration-test,
@@ -587,6 +655,7 @@ jobs:
         env:
           STATIC_RESULT: ${{ needs.pull-request-static.result }}
           UNIT_RESULT: ${{ needs.pull-request-unit-tests.result }}
+          MUTATION_DRY_RUN_RESULT: ${{ needs.cli-mutation-dry-run.result }}
           MODEL_RESULT: ${{ needs.pull-request-model.result }}
           BOOTSTRAP: ${{ needs.review-plan.outputs.bootstrap }}
           PLAN_RESULT: ${{ needs.review-plan.result }}
@@ -610,6 +679,7 @@ jobs:
           | Protected plan and models | ${PLAN_RESULT:-missing} |
           | Static checks | ${STATIC_RESULT:-missing} |
           | Unit tests | ${UNIT_RESULT:-missing} |
+          | Mutation dry run of CLI tests | ${MUTATION_DRY_RUN_RESULT:-missing} |
           | Bootstrap model check | ${MODEL_RESULT:-missing} |
           | Integration | ${INTEGRATION_RESULT:-missing} |
           | Source end states | ${SOURCE_VERIFIER_RESULT:-missing} |
@@ -634,6 +704,7 @@ jobs:
           esac
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             require_success integration-test "$INTEGRATION_RESULT"
+            require_success cli-mutation-dry-run "$MUTATION_DRY_RUN_RESULT"
             require_success source-end-states "$SOURCE_VERIFIER_RESULT"
           fi
 
@@ -742,7 +813,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 10
 
   build-test:
-    name: Build and test (${{ matrix.os }}, ${{ matrix.packages }})
+    name: Build and test (${{ matrix.os }}, ${{ matrix.packages }}, ${{ matrix.shard }})
     needs: scope
     runs-on: ${{ matrix.os }}
     permissions:
@@ -757,6 +828,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         packages: ['@stendar/cli', '!@stendar/cli']
+        shard: ${{ fromJSON((github.event_name == 'schedule' || inputs.coverage) && '[1]' || '[1,2]') }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -823,7 +895,7 @@ jobs:
 
       - name: Run unit tests
         if: github.event_name != 'schedule' && !inputs.coverage
-        run: corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }}
+        run: corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }} -- --shard=${{ matrix.shard }}/2
 
       - name: Run unit tests with coverage
         id: coverage
@@ -848,7 +920,7 @@ jobs:
         run: corepack pnpm check:browser-test-timeout
 
       - name: Save the Turbo build cache from main
-        if: github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli'
+        if: github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .turbo/cache

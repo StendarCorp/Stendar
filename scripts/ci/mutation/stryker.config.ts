@@ -1,7 +1,8 @@
 import { mutatePattern, selectedMutationSlice } from './slices.ts';
 
 const { name, slice } = selectedMutationSlice();
-const reportDirectory = process.env.STENDAR_MUTATION_REPORT_DIR ?? `reports/mutation/${name}`;
+export const reportDirectory =
+  process.env.STENDAR_MUTATION_REPORT_DIR ?? `reports/mutation/${name}`;
 
 export default {
   testRunner: 'vitest',

@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import process from 'node:process';
 
 import { markdownCode, sourceLines as splitLines } from './markdown.ts';
-import { isDirectInvocation, reportViolations } from './yaml-config.ts';
+import { reportViolations } from './yaml-config.ts';
 
 const instructionFiles = ['AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md'];
 const instructionDirectories = ['.agents', '.claude'];
@@ -293,6 +293,6 @@ export function findRepositoryAgentReadViolations(root: string): string[] {
   );
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (import.meta.main) {
   reportViolations(findRepositoryAgentReadViolations(process.argv[2] ?? process.cwd()));
 }

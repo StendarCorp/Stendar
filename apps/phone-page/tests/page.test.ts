@@ -912,24 +912,45 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.decisions()).toEqual([]);
   }, 60_000);
 
-  it('says that Stendar did not accept the confirmation when it refuses the assertion', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: browserPath !== undefined,
-      reason: noBrowser,
-    });
-    const harness = await setUp();
-    await harness.page.addPlatformAuthenticator({ verifiesUser: true });
-    await pairPage(harness);
-    await registerPasskey(harness);
-    harness.stendar.refuse('decide', 'assertion-rejected');
-    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+  it.for([
+    [
+      'assertion-rejected',
+      'Stendar did not accept the confirmation from this phone.',
+      'decide',
+      true,
+    ],
+    [
+      'emergency-stop',
+      'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
+      'list-waiting-proposals',
+      false,
+    ],
+  ] as const)(
+    'says why Stendar refused an approval with %s, and offers another decision only while one can follow',
+    { timeout: 60_000 },
+    async ([code, text, lastRequest, offered], context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+      await pairPage(harness);
+      await registerPasskey(harness);
+      harness.stendar.refuse('decide', code);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
 
-    await harness.page.click('#approve');
-    await harness.page.waitForText('Stendar did not accept the confirmation from this phone.');
+      await harness.page.click('#approve');
+      await harness.page.waitForText(text);
+      await vi.waitFor(() => expect(requestTypes(harness.stendar).at(-1)).toBe(lastRequest), {
+        timeout: 10_000,
+      });
 
-    expect(harness.stendar.decisions()).toEqual([]);
-  }, 60_000);
+      expect(((await buttonLabels(harness.page)) as string[]).includes('Approve')).toBe(offered);
+      expect(harness.stendar.decisions()).toEqual([]);
+    },
+  );
 
   it('stops everything on a confirmed emergency stop, with no passkey on the phone', async (context) => {
     requireLane(context, {
@@ -950,6 +971,25 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.stops()).toBe(1);
     expect(await harness.page.text()).toContain('stendar emergency resume');
     await harness.page.waitForText('No proposal waits for your decision.');
+  }, 60_000);
+
+  it('does not say how many actions were cancelled when Stendar names no number', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    harness.stendar.leaveWorkToCancel();
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText(
+      'Stendar is stopped. It could not confirm yet that it cancelled every waiting action. None of them can start.',
+    );
+
+    expect(harness.stendar.stops()).toBe(1);
   }, 60_000);
 
   it('keeps going when the person turns the emergency stop down', async (context) => {
@@ -986,7 +1026,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await buttonLabels(harness.page)).toContain('Try again');
   }, 60_000);
 
-  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once and says it already had', async (context) => {
+  it('sends a new stop when the person retries one whose answer never came, so Stendar is stopped whatever happened since', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -1003,16 +1043,14 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Connected');
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
-    await harness.page.waitForText(
-      'Stendar is stopped. It had already taken this stop, so it cancelled nothing more.',
-    );
+    await harness.page.waitForText('Stendar is stopped. It had nothing to cancel.');
 
     const stopIds = harness.stendar
       .requests()
       .flatMap((request) => (request.type === 'emergency-stop' ? [request.stopId] : []));
     expect(stopIds).toHaveLength(2);
-    expect(new Set(stopIds).size).toBe(1);
-    expect(harness.stendar.stops()).toBe(1);
+    expect(new Set(stopIds).size).toBe(2);
+    expect(harness.stendar.stops()).toBe(2);
   }, 60_000);
 
   it('says that Stendar could not list the waiting proposals when Stendar refuses the list', async (context) => {
@@ -1049,6 +1087,25 @@ describe('the phone page in headless Chrome', () => {
     harness.stendar.refuse('read-decision-material', 'not-found');
     await harness.page.click('#retry');
     await harness.page.waitForText('This proposal no longer waits for your decision.');
+  }, 60_000);
+
+  it('names the stop when an opened proposal is held by one, and offers no decision', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    harness.stendar.refuse('read-decision-material', 'emergency-stop');
+
+    await harness.page.click(`[data-action-id="${actionId}"]`);
+    await harness.page.waitForText(
+      'An emergency stop holds this proposal, so it cannot start. After a resume, ask for a new proposal.',
+    );
+
+    const labels = (await buttonLabels(harness.page)) as string[];
+    expect(labels.filter((label) => ['Approve', 'Reject'].includes(label))).toEqual([]);
   }, 60_000);
 
   it('reconnects when Stendar goes offline and comes back', async (context) => {

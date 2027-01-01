@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   mkdirSync,
@@ -13,13 +14,23 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { defaultTreeAdapter, parse, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { onRequest } from '../../docs/functions/_middleware.ts';
+import { systemNow } from '../test-clock.ts';
 
 const docs = new URL('../../docs/', import.meta.url);
 const previewOrigin = 'http://127.0.0.1:4321';
+
+function inlineScripts(node: DefaultTreeAdapterTypes.ParentNode): string[] {
+  return node.childNodes.filter(defaultTreeAdapter.isElementNode).flatMap((element) => {
+    if (element.tagName !== 'script') return inlineScripts(element);
+    if (element.attrs.some(({ name }) => name === 'src')) return [];
+    return [serialize(element)];
+  });
+}
 
 describe('built documentation for agents', () => {
   let scratch: string;
@@ -67,7 +78,7 @@ describe('built documentation for agents', () => {
         '--',
         'build',
         '--root',
-        fileURLToPath(docs),
+        join(fileURLToPath(docs), '.'),
         '--config',
         relative(fileURLToPath(docs), config),
         '--outDir',
@@ -82,6 +93,48 @@ describe('built documentation for agents', () => {
 
   afterAll(() => {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it('allows only the reviewed inline scripts in the published documentation', async () => {
+    const response = await onRequest({
+      env: { DOCS_PUBLIC_LAUNCH: 'true' },
+      request: new Request('https://docs.stendar.com/'),
+      next: async () => new Response(readOutput('index.html')),
+    });
+    const policy = response.headers.get('content-security-policy') ?? '';
+    const scripts = policy.split('; ').find((rule) => rule.startsWith('script-src '));
+    const hashes = new Set<string>();
+    for (const file of readdirSync(outDir, { recursive: true, encoding: 'utf8' })) {
+      if (!file.endsWith('.html')) continue;
+      for (const body of inlineScripts(parse(readOutput(file)))) {
+        const digest = createHash('sha256').update(body).digest('base64');
+        hashes.add(`'sha256-${digest}'`);
+      }
+    }
+    expect(new Set(scripts?.match(/\S+/gu))).toEqual(
+      new Set([
+        'script-src',
+        "'self'",
+        "'wasm-unsafe-eval'",
+        'https://static.cloudflareinsights.com',
+        ...hashes,
+      ]),
+    );
+  });
+
+  it('publishes the private reporting channels at the docs security contact address', () => {
+    const lines = readOutput('.well-known/security.txt').trim().split(/\r?\n/u);
+    expect(lines.filter((line) => line.startsWith('Contact:'))).toEqual([
+      'Contact: https://github.com/StendarCorp/Stendar/security/advisories/new',
+      'Contact: mailto:security@stendar.com',
+    ]);
+    expect(lines).toContain('Canonical: https://docs.stendar.com/.well-known/security.txt');
+    expect(lines).toContain('Policy: https://stendar.com/legal/security/');
+    const expiry = lines.filter((line) => line.startsWith('Expires: '));
+    expect(expiry).toHaveLength(1);
+    const remaining = Date.parse(expiry[0]?.slice('Expires: '.length) ?? '') - systemNow();
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThan(365 * 24 * 60 * 60 * 1000);
   });
 
   it('prerenders the documentation inside this build’s output directory', () => {
@@ -126,6 +179,51 @@ describe('built documentation for agents', () => {
     expect(readOutput('llms.txt')).not.toContain('## Other documentation');
   });
 
+  it('uses the agent client terminology throughout the agent index and Markdown pages', () => {
+    const pages = readdirSync(outDir, { recursive: true, encoding: 'utf8' }).filter((file) =>
+      file.endsWith('.md'),
+    );
+    for (const path of ['llms.txt', ...pages]) {
+      expect(readOutput(path), path).not.toMatch(/\bSI\b|super intelligence|\bAI clients?\b/u);
+    }
+    expect(readOutput('guides/glossary.md')).toMatch(/^## Agent client$/mu);
+  });
+
+  it('lists the agent client guide and preserves earlier client and connection bookmarks', () => {
+    expect(readOutput('llms.txt')).toContain(
+      '[Connect an agent client](https://docs.stendar.com/guides/mcp.md)',
+    );
+    expect(readOutput('guides/mcp.md')).toMatch(/^# Connect an agent client$/mu);
+    const guide = readOutput('guides/mcp/index.html');
+    expect(guide).toContain('id="choose-an-agent-client"');
+    expect(guide).toContain('id="ask-a-human-to-connect-an-exchange-account"');
+    expect(guide).toContain('id="ask-a-human-to-connect-coinbase"');
+    for (const page of ['guides/agent-computer', 'guides/headless-server']) {
+      const html = readOutput(`${page}/index.html`);
+      expect(html).toContain('id="start-with-the-exchange-key"');
+      expect(html).toContain('id="start-with-the-coinbase-key"');
+    }
+    for (const [page, fragment] of [
+      ['getting-started', '6-set-up-an-ai-client'],
+      ['getting-started/how-it-works', 'the-ai-client-and-its-agent-credential'],
+      ['guides/cli', 'connect-an-ai-client'],
+      ['guides/cli', 'when-an-ai-client-started-the-command'],
+      ['guides/faq', 'which-exchanges-and-ai-clients-work'],
+      ['guides/glossary', 'ai-client'],
+      ['guides/mcp', 'choose-an-ai-client'],
+      ['guides/troubleshooting', 'the-ai-client-does-not-list-the-stendar-tools'],
+    ] as const) {
+      const html = readOutput(`${page}/index.html`);
+      expect(html).toContain(`id="${fragment}"`);
+      expect(html).toContain(`id="${fragment.replace(/\bai\b/u, 'si')}"`);
+      const current = fragment.replace(
+        /\bai-client/u,
+        page === 'getting-started/how-it-works' ? 'client' : 'agent-client',
+      );
+      expect(html).toContain(`id="${current}"`);
+    }
+  });
+
   it('names four topics in the agent index, opens the first with the overview, and lists no page twice', () => {
     const sections = readOutput('llms.txt')
       .split(/^## /mu)
@@ -149,6 +247,37 @@ describe('built documentation for agents', () => {
     expect(pages.toSorted()).toEqual([...new Set(pages)].toSorted());
   });
 
+  it('gives code examples keyboard focus and distinct region names on each page', () => {
+    const pages = readdirSync(outDir, { recursive: true, encoding: 'utf8' }).filter((path) =>
+      path.endsWith('.html'),
+    );
+    let multipleExamples = false;
+    for (const path of pages) {
+      const blocks = readOutput(path).match(/<pre\b[^>]*>/gu) ?? [];
+      if (blocks.length > 1) multipleExamples = true;
+      const names = blocks.map((block) => {
+        expect(block, path).toContain('tabindex="0"');
+        expect(block, path).toContain('role="region"');
+        const name = block.match(/aria-label="([^"]+)"/u)?.[1];
+        expect(name, path).toMatch(/code example/iu);
+        return name;
+      });
+      expect(new Set(names).size, path).toBe(blocks.length);
+    }
+    expect(multipleExamples).toBe(true);
+  });
+
+  it('names the search button from its visible label and platform shortcut', () => {
+    const button = readOutput('index.html').match(
+      /<button\b[^>]*data-open-modal[^>]*>[\s\S]*?<\/button>/u,
+    )?.[0];
+    expect(button).toBeDefined();
+    const ids = button?.match(/aria-labelledby="([^"]+)"/u)?.[1]?.split(' ');
+    expect(ids).toHaveLength(2);
+    expect(button).toMatch(new RegExp(`<span[^>]*id="${ids?.[0]}"[^>]*>Search</span>`, 'u'));
+    expect(button).toMatch(new RegExp(`<kbd[^>]*id="${ids?.[1]}"`, 'u'));
+  });
+
   it('keeps code, tables, and warnings in the readable Markdown without site chrome', () => {
     const guide = readOutput('guides/financial-controls.md');
     expect(guide).not.toMatch(/^(?:---\n|:{3,}|<!DOCTYPE)/imu);
@@ -166,6 +295,40 @@ describe('built documentation for agents', () => {
     expect(server).toContain('](/getting-started.md#1-check-the-tarball)');
     expect(quickStart).toMatch(/^## 1\) Check the tarball$/mu);
     expect(quickStartHtml).toContain('id="1-check-the-tarball"');
+  });
+
+  it('resolves links to published guides and their sections after rendering', () => {
+    const pages = new Map<string, Set<string>>();
+    const links: { from: URL; to: URL }[] = [];
+    for (const [, location] of readOutput('sitemap-0.xml').matchAll(/<loc>([^<]+)<\/loc>/gu)) {
+      if (!location) continue;
+      const from = new URL(location);
+      const html = readOutput(`${from.pathname}index.html`);
+      const ids = [...html.matchAll(/\sid="([^"]+)"/gu)].flatMap((match) => match[1] ?? []);
+      pages.set(from.pathname, new Set(ids));
+      for (const [, href] of html.matchAll(/<a\s[^>]*?\bhref="([^"]+)"/gu)) {
+        if (!href) continue;
+        const to = new URL(href, from);
+        if (to.origin === from.origin && to.pathname.endsWith('/')) links.push({ from, to });
+      }
+    }
+    expect(links.length).toBeGreaterThan(0);
+    for (const { from, to } of links) {
+      const label = `${from.pathname} links to ${to.pathname}${to.hash}`;
+      const ids = pages.get(to.pathname);
+      expect(ids, label).toBeDefined();
+      if (to.hash) expect(ids, label).toContain(decodeURIComponent(to.hash.slice(1)));
+    }
+    const tools = pages.get('/guides/mcp/');
+    for (const id of ['agent-tools', 'use-the-eight-tools', 'use-the-nine-tools']) {
+      expect(tools).toContain(id);
+    }
+  });
+
+  it('keeps copyable install instructions independent of a particular build', () => {
+    const instructions = readOutput('getting-started.md');
+    expect(instructions).toContain('https://github.com/StendarCorp/Stendar/releases');
+    expect(instructions).not.toMatch(/releases\/download\/|\bversion=['"]?\d+\.\d+\.\d+/u);
   });
 });
 
@@ -212,6 +375,64 @@ describe('documentation HTTP responses', () => {
     expect(response.headers.get('content-security-policy')).toContain("worker-src 'self' blob:");
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it.each([publicSite, {}])(
+    'denies access to sensors in production and previews with %j',
+    async (env) => {
+      const response = await onRequest({ env, request: request('/'), next: page });
+      expect(response.headers.get('permissions-policy')).toBe(
+        'camera=(), microphone=(), geolocation=()',
+      );
+    },
+  );
+
+  it.each(['GET', 'HEAD'])(
+    'declares the charset on %s requests for security.txt',
+    async (method) => {
+      const response = await onRequest({
+        env: publicSite,
+        request: new Request('https://docs.stendar.com/.well-known/security.txt', { method }),
+        next: async () => new Response(null, { headers: { 'content-type': 'text/plain' } }),
+      });
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    },
+  );
+
+  it('serves Markdown mirrors as UTF-8 text when the asset store reports binary data', async () => {
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/guides/mcp.md'),
+      next: async () =>
+        new Response('# Connect an agent client', {
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+    });
+    expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(await response.text()).toBe('# Connect an agent client');
+  });
+
+  it('preserves revalidation and identifies cached Markdown without a response body', async () => {
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/getting-started.md?from=index'),
+      next: async () => new Response(null, { status: 304, headers: { etag: '"unchanged"' } }),
+    });
+    expect(response.status).toBe(304);
+    expect(response.headers.get('etag')).toBe('"unchanged"');
+    expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(response.body).toBeNull();
+  });
+
+  it('preserves the HTML error page for a missing Markdown mirror', async () => {
+    const response = await onRequest({
+      env: publicSite,
+      request: request('/missing.md'),
+      next: async () =>
+        new Response(null, { status: 404, headers: { 'content-type': 'text/html' } }),
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('content-type')).toBe('text/html');
   });
 
   it.each(['common.1234abcd.css', 'ec.abc12.css', 'ec.abc12.js'])(

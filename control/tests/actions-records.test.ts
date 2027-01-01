@@ -40,6 +40,8 @@ import {
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { createStopTables, moveAfterStopCheck } from './support/stop-check.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -131,6 +133,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             for (const definition of ACTIONS_PERSISTENCE_DEFINITIONS) {
               access.execute(context, definition.createStatement);
             }
+            createStopTables(context, access);
           }),
         );
         return yield* Effect.promise(() => operation({ resource, access }));
@@ -275,7 +278,7 @@ const transition = (
   recordedAt: string = at(60),
 ) =>
   write(database, (context) =>
-    transitionAction(context, {
+    moveAfterStopCheck(context, {
       access: database.access,
       actionId: action,
       expectedVersion,
@@ -315,8 +318,9 @@ const actionCount = (database: Database) =>
   read(
     database,
     (context) =>
-      database.access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_records')[0]
-        ?.total,
+      columnsOf(
+        database.access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_records'),
+      )[0]?.total,
   );
 
 const ownerFor = (database: Database) =>
@@ -384,7 +388,7 @@ describe('actions records versions', () => {
       const created = await propose(database);
       const attempt = (next: ActionTransition) =>
         attemptWrite(database, (context) =>
-          transitionAction(context, {
+          moveAfterStopCheck(context, {
             access: database.access,
             actionId: created.record.id,
             expectedVersion: 1,

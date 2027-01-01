@@ -121,6 +121,7 @@ const assemblyEntrypoints = [
   '@stendar/control/coordination/proposal-decision',
   '@stendar/control/coordination/reconciliation',
   '@stendar/control/coordination/restart-classification',
+  '@stendar/control/coordination/stopped-work',
   '@stendar/control/doctor/assembly',
   '@stendar/control/lifecycle/assembly',
   '@stendar/control/resources/assembly',
@@ -165,6 +166,8 @@ const providerTransportAndSecretEffectExports = [
   'secretEffectRecoveryStep',
 ];
 const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
+
+const storedRowExports = ['countIs', 'StoredRow', 'StoredRows'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
@@ -263,6 +266,7 @@ describe('control contract entrypoints', () => {
         ...releasedResourcesExports,
         ...providerTransportAndSecretEffectExports,
         ...readSnapshotExports,
+        ...storedRowExports,
         ...secretHolderExports,
         ...logAnnotationExports,
       ].sort(),

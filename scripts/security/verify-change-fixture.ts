@@ -62,6 +62,7 @@ export function repository() {
   };
   git('init', '-q', '--initial-branch=main');
   write('runtime.ts', 'export const version = 1;\n');
+  write('formal/models.json', '[]\n');
   write(
     'scripts/security/check-authored-files.ts',
     'export const checkRepositoryAuthoredFiles = () => ({ failures: [], categories: {}, scanned: 0, unsupportedFormats: {} });\n',
@@ -76,6 +77,7 @@ export function repository() {
     base,
     installRunner: installRunner(),
     scriptTestsRunner: scriptTestsRunner(),
+    modelReplaysRunner: modelReplaysRunner(),
     staticChecksRunner: staticChecksRunner(),
     formatRunner: formatRunner(),
     lintRunner: lintRunner(),
@@ -109,6 +111,15 @@ export function typecheckRunner(options: StepOptions = {}) {
 
 export function scriptTestsRunner(options: StepOptions = {}) {
   return stepRunner({ ...options, log: 'script-tests.log' });
+}
+
+export function modelReplaysRunner() {
+  const calls: string[] = [];
+  const run = ({ test, report }: { readonly test: string; readonly report: string }) => {
+    calls.push(test);
+    return { test, passed: 1, problem: null, report };
+  };
+  return Object.assign(run, { calls });
 }
 
 export function staticChecksRunner(options: StepOptions = {}) {
@@ -195,6 +206,7 @@ export function logErrorNamesRunner(options: StepOptions = {}) {
 }
 
 type StepInvocation = {
+  tests?: readonly string[];
   cwd: string;
   evidenceDirectory: string;
   base?: string;

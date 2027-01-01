@@ -288,6 +288,31 @@ export interface OperationGrantEvidence {
   readonly inputDigest: string;
 }
 
+export type OwnerDecisionRefusal =
+  | 'not-a-member-session'
+  | 'not-enrolled'
+  | 'ownership-unresolved'
+  | 'not-the-owner'
+  | 'authority-stale'
+  | 'credential-not-associated';
+
+export class OwnerGrantWithdrawn extends Error {
+  readonly #grant: OperationGrantEvidence;
+  readonly reason: OwnerDecisionRefusal;
+  constructor(grant: OperationGrantEvidence, reason: OwnerDecisionRefusal) {
+    super(`the owner decision no longer holds (${reason})`);
+    this.name = 'OwnerGrantWithdrawn';
+    this.#grant = grant;
+    this.reason = reason;
+  }
+
+  static forGrant(grant: OperationGrantEvidence, error: unknown): OwnerGrantWithdrawn | undefined {
+    return typeof error === 'object' && error !== null && #grant in error && error.#grant === grant
+      ? error
+      : undefined;
+  }
+}
+
 export const requireGrantEvidence = (
   grant: OperationGrantEvidence | undefined,
 ): OperationGrantEvidence => {
