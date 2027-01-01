@@ -2884,7 +2884,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'proposals-review':
       return checkState(['stendar', 'proposals', 'list']);
     case 'emergency-stop':
-      return { kind: 'emergency-stop' };
+      return { kind: 'emergency-stop', route: 'command' };
     case 'emergency-resume':
       return checkState(['stendar', 'emergency', 'list']);
     case 'emergency-authority':

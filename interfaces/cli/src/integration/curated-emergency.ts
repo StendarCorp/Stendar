@@ -16,8 +16,8 @@ import {
   malformed,
   output,
   record,
-  failedAfterHandler,
   reportControlChangeAcceptance,
+  runtimeRefusal,
   secretFd,
   simple,
   succeededOrReported,
@@ -39,11 +39,11 @@ import {
   type EmergencyResumeOutput,
   EmergencySelfStopOutputSchema,
   type EmergencySelfStopOutput,
-  EmergencyStopOutputSchema,
   type EmergencyStopOutput,
 } from '@stendar/control/authority/emergency';
 import { uncertainStopStatement } from './outcome-unknown.js';
 import { integrationExitCodes } from './execute.js';
+import { readStopAnswer } from './stop-answer.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 
 type SelfStopPrincipalKind = 'agent' | 'automation';
@@ -348,14 +348,17 @@ const report = <Result>(
   schema: ResultSchema<Result>,
   refusal: (result: Result) => string | null,
 ): number => {
-  if (record(value) === undefined || containsSecretField(value)) return malformed(runtime);
-  output(runtime, value);
-  const parsed = schema.safeParse(value);
+  const answer = record(value);
+  if (answer === undefined || containsSecretField(answer)) return malformed(runtime);
+  output(runtime, answer);
+  const parsed = schema.safeParse(answer);
   if (parsed.success) {
     const message = refusal(parsed.data);
     if (message !== null) runtime.afterOutput(message);
+  } else if (runtimeRefusal(answer, contract.operationId) === undefined) {
+    return integrationExitCodes.protocolError;
   }
-  return contractExitCode(contract, value);
+  return contractExitCode(contract, answer);
 };
 
 const grantAuthority = (
@@ -387,21 +390,22 @@ const reportStop = (
   value: unknown,
   scope: EmergencyScope,
 ): number => {
-  const exitCode = report(
-    runtime,
-    emergencyStopContract,
-    value,
-    EmergencyStopOutputSchema,
-    (stop) => stopRefusal(stop, scope),
-  );
-  if (
-    exitCode !== integrationExitCodes.protocolError &&
-    !failedAfterHandler(emergencyStopContract.operationId, value)
-  ) {
-    return exitCode;
+  if (record(value) === undefined || containsSecretField(value)) malformed(runtime);
+  else output(runtime, value);
+  const answer = readStopAnswer(value);
+  switch (answer.kind) {
+    case 'refused':
+      return integrationExitCodes.rejection;
+    case 'unclear':
+      runtime.afterOutput(`${uncertainStopStatement('command')}\n`);
+      return integrationExitCodes.outcomeUnknown;
+    case 'answered': {
+      const message = stopRefusal(answer.stop, scope);
+      if (message === null) return integrationExitCodes.success;
+      runtime.afterOutput(message);
+      return integrationExitCodes.rejection;
+    }
   }
-  runtime.afterOutput(`${uncertainStopStatement}\n`);
-  return integrationExitCodes.outcomeUnknown;
 };
 
 const durableScopeChange = (

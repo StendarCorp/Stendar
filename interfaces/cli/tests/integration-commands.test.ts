@@ -86,6 +86,7 @@ import {
 } from './owned-human-harness.js';
 import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
+import { disclosureFailure, invocationRejected } from './runtime-refusals.js';
 import {
   cancelledSecretText,
   forbiddenSecretText,
@@ -2608,6 +2609,92 @@ describe('client protocol integration commands', () => {
     expect(result.err.match(/Warning: human session cleanup/gu)).toHaveLength(1);
     expect(result.err).not.toContain('cleanup-secret');
     expect(result.err).toContain('MALFORMED_RESPONSE');
+  });
+
+  const stopOperation = 'authority.emergency.stop';
+  const stopList =
+    'Check with stendar query authority.emergency.list, or log in with stendar emergency list.';
+  const mayBeInForce = `Stendar does not know whether it recorded this stop, so it may be in force. ${stopList} If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again. Approved work can start before that.\n`;
+  const recordedStop = {
+    kind: 'stopped',
+    restrictionId: `emr_${'7'.repeat(32)}`,
+    scopeKey: 'global',
+    cancelledActionIds: [],
+    coversUnlistedActions: false,
+    replayed: false,
+  };
+
+  const invokeStop = (answer: () => Promise<unknown>) =>
+    runAgainstRecordingFixture({
+      argv: invokeArgv({
+        operationId: stopOperation,
+        inputText: '{}',
+        extra: ['--idempotency-key', 'idem_stop'],
+      }),
+      secret: `${token}\n`,
+      human: false,
+      overrides: { invoke: answer as ClientProtocolListenerOptions['invoke'] },
+    });
+
+  const normalizedStop = (output: unknown) => ({
+    revision: 'normalized-invocation-result.v1',
+    kind: 'normalized-result',
+    output,
+    trace: { ...disclosureFailure.trace },
+  });
+
+  it.each([
+    ['a recorded stop', normalizedStop(recordedStop), 0, 'Accepted normalized-result.\n'],
+    [
+      'a stop that could not be recorded',
+      normalizedStop({ kind: 'nothing_recorded', scopeKey: 'global' }),
+      2,
+      `Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotency key can have recorded one. ${stopList} Try again with the same idempotency key. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.\n`,
+    ],
+    [
+      'a stop that is not allowed',
+      normalizedStop({ kind: 'forbidden' }),
+      2,
+      'Refused forbidden.\n',
+    ],
+    [
+      'a stop that was resumed since',
+      normalizedStop({ kind: 'needs_new_stop', scopeKey: 'global' }),
+      2,
+      'Refused needs_new_stop. This call stopped nothing. Send the stop with a new idempotency key.\n',
+    ],
+    ['a rejected call', invocationRejected('INPUT_INVALID'), 2, 'Rejected INPUT_INVALID.\n'],
+    [
+      'an answer that was refused on its way out',
+      invocationRejected('OUTPUT_INVALID'),
+      6,
+      `Rejected OUTPUT_INVALID.\n${mayBeInForce}`,
+    ],
+    [
+      'a failure after the stop may have been recorded',
+      disclosureFailure,
+      6,
+      `Disclosure failed. Run: stendar diagnostics show diagnostic-1\n${mayBeInForce}`,
+    ],
+    ['an answer that does not fit a stop', normalizedStop({ kind: 'stopped' }), 6, mayBeInForce],
+  ])('invoke of a stop answered with %s', async (_case, answer, code, said) => {
+    const result = await invokeStop(async () => answer);
+
+    expect(result.err).toBe(said);
+    expect(result.code).toBe(code);
+    expect(result.invoked).toHaveLength(1);
+    expect(printedField(result.out, 'result')).toEqual(answer);
+  });
+
+  it('invoke of a stop whose answer is lost says that it may be in force and how to check, and exits 6', async () => {
+    const result = await invokeStop(async () => {
+      throw new Error('fixture command failure');
+    });
+
+    expect(result.err).toBe(
+      `The daemon answered MALFORMED_RESPONSE after it may have started authority.emergency.stop, so the change may still complete. ${mayBeInForce}`,
+    );
+    expect(result.code).toBe(6);
   });
 
   it('keeps a generic invoke of a change that the listener refuses as too large before any handler runs at protocol-error exit 3, never outcome-unknown', async () => {

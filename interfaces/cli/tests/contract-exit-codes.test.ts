@@ -135,7 +135,12 @@ const relay =
       }),
     );
 
+const restriction = { restrictionId: `emr_${'2'.repeat(32)}`, scopeKey: 'global' };
+const setting = { principalKind: 'agent', principalId: 'agent-1', enabled: true, version: 4 };
+const mismatch = { reason: 'idempotency-mismatch' };
+
 interface Row {
+  readonly facts?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly group: string;
   readonly command: string;
   readonly contract: OutcomeContract;
@@ -224,12 +229,24 @@ const rows: readonly Row[] = [
     contract: emergencyStopContract,
     run: curated({ kind: 'emergency-stop', scope: { kind: 'global' } }),
     unclear: 6,
+    facts: {
+      stopped: {
+        ...restriction,
+        cancelledActionIds: [],
+        coversUnlistedActions: false,
+        replayed: false,
+      },
+      needs_new_stop: { scopeKey: 'global' },
+      nothing_recorded: { scopeKey: 'global' },
+      rejected: mismatch,
+    },
   },
   {
     group: 'emergency',
     command: 'emergency resume',
     contract: emergencyResumeContract,
     run: curated({ kind: 'emergency-resume', scope: { kind: 'global' } }),
+    facts: { resumed: restriction, rejected: mismatch },
   },
   {
     group: 'emergency',
@@ -241,6 +258,7 @@ const rows: readonly Row[] = [
       scope: { kind: 'global' },
       holderHumanId: undefined,
     }),
+    facts: { revoked: { revokedCount: 1 } },
   },
   {
     group: 'emergency',
@@ -253,6 +271,7 @@ const rows: readonly Row[] = [
       enabled: true,
       expectedVersion: 3,
     }),
+    facts: { set: { setting }, version_conflict: { setting } },
   },
   {
     group: 'policy',
@@ -441,18 +460,21 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       const declared = declaredKinds(row.contract);
       expect(declared.length).toBeGreaterThan(0);
       for (const { answer, outcome } of declared) {
-        const exitCode = await row.run(answering(row.contract.operationId, answer, row.before));
+        const whole = { ...answer, ...('kind' in answer ? row.facts?.[answer.kind] : {}) };
+        const exitCode = await row.run(answering(row.contract.operationId, whole, row.before));
         expect({ answer, exitCode }).toEqual({ answer, exitCode: exitFor(outcome) });
       }
     });
   }
 
   it('an answer whose kind the contract calls refused exits 2 even when it also says accepted', async () => {
-    const refusals = rows.flatMap((row) =>
-      declaredKinds(row.contract)
-        .filter(({ outcome }) => outcome === 'refused')
-        .map(({ answer }) => ({ row, answer: { ...answer, accepted: true } })),
-    );
+    const refusals = rows
+      .filter((row) => row.facts === undefined)
+      .flatMap((row) =>
+        declaredKinds(row.contract)
+          .filter(({ outcome }) => outcome === 'refused')
+          .map(({ answer }) => ({ row, answer: { ...answer, accepted: true } })),
+      );
     expect(refusals.length).toBeGreaterThan(0);
     for (const { row, answer } of refusals) {
       const exitCode = await row.run(answering(row.contract.operationId, answer, row.before));

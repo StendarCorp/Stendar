@@ -59,6 +59,7 @@ import {
   recoversByIdempotencyKey,
 } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
+import { emergencyStopContract } from '@stendar/control/authority/financial-operations';
 import { runtimeInstanceId } from '@stendar/control/resources';
 import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Cause, Effect } from 'effect';
@@ -90,9 +91,12 @@ import {
   type ChangedOperation,
   outcomeUnknownResult,
   outcomeUnknownStatement,
+  stopListCheck,
   type LostAnswerAdvice,
   type LostAnswerReport,
+  uncertainStopStatement,
 } from './outcome-unknown.js';
+import { readStopAnswer } from './stop-answer.js';
 
 export const integrationExitCodes = {
   success: 0,
@@ -730,34 +734,79 @@ export const completeHumanAuthentication = (input: {
     return session;
   });
 
+interface ResultReport {
+  readonly message: string;
+  readonly exitCode: number;
+}
+
+const reportOfResult = (result: unknown): ResultReport => {
+  const answer = isRecord(result) ? result : {};
+  if (answer.kind === 'invocation-rejected') {
+    const code = typeof answer.code === 'string' ? answer.code : 'REJECTED';
+    return { message: `Rejected ${code}.`, exitCode: integrationExitCodes.rejection };
+  }
+  const disclosureFailure = DisclosureFailureSchema.safeParse(result);
+  if (disclosureFailure.success) {
+    return {
+      message: `Disclosure failed. Run: stendar diagnostics show ${posixWord(disclosureFailure.data.diagnosticReference)}`,
+      exitCode: integrationExitCodes.rejection,
+    };
+  }
+  const kind = typeof answer.kind === 'string' ? answer.kind : 'result';
+  return { message: `Accepted ${kind}.`, exitCode: integrationExitCodes.success };
+};
+
+const reportOfStop = (result: unknown): ResultReport => {
+  const normalized = isRecord(result) && result.kind === 'normalized-result';
+  const answer = readStopAnswer(normalized ? result.output : result);
+  const general = reportOfResult(result);
+  const failure = general.exitCode === integrationExitCodes.success ? undefined : general.message;
+  const refused = (message: string) => ({ message, exitCode: integrationExitCodes.rejection });
+  switch (answer.kind) {
+    case 'refused':
+      return refused(failure ?? 'Refused operation-unavailable.');
+    case 'unclear': {
+      const uncertain = uncertainStopStatement('invoke');
+      return {
+        message: failure === undefined ? uncertain : `${failure}\n${uncertain}`,
+        exitCode: integrationExitCodes.outcomeUnknown,
+      };
+    }
+    case 'answered':
+      switch (answer.stop.kind) {
+        case 'stopped':
+          return general;
+        case 'nothing_recorded':
+          return refused(
+            `Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotency key can have recorded one. Check with ${stopListCheck.invoke}. Try again with the same idempotency key. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.`,
+          );
+        case 'needs_new_stop':
+          return refused(
+            'Refused needs_new_stop. This call stopped nothing. Send the stop with a new idempotency key.',
+          );
+        case 'forbidden':
+        case 'unknown':
+        case 'rejected':
+          return refused(`Refused ${answer.stop.kind}.`);
+      }
+  }
+};
+
 const publish = (input: {
   readonly runtime: IntegrationRuntime;
   readonly requestId: string;
   readonly idempotencyKey: string | undefined;
+  readonly operationId?: string | undefined;
   readonly result: unknown;
 }): number => {
   writeEnvelope(input);
-  const rejectedResult = isRecord(input.result) && input.result.kind === 'invocation-rejected';
-  if (rejectedResult) {
-    const code = typeof input.result.code === 'string' ? input.result.code : 'REJECTED';
-    writeLine(input.runtime.stderr, `Rejected ${code}.`);
-    input.runtime.setExitCode(integrationExitCodes.rejection);
-    return integrationExitCodes.rejection;
-  }
-  const disclosureFailure = DisclosureFailureSchema.safeParse(input.result);
-  if (disclosureFailure.success) {
-    writeLine(
-      input.runtime.stderr,
-      `Disclosure failed. Run: stendar diagnostics show ${posixWord(disclosureFailure.data.diagnosticReference)}`,
-    );
-    input.runtime.setExitCode(integrationExitCodes.rejection);
-    return integrationExitCodes.rejection;
-  }
-  const kind =
-    isRecord(input.result) && typeof input.result.kind === 'string' ? input.result.kind : 'result';
-  writeLine(input.runtime.stderr, `Accepted ${kind}.`);
-  input.runtime.setExitCode(integrationExitCodes.success);
-  return integrationExitCodes.success;
+  const { message, exitCode } =
+    input.operationId === emergencyStopContract.operationId
+      ? reportOfStop(input.result)
+      : reportOfResult(input.result);
+  writeLine(input.runtime.stderr, message);
+  input.runtime.setExitCode(exitCode);
+  return exitCode;
 };
 
 export const reportOutcomeUnknownFailure = (
@@ -1060,10 +1109,10 @@ const continueWithSecret = (input: {
             : input.dispatchCommand.request,
         requestId: input.requestId,
       });
-      const lostCheck = (operationId: string): LostAnswerAdvice => ({
-        kind: 'raw-operation',
-        operationId,
-      });
+      const lostCheck = (operationId: string): LostAnswerAdvice =>
+        operationId === emergencyStopContract.operationId
+          ? { kind: 'emergency-stop', route: 'invoke' }
+          : { kind: 'raw-operation', operationId };
       const recoverLogin = input.prepared.login ? ('--login' as const) : ('credential' as const);
       const changing = changed;
       const sent =
@@ -1096,6 +1145,7 @@ const continueWithSecret = (input: {
               runtime: input.runtime,
               requestId: input.requestId,
               idempotencyKey: idempotencyKeyOf(input.prepared.command),
+              operationId: describedOperationId,
               result,
             }),
           ),

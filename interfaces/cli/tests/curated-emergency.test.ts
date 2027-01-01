@@ -430,7 +430,17 @@ describe('stendar emergency scope text', () => {
 
 describe('stendar emergency stop and resume durability', () => {
   it.each([
-    ['stop', 'authority.emergency.stop', /^emergency-stop-[0-9a-f]{32}$/u, { kind: 'stopped' }],
+    [
+      'stop',
+      'authority.emergency.stop',
+      /^emergency-stop-[0-9a-f]{32}$/u,
+      {
+        kind: 'stopped',
+        cancelledActionIds: [],
+        coversUnlistedActions: false,
+        replayed: false,
+      },
+    ],
     [
       'resume',
       'authority.emergency.resume',
@@ -616,6 +626,8 @@ describe('stendar emergency stop and resume durability', () => {
     ['a failure after it may have recorded the stop', disclosureFailure],
     ['an answer that was refused on its way out', invocationRejected('OUTPUT_INVALID')],
     ['an answer without a kind', { detail: 'no kind' }],
+    ['a refusal that is not in the contract', { kind: 'forbidden', reason: 'not-in-the-contract' }],
+    ['a stop without the facts of a stop', { kind: 'stopped' }],
   ])(
     'stop that the daemon answers with %s says that it may be in force and how to check, and exits 6',
     async (_case, answer) => {
@@ -631,16 +643,29 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
-  it('prints a stop result that matches no refusal without writing to stderr', async () => {
-    const odd = { kind: 'forbidden', reason: 'not-in-the-contract' };
-    const refused = world(() => odd);
+  it.each([
+    ['resume', { kind: 'resumed' }],
+    ['revoke-authority', { kind: 'forbidden', reason: 'not-in-the-contract' }],
+  ])(
+    '%s exits 3 when the daemon answers with a kind it knows and facts that do not fit it',
+    async (subcommand, odd) => {
+      const answered = world(() => odd);
 
-    const result = await run(['emergency', 'stop', '--scope', 'global'], refused.client);
+      const result = await run(
+        [
+          'emergency',
+          subcommand,
+          ...(subcommand === 'resume' ? [] : ['--capability', 'resume']),
+          '--scope',
+          'global',
+        ],
+        answered.client,
+      );
 
-    expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(odd));
-    expect(result.stderr).toBe('');
-  });
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(odd));
+    },
+  );
 
   it('stop that the daemon rejects before it handles it exits 2 without saying that it may be in force', async () => {
     const rejection = invocationRejected('INPUT_INVALID');

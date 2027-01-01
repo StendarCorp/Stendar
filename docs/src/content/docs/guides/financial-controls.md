@@ -278,6 +278,8 @@ Check the stop with `stendar emergency list`. Review [orders that can still sett
 - **Stendar could not record the stop.** This stop stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run `stendar daemon stop` to keep everything from starting, and cancel open orders at your exchange.
 - **Stendar does not know whether it recorded the stop.** It may be in force. Check with `stendar emergency list`. If that fails too, run `stendar daemon stop`, then `stendar daemon start`, and check again. If the stop is not listed, send the stop again. Approved work can start before that.
 
+`stendar invoke authority.emergency.stop` tells you the same. It exits `2` when it stopped nothing and `6` when the stop may be in force. An earlier call with the same idempotency key can have recorded a stop, so check the list with `stendar query authority.emergency.list` or `stendar emergency list`.
+
 ### Resume trading
 
 After resolving the cause, log in as the installation owner. Run `stendar emergency list` and check that you have resume authority for the stopped scope. Resume the exact scope shown. To lift a global stop, run the following command.
@@ -340,4 +342,4 @@ Each credential's scopes determine which operations it can use.
 - `actions:approve-on-card` lets the agent's app show you an approval card for its own proposal and relay your answer, while card approvals are on for the credential. See [Approve on a card in your agent's app](#approve-on-a-card-in-your-agents-app).
 - `books:read` lets the agent list the books facts linked to its own actions.
 
-An agent stops itself with `stendar invoke authority.emergency.stop` and needs no scope for it.
+An agent stops itself with `stendar invoke authority.emergency.stop` and needs no scope for it. See [If a stop fails](#if-a-stop-fails).

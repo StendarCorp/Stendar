@@ -12,7 +12,10 @@ const requestId = `ccr_${'a'.repeat(32)}`;
 
 const everyAdvice = {
   'check-state': [{ kind: 'check-state', check: 'stendar emergency list' }],
-  'emergency-stop': [{ kind: 'emergency-stop' }],
+  'emergency-stop': [
+    { kind: 'emergency-stop', route: 'command' },
+    { kind: 'emergency-stop', route: 'invoke' },
+  ],
   'lost-request': [
     { kind: 'lost-request', issuesCredential: false },
     { kind: 'lost-request', issuesCredential: true },

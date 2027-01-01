@@ -693,7 +693,9 @@ const [emergencyStopSucceeded, emergencyStopRefused, ...emergencyStopOtherVarian
 
 const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
   emergencyStopSucceeded,
-  emergencyStopRefused.extend({ next: checkSchema(z.string().min(1).max(1024)).nullable() }),
+  emergencyStopRefused.extend({
+    next: checkSchema(z.literal(NOTHING_RECORDED_GUIDANCE)).nullable(),
+  }),
   ...emergencyStopOtherVariants,
   keyedLostSchema(KEYED_CALLS[EMERGENCY_STOP_TOOL]).extend(emergencyStopIdentity),
 ]);
