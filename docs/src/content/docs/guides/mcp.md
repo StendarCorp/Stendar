@@ -249,7 +249,7 @@ The result then adds `card`, which takes one of these forms:
 
 - `{"kind":"decided","outcome":"approved_once"}` or `"rejected"` means your answer decided the action. It carries the action's ID, version, and state after the decision, and `next` is `null`, so the agent follows the action with `stendar_query`.
 - `{"kind":"not_decided","reason":...}` means nothing was decided. Stendar then reads the action again. If the proposal still waits and no emergency stop holds it, `next` names where you decide instead. Otherwise, or if Stendar cannot read the action, `next` is `null`. The reason is `emergency_stop` when a stop holds the action, whatever you answered. Otherwise it is `dismissed`, `not_sent` when the answer never reached the runtime, `stale` when the proposal changed after the card was shown, `above_cap`, `unknown` when card approvals turned off or ended after the card was shown, or another answer from the runtime.
-- `{"kind":"outcome_unknown"}` means the answer was sent but its result was lost, so it may have been recorded. The agent then reads the action with `stendar_query` before it does anything else.
+- `{"kind":"outcome_unknown"}` means the answer was sent but its result was lost or unclear, so it may have been recorded. The agent then reads the action with `stendar_query` before it does anything else.
 
 The answer is bound to the action, plan digest, terms digest, and assignment the card showed, and the audit chain records the app's reported name and version with it. See [Approve on a card in your agent's app](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) for the cap and for what a card answer trusts.
 
@@ -279,7 +279,7 @@ A call that local-runtime rejects returns `isError: true` with its stable code, 
 
 ### Lost answers
 
-If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
+If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The same holds when local-runtime rejects the call with a code that this version of the server does not know. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
 
 After a lost `stendar_emergency_stop`, Stendar does not know whether it recorded the stop, so it may be in force. The next step lists the stops with `authority.emergency.list`. If the stop is not listed, the agent sends it again. Approved work can start before that.
 

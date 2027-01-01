@@ -6507,25 +6507,26 @@ const rejectionsWithAChangeInDoubt = [
   { code: 'A_CODE_OF_A_NEWER_DAEMON', message: 'a reason this version does not know' },
 ];
 
+const rejectionInDoubt = ({ code, message }: { readonly code: string; readonly message: string }) =>
+  ok({
+    revision: 'invocation-rejected.v1',
+    kind: 'invocation-rejected',
+    code,
+    retryable: false,
+    fieldIssues: [
+      { revision: 'field-issue.v1', kind: 'field-issue', path: ['output'], code, message },
+    ],
+    nextActions: [],
+    trace,
+  });
+
 describe.each(stateChangingTools)(
   '$tool when the runtime rejects and the change may have been made',
   ({ tool, operation, key, call }) => {
     it.each(rejectionsWithAChangeInDoubt)(
       'reports a lost answer that is retryable with the same idempotencyKey, with the sent request ID, never a rejection, when the runtime rejects with $code',
       async ({ code, message }) => {
-        const ready = invokedOperation(operation, () =>
-          ok({
-            revision: 'invocation-rejected.v1',
-            kind: 'invocation-rejected',
-            code,
-            retryable: false,
-            fieldIssues: [
-              { revision: 'field-issue.v1', kind: 'field-issue', path: ['output'], code, message },
-            ],
-            nextActions: [],
-            trace,
-          }),
-        );
+        const ready = invokedOperation(operation, () => rejectionInDoubt({ code, message }));
         const { client } = await connect(ready.config);
 
         const result = await call(client);
@@ -6538,6 +6539,82 @@ describe.each(stateChangingTools)(
     );
   },
 );
+
+describe('stendar_owner_association_accept when the runtime rejects and the offer may have been accepted', () => {
+  it.each(rejectionsWithAChangeInDoubt)(
+    'reports a lost answer that is retryable, never a rejection, and never retries itself, when the runtime rejects with $code',
+    async (rejection) => {
+      const ready = invokedOperation('identity.owner.association.offer.accept', () =>
+        rejectionInDoubt(rejection),
+      );
+      const { client } = await connect(ready.config);
+
+      const result = await client.callTool({
+        name: 'stendar_owner_association_accept',
+        arguments: OFFER_ACCEPT_INPUT,
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual({
+        tool: 'stendar_owner_association_accept',
+        operation: 'identity.owner.association.offer.accept',
+        outcome: 'lost',
+        error: { code: 'response_lost', retryable: true },
+        next: null,
+      });
+      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    },
+  );
+});
+
+describe('an approval card answer that the runtime rejects although it may have been recorded', () => {
+  it.each(rejectionsWithAChangeInDoubt)(
+    'reports an unknown outcome, not an undecided card, and sends the answer once, when the runtime rejects with $code',
+    async (rejection) => {
+      const ready = cardServer({ answerResponse: rejectionInDoubt(rejection) });
+      const { client } = await connectCardClient(ready.config, {
+        action: 'accept',
+        content: { decision: 'approve' },
+      });
+
+      const result = await callPropose(client);
+
+      expect(result.structuredContent).toMatchObject({
+        next: DECIDE_STEP,
+        card: { kind: 'outcome_unknown' },
+      });
+      expect(
+        operationIdsOf(ready.daemon.requests).filter(
+          (operationId) => operationId === 'authority.proposal-card.answer',
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(rejectionsWithAChangeInDoubt)(
+    'says on the card page that the answer may have been recorded and takes no second answer, when the runtime rejects with $code',
+    async (rejection) => {
+      const { client } = await connectCardClient(
+        cardServer({ answerResponse: rejectionInDoubt(rejection) }).config,
+        { action: 'cancel' },
+        MODERN,
+        APPS_ONLY,
+      );
+      const page = openCardPage(client, await callPropose(client));
+      await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+      page.button('approve').click();
+
+      await vi.waitFor(() =>
+        expect(page.statusText()).toContain(
+          'Stendar could not confirm your answer, so it may have been recorded.',
+        ),
+      );
+      expect(page.button('approve').disabled).toBe(true);
+      expect(page.button('reject').disabled).toBe(true);
+    },
+  );
+});
 
 const PLAN_OUTCOME_UNKNOWN = {
   tool: 'stendar_exchange_plan',
@@ -6595,28 +6672,11 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
           trace,
         }),
     ],
-    ...postHandlerRejectionRows.map(
-      ({ code, message }) =>
+    ...rejectionsWithAChangeInDoubt.map(
+      (rejection) =>
         [
-          `the runtime rejects the plan output with ${code}`,
-          () =>
-            ok({
-              revision: 'invocation-rejected.v1',
-              kind: 'invocation-rejected',
-              code,
-              retryable: false,
-              fieldIssues: [
-                {
-                  revision: 'field-issue.v1',
-                  kind: 'field-issue',
-                  path: ['output'],
-                  code,
-                  message,
-                },
-              ],
-              nextActions: [],
-              trace,
-            }),
+          `the runtime rejects the plan with ${rejection.code}`,
+          () => rejectionInDoubt(rejection),
         ] as const,
     ),
   ])(
