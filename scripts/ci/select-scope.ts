@@ -44,6 +44,13 @@ const rootFileReaders = [
   },
 ];
 
+const packageSourceReaders = [
+  {
+    reads: (file: string) => file.startsWith('apps/phone-page/src/'),
+    packages: ['local-runtime'],
+  },
+];
+
 const productSourceRoots = new Set([
   'ai',
   'apps',
@@ -128,6 +135,9 @@ export function selectCiScope(options: {
   if (!usesAffectedScope(event)) return fullScope;
   const added = new Set<string>();
   for (const file of changed) {
+    for (const reader of packageSourceReaders.filter(({ reads }) => reads(file))) {
+      for (const name of reader.packages) added.add(name);
+    }
     if (insidePackage(file, packages)) continue;
     if (listed(workspaceWideInputs, file)) return fullScope;
     const readers = rootFileReaders.filter((reader) => reader.reads(file));

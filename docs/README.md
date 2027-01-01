@@ -30,6 +30,10 @@ Each page shows the date of its last commit, which the build reads from git. Bui
 
 `docs/wrangler.toml` sets `DOCS_PUBLIC_LAUNCH` to `"true"` for production. Deploy from the `docs` directory so Wrangler reads that setting. Pages previews keep the launch gate and return `403` with `X-Robots-Tag: noindex, nofollow`. Astro's local dev and preview commands serve the docs without this middleware.
 
+Review `public/.well-known/security.txt` with the main site's security contact file before they expire. Keep the docs URL as the canonical address here.
+
+The production script policy allows five inline Starlight scripts for theme selection, the search shortcut and sidebar position. If the built-site test reports a changed hash, review the script in `dist` before updating `starlightScriptHashes` in `functions/_middleware.ts`. Test the new policy in report-only mode and check search, navigation and theme selection before enforcing it.
+
 ## Writing rules
 
 - Describe what the beta does today. A feature that has not shipped gets no page.

@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { MAX_FRAME_BYTES } from '@stendar/relay-channel';
+import {
+  createRelayRegistration,
+  createRelayToken,
+  hashRelayToken,
+  relayConnectionUrl,
+  type RelayConnectionUrl,
+} from '@stendar/relay-protocol';
 import { webSocketRelayTransport } from '../../src/adapters/relay-websocket.js';
 
 const servers: WebSocketServer[] = [];
@@ -16,7 +23,9 @@ afterEach(async () => {
   }
 });
 
-const relayThatSends = async (messages: readonly (string | Uint8Array)[]): Promise<string> => {
+const relayThatSends = async (
+  messages: readonly (string | Uint8Array)[],
+): Promise<RelayConnectionUrl> => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   servers.push(server);
   await new Promise<void>((resolve) => {
@@ -34,7 +43,12 @@ const relayThatSends = async (messages: readonly (string | Uint8Array)[]): Promi
   if (address === null || typeof address === 'string') {
     throw new Error('the test relay did not open a port');
   }
-  return `ws://127.0.0.1:${String(address.port)}/relay`;
+  const registration = await createRelayRegistration({
+    role: 'runtime',
+    token: createRelayToken(),
+    peerTokenHash: await hashRelayToken(createRelayToken()),
+  });
+  return relayConnectionUrl(`ws://127.0.0.1:${String(address.port)}/relay`, registration);
 };
 
 describe('the relay WebSocket transport', () => {

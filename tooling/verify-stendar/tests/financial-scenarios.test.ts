@@ -3,6 +3,7 @@ import { DecimalSchema } from '@stendar/control/contracts';
 import { VerificationVenueConfigurationSchema } from '@stendar/verification-venue';
 import { describe, expect, it } from 'vitest';
 
+import { matching } from '../../../tests/matchers.js';
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { unparsed } from '../src/scenario-support.js';
@@ -146,9 +147,38 @@ const flowRecord = {
   ],
 };
 
+const heldSubmission = {
+  kind: 'submission',
+  status: 'open',
+  ordinal: 0,
+  createdAt: '2026-10-08T12:00:00.000Z',
+};
+
+const p2Order = {
+  accountId: 'acct-1',
+  instrumentId: 'BTC-USD',
+  side: 'buy',
+  quantity: '10',
+  orderType: 'limit',
+  limitPrice: '1',
+  worstPrice: null,
+  timeInForce: 'good_til_cancelled',
+};
+
+const p2Submit = {
+  kind: 'submit',
+  correlationId: p2,
+  request: { actionId: p2, order: p2Order },
+} as const;
+
 const restartedRecord = {
   ...flowRecord,
-  requests: [...flowRecord.requests, { kind: 'submit' as const, correlationId: p2 }],
+  requests: [
+    ...flowRecord.requests,
+    p2Submit,
+    { kind: 'lookup' as const, correlationId: p2, outcome: { kind: 'unavailable' } },
+    { kind: 'lookup' as const, correlationId: p2, outcome: { kind: 'found' } },
+  ],
   orders: [
     ...flowRecord.orders,
     { correlationId: p2, filledQuantity: decimal('10'), status: 'filled' },
@@ -198,16 +228,17 @@ const passingObservation: ExchangeLifecycleObservation = {
   restart: {
     p2ActionId: p2,
     stateBeforeRestart: 'executing',
+    attemptsBeforeRestart: [heldSubmission],
     venueBeforeRestart: {
       ...flowRecord,
-      requests: [...flowRecord.requests, { kind: 'submit', correlationId: p2 }],
+      requests: [...flowRecord.requests, p2Submit],
     },
     final: {
       id: p2,
       state: 'succeeded',
       financialResult: { filledQuantity: '10', unfilledQuantity: '0', incurredFees: '0.01' },
       objectiveMet: true,
-      attempts: [{ kind: 'submission' }],
+      attempts: [{ ...heldSubmission, status: 'resolved' }],
     },
     outcomeRecordedBaseline: 1,
     eventTypes: [
@@ -310,6 +341,33 @@ const failingObservations: readonly {
     detail: 'action.outcome.recorded',
   },
   {
+    id: 'exchange-restart-one-outcome',
+    observation: {
+      ...passingObservation,
+      restart: {
+        ...passingObservation.restart,
+        attemptsBeforeRestart: [{ ...heldSubmission, createdAt: '2026-10-08T11:59:59.000Z' }],
+      },
+    },
+    detail: 'original submission',
+  },
+  {
+    id: 'exchange-restart-one-outcome',
+    observation: {
+      ...passingObservation,
+      restart: {
+        ...passingObservation.restart,
+        venueAfterRestart: {
+          ...restartedRecord,
+          requests: restartedRecord.requests.filter(
+            (request) => request.kind !== 'lookup' || request.outcome.kind !== 'unavailable',
+          ),
+        },
+      },
+    },
+    detail: 'lookup',
+  },
+  {
     id: 'exchange-audit-final-chain',
     observation: { ...passingObservation, finalAuditVerified: false },
     detail: 'final audit chain',
@@ -324,7 +382,7 @@ describe('exchange lifecycle invariants', () => {
   });
 
   it.each(failingObservations)(
-    'fails only $id, naming what differed, when only that invariant is broken',
+    'fails only $id and identifies the mismatch in $detail',
     ({ id, observation, detail }) => {
       const results = exchangeLifecycleInvariants(observation);
       expect(results.map((result) => result.id)).toEqual(invariantIds);
@@ -332,6 +390,36 @@ describe('exchange lifecycle invariants', () => {
         results.filter((result) => result.status === 'failed').map((result) => result.id),
       ).toEqual([id]);
       expect(results.find((result) => result.id === id)?.detail).toContain(detail);
+    },
+  );
+
+  it.each([
+    ['venueBeforeRestart', 'accountId', 'acct-2'],
+    ['venueBeforeRestart', 'instrumentId', 'ETH-USD'],
+    ['venueBeforeRestart', 'side', 'sell'],
+    ['venueBeforeRestart', 'quantity', '11'],
+    ['venueAfterRestart', 'orderType', 'market'],
+    ['venueAfterRestart', 'limitPrice', '2'],
+    ['venueAfterRestart', 'worstPrice', '2'],
+    ['venueAfterRestart', 'timeInForce', 'immediate_or_cancel'],
+  ] as const)(
+    'rejects a changed P2 order in %s when %s is %s despite the same attempt and fill',
+    (record, field, value) => {
+      const { restart } = passingObservation;
+      const venue = restart[record];
+      const order = { ...p2Order, [field]: value };
+      const requests = venue.requests.map((request) =>
+        request.kind === 'submit' && request.correlationId === p2
+          ? { ...p2Submit, request: { actionId: p2, order } }
+          : request,
+      );
+      const results = exchangeLifecycleInvariants({
+        ...passingObservation,
+        restart: { ...restart, [record]: { ...venue, requests } },
+      });
+      expect(results.filter((result) => result.status === 'failed')).toMatchObject([
+        { id: 'exchange-restart-one-outcome', detail: matching.stringContaining(field) },
+      ]);
     },
   );
 });
