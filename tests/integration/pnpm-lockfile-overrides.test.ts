@@ -287,7 +287,7 @@ const securityFloors = new Map([
   ['undici', '^6.29.1 || ^7.30.1 || >=8.12.2'],
   ['vite', '^7.3.8 || ~8.1.7 || ~8.2.5 || >=8.3.7'],
   ['vitest', '>=4.1.11'],
-  ['ws', '^7.5.14 || >=8.23.0'],
+  ['ws', '^7.5.16 || >=8.23.4'],
 ]);
 
 function securityFloorViolations({
@@ -623,8 +623,8 @@ describe('integration: pnpm lockfile overrides', () => {
     ['vite', '8.2.4', '8.2.5'],
     ['vite', '8.3.6', '8.3.7'],
     ['vitest', '4.1.10', '4.1.11'],
-    ['ws', '7.5.13', '7.5.14'],
-    ['ws', '8.21.0', '8.23.0'],
+    ['ws', '7.5.15', '7.5.16'],
+    ['ws', '8.23.3', '8.23.4'],
   ])(
     'rejects advisory-affected %s %s and accepts the patched %s in its security floor',
     (packageName, affected, patched) => {
@@ -639,7 +639,6 @@ describe('integration: pnpm lockfile overrides', () => {
     ['cross-spawn', `7.0.${Number.MAX_SAFE_INTEGER}`],
     ['css-what', `8.0.${Number.MAX_SAFE_INTEGER}`],
     ['domutils', `4.0.${Number.MAX_SAFE_INTEGER}`],
-    ['ws', `8.22.${Number.MAX_SAFE_INTEGER}`],
   ])('excludes %s %s at the last stable version below the cutoff', (packageName, version) => {
     const floor = securityFloors.get(packageName);
     if (floor === undefined) throw new Error(`Expected a security floor for ${packageName}`);
