@@ -285,7 +285,7 @@ stendar describe authority.emergency.list --secret-fd 3
 stendar query authority.emergency.list --secret-fd 3 --contract-version <version> --contract-digest <contract-digest>
 ```
 
-`stendar describe` prints the version and the contract digest that `stendar query` needs.
+`stendar describe` prints the `contractVersion` and the `contractDigest` that `stendar query` needs. The answer names the scope of each stop in force as its `scopeKey`. If yours is not there, send the stop again with the same idempotency key.
 
 ### Resume trading
 

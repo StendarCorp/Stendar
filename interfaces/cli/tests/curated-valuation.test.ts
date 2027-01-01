@@ -28,6 +28,7 @@ import {
   outcomeUnknownCases,
 } from './outcome-unknown.js';
 import { requestedByAgent, requestedByAgentRow } from './request-requester-fixture.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -57,6 +58,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
   },
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

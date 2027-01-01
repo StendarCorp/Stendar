@@ -218,6 +218,21 @@ export const recordingChanges = async <A>(command: () => Promise<A>): Promise<A>
 
 export const changedEarlierInCommand = (): boolean => changesThisCommand.made > 0;
 
+export const unfitAnswer = (
+  operationId: string,
+  identity: { readonly idempotencyKey: string; readonly callerRequestId: string },
+): InvocationOutcomeUnknown =>
+  new InvocationOutcomeUnknown({
+    answer: new ClientProtocolError({
+      status: 200,
+      code: 'MALFORMED_RESPONSE',
+      message: `the answer to ${operationId} did not match its contract`,
+    }),
+    operationId,
+    idempotencyKey: identity.idempotencyKey,
+    recoverable: false,
+  });
+
 export const lostAnswerOf = (cause: unknown): InvocationOutcomeUnknown | undefined =>
   cause instanceof InvocationOutcomeUnknown ? cause : undefined;
 
@@ -488,8 +503,14 @@ export const stopListCheck = {
     'stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list',
 } as const satisfies Record<StopRoute, string>;
 
+const stopAgainWhenMissing = {
+  command: 'If the stop is not listed, send the stop again.',
+  invoke:
+    'If the scopeKey of the stop is not listed, send the stop again with the same idempotency key.',
+} as const satisfies Record<StopRoute, string>;
+
 export const uncertainStopStatement = (route: StopRoute): string =>
-  `Stendar does not know whether it recorded this stop, so it may be in force. Check with ${stopListCheck[route]}. If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again. Approved work can start before that.`;
+  `Stendar does not know whether it recorded this stop, so it may be in force. Check with ${stopListCheck[route]}. If that fails too, run stendar daemon stop, then stendar daemon start, and check again. ${stopAgainWhenMissing[route]} Approved work can start before that.`;
 
 const createdRequestCheck = (input: {
   readonly requestId: string;

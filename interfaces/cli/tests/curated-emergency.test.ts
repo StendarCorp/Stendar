@@ -9,7 +9,7 @@ import {
 } from '../src/integration/curated.js';
 import { registerEmergencyCommands } from '../src/integration/curated-emergency.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { disclosureFailure, invocationRejected } from './runtime-refusals.js';
+import { disclosureFailure, invocationRejected, repliesOf } from './runtime-refusals.js';
 import {
   checkWith,
   createdRequestAnswers,
@@ -49,6 +49,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
   },
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: repliesOf(invoke),
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',
@@ -625,9 +626,6 @@ describe('stendar emergency stop and resume durability', () => {
   it.each([
     ['a failure after it may have recorded the stop', disclosureFailure],
     ['an answer that was refused on its way out', invocationRejected('OUTPUT_INVALID')],
-    ['an answer without a kind', { detail: 'no kind' }],
-    ['a refusal that is not in the contract', { kind: 'forbidden', reason: 'not-in-the-contract' }],
-    ['a stop without the facts of a stop', { kind: 'stopped' }],
   ])(
     'stop that the daemon answers with %s says that it may be in force and how to check, and exits 6',
     async (_case, answer) => {
@@ -639,6 +637,31 @@ describe('stendar emergency stop and resume durability', () => {
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(answer));
       expect(result.stderr).toBe(
         'Stendar does not know whether it recorded this stop, so it may be in force. Check with stendar emergency list. If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again. Approved work can start before that.\n',
+      );
+    },
+  );
+
+  it.each([
+    ['an answer without a kind', { detail: 'no kind' }],
+    ['a refusal that is not in the contract', { kind: 'forbidden', reason: 'not-in-the-contract' }],
+    ['a stop without the facts of a stop', { kind: 'stopped' }],
+  ])(
+    'stop that the daemon answers with %s prints an unknown outcome in place of that answer, and exits 6',
+    async (_case, answer) => {
+      const unclear = world(() => answer);
+
+      const result = await run(['emergency', 'stop', '--scope', 'global'], unclear.client);
+
+      expect(result.exitCode).toBe(6);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        result: {
+          kind: 'outcome-unknown',
+          code: 'MALFORMED_RESPONSE',
+          operationId: 'authority.emergency.stop',
+        },
+      });
+      expect(result.stderr).toContain(
+        'Stendar does not know whether it recorded this stop, so it may be in force. Check with stendar emergency list.',
       );
     },
   );
@@ -667,7 +690,7 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
-  it('stop that the daemon rejects before it handles it exits 2 without saying that it may be in force', async () => {
+  it('stop that the daemon rejects before it handles it says that it stopped nothing, and exits 2', async () => {
     const rejection = invocationRejected('INPUT_INVALID');
     const refused = world(() => rejection);
 
@@ -675,7 +698,9 @@ describe('stendar emergency stop and resume durability', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejection));
-    expect(result.stderr).not.toContain('may be in force');
+    expect(result.stderr).toBe(
+      'Stendar refused this stop with INPUT_INVALID, so it stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.\n',
+    );
   });
 });
 

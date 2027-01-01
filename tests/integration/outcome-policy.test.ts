@@ -148,6 +148,11 @@ describe('integration: operation invokes settle through one state-change type', 
       'export const run = async (client: { invoke: (input: unknown) => Promise<unknown> }) => await client.invoke({});',
     ],
     [
+      'a raw invoke that keeps the reply',
+      'interfaces/cli/src/integration',
+      'export const run = (connection: { reply: (input: unknown) => Promise<unknown> }) => connection.reply({});',
+    ],
+    [
       'a computed invoke',
       'interfaces/cli/src/integration',
       "export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client['invoke']({});",

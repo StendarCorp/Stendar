@@ -42,7 +42,7 @@ import { controlChangeCreateContract } from '@stendar/control/authority/operatio
 import { ownerAssociationOfferAcceptContract } from '@stendar/control/identity/owner/operations';
 import {
   invocationOutcome,
-  isPostHandlerInvocationRejectionCode,
+  rejectionChangedNothing,
   OperationLifecycleSchema,
   recoversByIdempotencyKey,
   type KeyRecoveryLifecycle,
@@ -1423,14 +1423,14 @@ const unavailableOperation = (
   };
 };
 
-const answeredAfterHandler = (
+const mayHaveChanged = (
   result: Exclude<InvocationResult, { readonly kind: 'normalized-result' }>,
 ): boolean => {
   switch (result.kind) {
     case 'disclosure-failure':
       return true;
     case 'invocation-rejected':
-      return isPostHandlerInvocationRejectionCode(result.code);
+      return !rejectionChangedNothing(result.code);
   }
 };
 
@@ -1649,7 +1649,7 @@ const runOperation = async <Output extends KindedOutput>(request: {
   return matchStateChange(change, {
     succeeded: (answered): OperationRun<Output> => {
       if (answered.kind === 'rejected') {
-        return answeredAfterHandler(answered.result)
+        return mayHaveChanged(answered.result)
           ? lost
           : invocationFailure(session, operationId, answered.result);
       }
@@ -1798,7 +1798,7 @@ const cardRelay =
           if (result.kind === 'normalized-result') {
             return { kind: 'answered', output: result.output };
           }
-          return answeredAfterHandler(result) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
+          return mayHaveChanged(result) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
         },
         refused: (): CardInvocation => ({ kind: 'not_sent' }),
         outcomeUnknown: (): CardInvocation => ({ kind: 'outcome_unknown' }),

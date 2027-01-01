@@ -6502,11 +6502,16 @@ const postHandlerRejectionRows = rowForEveryCode(
   'post-handler rejection',
 );
 
+const rejectionsWithAChangeInDoubt = [
+  ...postHandlerRejectionRows,
+  { code: 'A_CODE_OF_A_NEWER_DAEMON', message: 'a reason this version does not know' },
+];
+
 describe.each(stateChangingTools)(
-  '$tool when the runtime rejects its output after the handler ran',
+  '$tool when the runtime rejects and the change may have been made',
   ({ tool, operation, key, call }) => {
-    it.each(postHandlerRejectionRows)(
-      'reports a lost answer that is retryable with the same idempotencyKey, with the sent request ID, never a rejection, when the runtime rejects the output with $code',
+    it.each(rejectionsWithAChangeInDoubt)(
+      'reports a lost answer that is retryable with the same idempotencyKey, with the sent request ID, never a rejection, when the runtime rejects with $code',
       async ({ code, message }) => {
         const ready = invokedOperation(operation, () =>
           ok({

@@ -16,6 +16,7 @@ import {
   malformed,
   output,
   record,
+  replyToChange,
   reportControlChangeAcceptance,
   runtimeRefusal,
   secretFd,
@@ -41,7 +42,7 @@ import {
   type EmergencySelfStopOutput,
   type EmergencyStopOutput,
 } from '@stendar/control/authority/emergency';
-import { uncertainStopStatement } from './outcome-unknown.js';
+import { uncertainStopStatement, unfitAnswer } from './outcome-unknown.js';
 import { integrationExitCodes } from './execute.js';
 import { readStopAnswer } from './stop-answer.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
@@ -254,8 +255,8 @@ const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =
 const liftedStop = (scope: EmergencyScope): string =>
   `Stendar had already taken this stop, and scope ${emergencyScopeKey(scope)} was resumed since. This run changed nothing, and no stop is in force at that scope itself. Each run of stendar emergency stop sends a new stop. ${listAdvice('stops')}`;
 
-const unrecordedStop =
-  'Stendar could not record this stop, so it stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.\n';
+const stoppedNothing = (reason: string): string =>
+  `${reason}, so it stopped nothing. A stop that was already in force still holds. Try again. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.\n`;
 
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
@@ -268,7 +269,7 @@ const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string
     case 'needs_new_stop':
       return liftedStop(scope);
     case 'nothing_recorded':
-      return unrecordedStop;
+      return stoppedNothing('Stendar could not record this stop');
     case 'rejected':
       return reusedKey('stop', scope);
   }
@@ -385,50 +386,54 @@ const grantAuthority = (
     });
   });
 
-const reportStop = (
-  runtime: CuratedRuntime & CuratedPresentation,
-  value: unknown,
-  scope: EmergencyScope,
-): number => {
-  if (record(value) === undefined || containsSecretField(value)) malformed(runtime);
-  else output(runtime, value);
-  const answer = readStopAnswer(value);
-  switch (answer.kind) {
-    case 'refused':
-      return integrationExitCodes.rejection;
-    case 'unclear':
-      runtime.afterOutput(`${uncertainStopStatement('command')}\n`);
-      return integrationExitCodes.outcomeUnknown;
-    case 'answered': {
-      const message = stopRefusal(answer.stop, scope);
-      if (message === null) return integrationExitCodes.success;
-      runtime.afterOutput(message);
-      return integrationExitCodes.rejection;
-    }
-  }
-};
-
-const durableScopeChange = (
+const sendStop = (
   runtime: CuratedRuntime & CuratedPresentation,
   connection: CuratedConnection,
-  change: EmergencyCapability,
   scope: EmergencyScope,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const identity = durableIdentity(`emergency-${change}`);
-    const contract = change === 'stop' ? emergencyStopContract : emergencyResumeContract;
+    const identity = durableIdentity('emergency-stop');
+    const { operationId } = emergencyStopContract;
+    const answer = readStopAnswer(
+      yield* replyToChange(connection, operationId, { ...identity, scope }, identity),
+    );
+    switch (answer.kind) {
+      case 'answered': {
+        output(runtime, answer.stop);
+        const message = stopRefusal(answer.stop, scope);
+        if (message === null) return integrationExitCodes.success;
+        runtime.afterOutput(message);
+        return integrationExitCodes.rejection;
+      }
+      case 'refused':
+        output(runtime, answer.reply);
+        runtime.afterOutput(stoppedNothing(`Stendar refused this stop with ${answer.code}`));
+        return integrationExitCodes.rejection;
+      case 'unclear':
+        if (answer.reply === null) return yield* Effect.fail(unfitAnswer(operationId, identity));
+        output(runtime, answer.reply);
+        runtime.afterOutput(`${uncertainStopStatement('command')}\n`);
+        return integrationExitCodes.outcomeUnknown;
+    }
+  });
+
+const resumeScope = (
+  runtime: CuratedRuntime & CuratedPresentation,
+  connection: CuratedConnection,
+  scope: EmergencyScope,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const identity = durableIdentity('emergency-resume');
     const result = yield* changeState(
       connection,
       succeededOrReported,
-      contract.operationId,
+      emergencyResumeContract.operationId,
       { ...identity, scope },
       identity,
     );
-    return change === 'stop'
-      ? reportStop(runtime, result, scope)
-      : report(runtime, contract, result, EmergencyResumeOutputSchema, (resume) =>
-          resumeRefusal(resume, scope),
-        );
+    return report(runtime, emergencyResumeContract, result, EmergencyResumeOutputSchema, (resume) =>
+      resumeRefusal(resume, scope),
+    );
   });
 
 const revokeAuthority = (
@@ -494,9 +499,9 @@ export const runEmergencyCommand = (
     case 'emergency-list':
       return simple(runtime, connection, emergencyListContract, {});
     case 'emergency-stop':
-      return durableScopeChange(runtime, connection, 'stop', command.scope);
+      return sendStop(runtime, connection, command.scope);
     case 'emergency-resume':
-      return durableScopeChange(runtime, connection, 'resume', command.scope);
+      return resumeScope(runtime, connection, command.scope);
     case 'emergency-authority':
       return grantAuthority(command, runtime, connection);
     case 'emergency-revoke-authority':

@@ -211,7 +211,6 @@ import {
   declinedForActiveSameTerms,
   descriptor,
   givenDescriptor,
-  durableIdentity,
   durationMilliseconds,
   integer,
   issuedCredentialDecision,
@@ -566,11 +565,7 @@ export const connectCuratedRuntime = (
     );
     let lastRequestId: string | undefined;
     let latestChange: ChangeInFlight | undefined;
-    const invoke = async (
-      operationId: string,
-      input: unknown = {},
-      identity?: ReturnType<typeof durableIdentity>,
-    ): Promise<unknown> => {
+    const reply: CuratedConnection['reply'] = async (operationId, input = {}, identity) => {
       const describeRequestId = `describe-${randomBytes(12).toString('hex')}`;
       lastRequestId = describeRequestId;
       const described = await lookingUp(() =>
@@ -586,10 +581,9 @@ export const connectCuratedRuntime = (
           }),
         ).describe(OperationIdSchema.parse(operationId)),
       );
+      if (described.kind === 'operation-unavailable') return { kind: described.kind, operationId };
       const unavailable = unavailableDiscoveryResult(operationId, described);
-      if (unavailable !== undefined || described.kind !== 'operation-described') {
-        return unavailable;
-      }
+      if (unavailable !== undefined) return unavailable;
       const requestId = identity?.callerRequestId ?? `invoke-${randomBytes(12).toString('hex')}`;
       lastRequestId = requestId;
       const invocation = {
@@ -616,7 +610,7 @@ export const connectCuratedRuntime = (
               );
             });
       if (sent !== undefined) latestChange = sent;
-      const result = await openInstallationClient(
+      return openInstallationClient(
         endpoint,
         humanSessionCredential({
           key,
@@ -632,8 +626,10 @@ export const connectCuratedRuntime = (
           throw sent?.lostAfter(cause) ?? cause;
         })
         .finally(() => sent?.answered());
-      const envelope = record(result);
-      return envelope !== undefined && 'output' in envelope ? envelope.output : result;
+    };
+    const invoke: CuratedConnection['invoke'] = async (...request) => {
+      const replied = await reply(...request);
+      return replied.kind === 'normalized-result' ? replied.output : replied;
     };
     const sign = (input: ChallengeSignatureInput): string =>
       Buffer.from(
@@ -718,6 +714,7 @@ export const connectCuratedRuntime = (
           }),
         ).capabilities(),
       invoke,
+      reply,
       wait: async ({ recordType, recordId, lastObservedVersion, durationMs }) => {
         const requestId = `wait-${randomBytes(12).toString('hex')}`;
         lastRequestId = requestId;

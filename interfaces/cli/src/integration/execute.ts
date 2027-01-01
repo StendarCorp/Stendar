@@ -17,6 +17,7 @@ import {
   type ClientProtocolCredential,
   type InvocationRequest,
   type QueryRequest,
+  type InvocationResult,
   type RecoveryRequest,
   type WaitRequest,
 } from '@stendar/client-protocol';
@@ -583,27 +584,41 @@ const interpret = (
   }
 };
 
+interface Dispatched {
+  readonly result: unknown;
+  readonly report: ResultReport;
+}
+
+const answeredWith = (result: unknown): Dispatched => ({ result, report: reportOfResult(result) });
+
+const invokedWith = (operationId: string, result: InvocationResult): Dispatched =>
+  operationId === emergencyStopContract.operationId
+    ? { result, report: reportOfStop(result) }
+    : answeredWith(result);
+
 const settleDispatch = (
   endpoint: LocatedEndpoint,
   credential: ClientProtocolCredential,
   command: Dispatch,
   settlement: StateChangeSettlement<InvocationOutcomeUnknown>,
-): Promise<StateChange<unknown, InvocationOutcomeUnknown>> =>
-  settleStateChange((): Promise<unknown> => {
+): Promise<StateChange<Dispatched, InvocationOutcomeUnknown>> =>
+  settleStateChange(async (): Promise<Dispatched> => {
     const client = openInstallationClient(endpoint, credential);
     switch (command.kind) {
       case 'capabilities':
-        return client.capabilities();
+        return answeredWith(await client.capabilities());
       case 'describe':
-        return client.describe(command.operationId);
-      case 'invoke':
-        return client.invoke(command.request);
+        return answeredWith(await client.describe(command.operationId));
+      case 'invoke': {
+        const { operationId } = command.request.operation;
+        return invokedWith(operationId, await client.invoke(command.request));
+      }
       case 'query':
-        return client.query(command.request);
+        return answeredWith(await client.query(command.request));
       case 'recover':
-        return client.recover(command.request);
+        return answeredWith(await client.recover(command.request));
       case 'wait':
-        return client.wait(command.request);
+        return answeredWith(await client.wait(command.request));
     }
   }, settlement);
 
@@ -756,26 +771,26 @@ const reportOfResult = (result: unknown): ResultReport => {
   return { message: `Accepted ${kind}.`, exitCode: integrationExitCodes.success };
 };
 
-const reportOfStop = (result: unknown): ResultReport => {
-  const normalized = isRecord(result) && result.kind === 'normalized-result';
-  const answer = readStopAnswer(normalized ? result.output : result);
-  const general = reportOfResult(result);
-  const failure = general.exitCode === integrationExitCodes.success ? undefined : general.message;
+const reportOfStop = (result: InvocationResult): ResultReport => {
+  const answer = readStopAnswer(result);
   const refused = (message: string) => ({ message, exitCode: integrationExitCodes.rejection });
   switch (answer.kind) {
     case 'refused':
-      return refused(failure ?? 'Refused operation-unavailable.');
+      return refused(`Rejected ${answer.code}. This call stopped nothing.`);
     case 'unclear': {
       const uncertain = uncertainStopStatement('invoke');
       return {
-        message: failure === undefined ? uncertain : `${failure}\n${uncertain}`,
+        message:
+          answer.reply === null
+            ? uncertain
+            : `${reportOfResult(answer.reply).message}\n${uncertain}`,
         exitCode: integrationExitCodes.outcomeUnknown,
       };
     }
     case 'answered':
       switch (answer.stop.kind) {
         case 'stopped':
-          return general;
+          return reportOfResult(result);
         case 'nothing_recorded':
           return refused(
             `Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotency key can have recorded one. Check with ${stopListCheck.invoke}. Try again with the same idempotency key. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.`,
@@ -787,7 +802,7 @@ const reportOfStop = (result: unknown): ResultReport => {
         case 'forbidden':
         case 'unknown':
         case 'rejected':
-          return refused(`Refused ${answer.stop.kind}.`);
+          return refused(`Refused ${answer.stop.kind}. This call stopped nothing.`);
       }
   }
 };
@@ -796,17 +811,13 @@ const publish = (input: {
   readonly runtime: IntegrationRuntime;
   readonly requestId: string;
   readonly idempotencyKey: string | undefined;
-  readonly operationId?: string | undefined;
-  readonly result: unknown;
+  readonly dispatched: Dispatched;
 }): number => {
-  writeEnvelope(input);
-  const { message, exitCode } =
-    input.operationId === emergencyStopContract.operationId
-      ? reportOfStop(input.result)
-      : reportOfResult(input.result);
-  writeLine(input.runtime.stderr, message);
-  input.runtime.setExitCode(exitCode);
-  return exitCode;
+  const { result, report } = input.dispatched;
+  writeEnvelope({ ...input, result });
+  writeLine(input.runtime.stderr, report.message);
+  input.runtime.setExitCode(report.exitCode);
+  return report.exitCode;
 };
 
 export const reportOutcomeUnknownFailure = (
@@ -1093,7 +1104,7 @@ const continueWithSecret = (input: {
             runtime: input.runtime,
             requestId: input.requestId,
             idempotencyKey: idempotencyKeyOf(input.prepared.command),
-            result: unknownOperationRejection(input.requestId),
+            dispatched: invokedWith(operationId, unknownOperationRejection(input.requestId)),
           });
         }
         changed =
@@ -1135,18 +1146,17 @@ const continueWithSecret = (input: {
         catch: (cause) => cause,
       });
       return yield* matchStateChange<
-        unknown,
+        Dispatched,
         InvocationOutcomeUnknown,
         Effect.Effect<number, unknown>
       >(dispatched, {
-        succeeded: (result) =>
+        succeeded: (answer) =>
           Effect.succeed(
             publish({
               runtime: input.runtime,
               requestId: input.requestId,
               idempotencyKey: idempotencyKeyOf(input.prepared.command),
-              operationId: describedOperationId,
-              result,
+              dispatched: answer,
             }),
           ),
         refused: (refusal) => Effect.fail(refusal),

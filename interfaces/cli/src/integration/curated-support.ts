@@ -9,7 +9,9 @@ import {
   settleStateChange,
   type ClientProtocolError,
   type DescribeResult,
+  type InvocationResult,
   type StateChangeBranches,
+  type StateChangeSettlement,
 } from '@stendar/client-protocol';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
@@ -94,18 +96,23 @@ export interface ChallengeSignatureInput {
   readonly materialVersions: Readonly<Record<string, number>>;
 }
 
+type InvokeArguments = readonly [
+  operationId: string,
+  input?: unknown,
+  durableIdentity?: {
+    readonly idempotencyKey: string;
+    readonly callerRequestId: string;
+  },
+];
+
+export type RuntimeReply = InvocationResult | UnavailableDiscoveryResult;
+
 export interface CuratedConnection {
   readonly session: CuratedSession;
   readonly lastRequestId: () => string | undefined;
   readonly capabilities: () => Promise<unknown>;
-  readonly invoke: (
-    operationId: string,
-    input?: unknown,
-    durableIdentity?: {
-      readonly idempotencyKey: string;
-      readonly callerRequestId: string;
-    },
-  ) => Promise<unknown>;
+  readonly invoke: (...request: InvokeArguments) => Promise<unknown>;
+  readonly reply: (...request: InvokeArguments) => Promise<RuntimeReply>;
   readonly beginFreshChallenge: (
     operation: string,
     materialVersions: Readonly<Record<string, number>>,
@@ -385,19 +392,41 @@ const commandReports = {
   outcomeUnknown: (unknown: InvocationOutcomeUnknown) => Effect.fail(unknown),
 };
 
+type ChangingConnection = Partial<Pick<CuratedConnection, 'lastRequestId'>>;
+
+const settlement = (
+  connection: ChangingConnection,
+): StateChangeSettlement<InvocationOutcomeUnknown> => ({
+  unknownOf: lostAnswerOf,
+  requestId: () => connection.lastRequestId?.(),
+});
+
 export const changeState = <A>(
-  connection: Pick<CuratedConnection, 'invoke'> & Partial<Pick<CuratedConnection, 'lastRequestId'>>,
+  connection: Pick<CuratedConnection, 'invoke'> & ChangingConnection,
   branches: CuratedStateChangeBranches<A>,
-  ...request: Parameters<CuratedConnection['invoke']>
+  ...request: InvokeArguments
 ): Effect.Effect<A, unknown> =>
   Effect.tryPromise({
-    try: () =>
-      settleStateChange(() => connection.invoke(...request), {
-        unknownOf: lostAnswerOf,
-        requestId: () => connection.lastRequestId?.(),
-      }),
+    try: () => settleStateChange(() => connection.invoke(...request), settlement(connection)),
     catch: (cause) => cause,
   }).pipe(Effect.flatMap((change) => matchStateChange(change, branches)));
+
+export const replyToChange = (
+  connection: Pick<CuratedConnection, 'reply'> & ChangingConnection,
+  ...request: InvokeArguments
+): Effect.Effect<RuntimeReply, unknown> =>
+  Effect.tryPromise({
+    try: () => settleStateChange(() => connection.reply(...request), settlement(connection)),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.flatMap((change) =>
+      matchStateChange<
+        RuntimeReply,
+        InvocationOutcomeUnknown,
+        Effect.Effect<RuntimeReply, unknown>
+      >(change, { succeeded: (reply) => Effect.succeed(reply), ...commandReports }),
+    ),
+  );
 
 export const succeededOrReported = {
   succeeded: (value: unknown) => Effect.succeed(value),

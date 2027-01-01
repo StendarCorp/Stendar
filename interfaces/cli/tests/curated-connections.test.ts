@@ -34,7 +34,7 @@ import {
 import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { matching } from '../../../tests/matchers.js';
-import { runtimeRefusals } from './runtime-refusals.js';
+import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
 import { renderResult } from '../src/integration/result-view.js';
 import {
   connectionLostAnswer,
@@ -535,6 +535,7 @@ const world = (respond: Responder, login?: (calls: readonly InvokeCall[]) => Pro
       throw new Error('connections commands never sign a decision');
     },
     lastRequestId: () => undefined,
+    reply: withoutReplies,
     sessionProof: () => {
       throw new Error('connections commands never prove the session');
     },

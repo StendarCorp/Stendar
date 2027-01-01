@@ -28,11 +28,11 @@ import {
   integrationOptionDefinitions,
   claimCallerDescriptors,
   discardUnreadTerminalBytes,
+  hasRequiredOptions,
   processSecretInput,
   processStdinIsTerminal,
   rejectsSecretChannel,
   requiredCommandOptions,
-  requiredOptionValues,
 } from './secret-input.js';
 
 interface DiagnosticCommand extends Command {
@@ -472,19 +472,20 @@ export const registerIntegrationCommands = (
     (args) => {
       const operation = textArgument(args[0]);
       const options = commandOptions(args[1]);
-      const required = requiredOptionValues(options, requiredCommandOptions.invoke);
-      if (operation === undefined || required === undefined) {
+      if (operation === undefined || !hasRequiredOptions(options, requiredCommandOptions.invoke)) {
         return {
           message: 'Invoke requires an operation, input, contract version, and the three digests.',
         };
       }
-      const { input, ...contract } = required;
       return prepare(
         {
           kind: 'invoke',
           operationId: operation,
-          inputText: input,
-          ...contract,
+          inputText: options.input,
+          contractVersion: options.contractVersion,
+          inputDigest: options.inputDigest,
+          outputDigest: options.outputDigest,
+          contractDigest: options.contractDigest,
           idempotencyKey: options.idempotencyKey,
         },
         options,
@@ -504,15 +505,15 @@ export const registerIntegrationCommands = (
     (args) => {
       const kind = textArgument(args[0]);
       const options = commandOptions(args[1]);
-      const contract = requiredOptionValues(options, requiredCommandOptions.query);
-      if (kind === undefined || contract === undefined) {
+      if (kind === undefined || !hasRequiredOptions(options, requiredCommandOptions.query)) {
         return { message: 'Query requires a kind, contract version, and contract digest.' };
       }
       return prepare(
         {
           kind: 'query',
           queryKind: kind,
-          ...contract,
+          contractVersion: options.contractVersion,
+          contractDigest: options.contractDigest,
           argumentsText: options.arguments,
         },
         options,

@@ -347,18 +347,14 @@ export const requiredCommandOptions = {
     | 'query']: readonly (typeof integrationCommandOptions)[Command][number]['key'][];
 };
 
-export const requiredOptionValues = <Key extends IntegrationOptionKey>(
-  options: Readonly<Partial<Record<Key, string | undefined>>>,
+export const hasRequiredOptions = <
+  Options extends Readonly<Partial<Record<Key, string | undefined>>>,
+  Key extends IntegrationOptionKey,
+>(
+  options: Options,
   required: readonly Key[],
-): Readonly<Record<Key, string>> | undefined => {
-  const values: Partial<Record<Key, string>> = {};
-  for (const key of required) {
-    const value = options[key];
-    if (value === undefined) return undefined;
-    values[key] = value;
-  }
-  return values as Readonly<Record<Key, string>>;
-};
+): options is Options & Readonly<Record<Key, string>> =>
+  required.every((key) => options[key] !== undefined);
 
 const isIntegrationCommand = (command: string): command is keyof typeof integrationCommandOptions =>
   Object.hasOwn(integrationCommandOptions, command);

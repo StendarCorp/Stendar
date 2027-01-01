@@ -71,7 +71,7 @@ import {
 } from '../src/integration/curated-relay.js';
 import type { OutcomeContract } from '../src/integration/curated-support.js';
 import { decisionSettingsContracts } from '../src/integration/decision-settings.js';
-import { runtimeRefusals } from './runtime-refusals.js';
+import { runtimeRefusals, repliesOf } from './runtime-refusals.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 const channelId = MessagingChannelIdSchema.parse(`mch_${'5'.repeat(32)}`);
@@ -97,6 +97,10 @@ const answering = (
     challenge: 'Y2hhbGxlbmdl',
   }),
   decisionSignature: () => 'decision-signature',
+  reply: repliesOf(async (invoked) => {
+    if (invoked === operationId) return answer;
+    throw new Error(`unexpected operation ${invoked}`);
+  }),
   sessionProof: () => {
     throw new Error('these commands build no session proof');
   },

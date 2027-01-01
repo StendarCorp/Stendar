@@ -235,9 +235,11 @@ function insideSettledAttempt(node: Node, context: Context): boolean {
   return false;
 }
 
+const sendingMethods: ReadonlySet<string | null | undefined> = new Set(['invoke', 'reply']);
+
 function namesInvoke(key: Node, computed: boolean, sourceCode: SourceCode): boolean {
-  if (!computed) return key.type === 'Identifier' && key.name === 'invoke';
-  return staticString(key, sourceCode) === 'invoke';
+  if (!computed) return key.type === 'Identifier' && sendingMethods.has(key.name);
+  return sendingMethods.has(staticString(key, sourceCode));
 }
 
 const forwardingMethods: ReadonlySet<string> = new Set(['apply', 'bind', 'call']);

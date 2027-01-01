@@ -50,7 +50,10 @@ import {
   type TraceCorrelation,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
-import type { InvocationOutcome } from '@stendar/control/contracts';
+import type {
+  InvocationOutcome,
+  ListenerInvocationRejectionCode,
+} from '@stendar/control/contracts';
 import {
   AUTHENTICATION_BEGIN_METHOD,
   AUTHENTICATION_COMPLETE_METHOD,
@@ -304,7 +307,7 @@ const protocolError = (
 
 const invocationRejected = (
   requestId: string,
-  code: string,
+  code: ListenerInvocationRejectionCode,
   path: readonly string[],
   message: string,
 ): InvocationResult =>

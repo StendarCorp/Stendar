@@ -2614,7 +2614,7 @@ describe('client protocol integration commands', () => {
   const stopOperation = 'authority.emergency.stop';
   const stopList =
     'Check with stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list.';
-  const mayBeInForce = `Stendar does not know whether it recorded this stop, so it may be in force. ${stopList} If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the stop is not listed, send the stop again. Approved work can start before that.\n`;
+  const mayBeInForce = `Stendar does not know whether it recorded this stop, so it may be in force. ${stopList} If that fails too, run stendar daemon stop, then stendar daemon start, and check again. If the scopeKey of the stop is not listed, send the stop again with the same idempotency key. Approved work can start before that.\n`;
   const recordedStop = {
     kind: 'stopped',
     restrictionId: `emr_${'7'.repeat(32)}`,
@@ -2655,7 +2655,7 @@ describe('client protocol integration commands', () => {
       'a stop that is not allowed',
       normalizedStop({ kind: 'forbidden' }),
       2,
-      'Refused forbidden.\n',
+      'Refused forbidden. This call stopped nothing.\n',
     ],
     [
       'a stop that was resumed since',
@@ -2663,7 +2663,12 @@ describe('client protocol integration commands', () => {
       2,
       'Refused needs_new_stop. This call stopped nothing. Send the stop with a new idempotency key.\n',
     ],
-    ['a rejected call', invocationRejected('INPUT_INVALID'), 2, 'Rejected INPUT_INVALID.\n'],
+    [
+      'a rejected call',
+      invocationRejected('INPUT_INVALID'),
+      2,
+      'Rejected INPUT_INVALID. This call stopped nothing.\n',
+    ],
     [
       'an answer that was refused on its way out',
       invocationRejected('OUTPUT_INVALID'),
@@ -2695,6 +2700,84 @@ describe('client protocol integration commands', () => {
       `The daemon answered MALFORMED_RESPONSE after it may have started authority.emergency.stop, so the change may still complete. ${mayBeInForce}`,
     );
     expect(result.code).toBe(6);
+  });
+
+  interface StopAnswering {
+    readonly invoke?: () => Promise<unknown>;
+    readonly describe?: () => undefined;
+  }
+
+  const stopRoutes = {
+    'stendar invoke': (answer: StopAnswering) =>
+      runAgainstRecordingFixture({
+        argv: invokeArgv({
+          operationId: stopOperation,
+          inputText: '{}',
+          extra: ['--idempotency-key', 'idem_stop'],
+        }),
+        secret: `${token}\n`,
+        human: false,
+        overrides: answer as Partial<ClientProtocolListenerOptions>,
+      }),
+    'stendar emergency stop': (answer: StopAnswering) =>
+      runAgainstRecordingFixture({
+        argv: ['emergency', 'stop', '--scope', 'global', '--automation'],
+        secret: 'human-passphrase\n',
+        human: true,
+        overrides: answer as Partial<ClientProtocolListenerOptions>,
+      }),
+  };
+
+  const unavailableStop = { kind: 'operation-unavailable', operationId: stopOperation } as const;
+
+  describe.each(Object.entries(stopRoutes))('%s', (_route, stopThrough) => {
+    it.each([
+      ['a rejection', invocationRejected('INPUT_INVALID')],
+      ['an unavailable operation', unavailableStop],
+      ['a failure after the stop may have been recorded', disclosureFailure],
+      ['a stop without the facts of a stop', { kind: 'stopped' }],
+    ])(
+      'says that the stop may be in force when the operation ran and its output looks like %s, and exits 6',
+      async (_case, output) => {
+        const result = await stopThrough({ invoke: async () => normalizedStop(output) });
+
+        expect(result.invoked).toHaveLength(1);
+        expect(result.err).toContain('so it may be in force');
+        expect(result.code).toBe(6);
+      },
+    );
+
+    it.each(['INPUT_INVALID', 'DURABLE_IDENTITY_REQUIRED', 'OPERATION_CONTRACT_MISMATCH'])(
+      'says that the stop stopped nothing when the daemon rejects it with %s before it runs, and exits 2',
+      async (code) => {
+        const result = await stopThrough({ invoke: async () => invocationRejected(code) });
+
+        expect(result.invoked).toHaveLength(1);
+        expect(result.err).toContain(code);
+        expect(result.err).toContain('stopped nothing');
+        expect(result.err).not.toContain('may be in force');
+        expect(result.code).toBe(2);
+      },
+    );
+
+    it.each(['OUTPUT_TOO_LARGE', 'A_CODE_OF_A_NEWER_DAEMON'])(
+      'says that the stop may be in force when the daemon rejects it with %s, and exits 6',
+      async (code) => {
+        const result = await stopThrough({ invoke: async () => invocationRejected(code) });
+
+        expect(result.err).toContain('so it may be in force');
+        expect(result.code).toBe(6);
+      },
+    );
+
+    it('sends nothing, says that the stop stopped nothing and exits 2 when the daemon does not offer the stop', async () => {
+      const result = await stopThrough({ describe: () => undefined });
+
+      expect(result.invoked).toHaveLength(0);
+      expect(result.err).toContain('stopped nothing');
+      expect(result.err).not.toContain('may be in force');
+      expect(result.code).toBe(2);
+    });
   });
 
   it('keeps a generic invoke of a change that the listener refuses as too large before any handler runs at protocol-error exit 3, never outcome-unknown', async () => {

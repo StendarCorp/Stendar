@@ -19,6 +19,7 @@ import {
   timedOutAnswer,
   told,
 } from './outcome-unknown.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const capture = () => {
   let value = '';
@@ -43,6 +44,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
     throw new Error('exchange commands never sign a decision');
   },
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: () => {
     throw new Error('exchange commands never prove the session');
   },
