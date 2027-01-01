@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 
@@ -6,6 +7,7 @@ import {
   ControlChangeCreateInputV2Schema,
   ControlChangeRecoveryInputSchema,
 } from '@stendar/control/authority/control-changes';
+import { emergencyStopContract } from '@stendar/control/authority/financial-operations';
 import { safeTokenCheck } from '@stendar/control/contracts/persistence-checks';
 import { operationToolEntries, toolListing } from '../../ai/mcp/src/server.ts';
 import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
@@ -46,14 +48,52 @@ it('documents a common idempotency key limit that control requests, recovery and
   }
 });
 
-it('limits the upgrade refusal to a matching record and warns about a new stop after resume', () => {
+const mcpReadme = readFileSync(new URL('../../ai/mcp/README.md', import.meta.url), 'utf8');
+
+const sectionOf = (text: string, heading: string): string =>
+  text.split(`\n### ${heading}\n`)[1]?.split(/^#{1,3} /mu)[0] ?? '';
+
+const promisesAboutRepeatedStops = (text: string): string[] =>
+  text
+    .split(/(?<=[.:|])\s+/u)
+    .filter(
+      (sentence) =>
+        /\bstop/iu.test(sentence) &&
+        /\brepeat|(?:same|original) (?:key|`idempotencyKey`)/iu.test(sentence) &&
+        /\b(?:lift|resum)/iu.test(sentence),
+    );
+
+it('explains under Lost answers that a repeat of a recorded stop changes nothing, returns the stop in force now, and needs a new key once none is', () => {
   const guide = readDocsPage(toolListOwner);
-  const advice = guide
+  const advice = sectionOf(guide, 'Lost answers')
     .split('\n\n')
-    .find((paragraph) => paragraph.includes('](#lost-answers)') && /upgrade/iu.test(paragraph));
-  expect(advice).toMatch(/original record.*contract.*refus/iu);
-  expect(advice).toMatch(/after.*resum.*same key.*stop.*again.*upgrade/iu);
-  expect(advice).toContain('`authority.emergency.list`');
+    .find((paragraph) => paragraph.startsWith('A repeated `stendar_emergency_stop`'));
+  expect(advice).toMatch(/not recorded that stop, the repeat can record it/iu);
+  expect(advice).toMatch(/If it has, the repeat changes nothing/iu);
+  expect(advice).toMatch(/stop in force at that scope now, which can be a newer one/iu);
+  expect(advice).toMatch(/no newer stop.*`needs_new_stop`.*only a new key stops.*again/iu);
+  expect(guide).toMatch(
+    /lose an answer, \[[^\]]+\]\(#lost-answers\).*`authority\.emergency\.list`/iu,
+  );
+  expect(guide).toMatch(/a repeat of a recorded stop.*`needs_new_stop`.*\]\(#lost-answers\)/iu);
+});
+
+it('promises on no public page that a repeated stop stops a resumed scope again', () => {
+  const texts = [...docsPages(), { file: 'ai/mcp/README.md', text: mcpReadme }];
+  const promises = texts.flatMap(({ file, text }) =>
+    promisesAboutRepeatedStops(text).map((sentence) => ({ file, sentence })),
+  );
+  expect(promises.map(({ file }) => file)).toContain('ai/mcp/README.md');
+  expect(promises.filter(({ sentence }) => !sentence.includes('`needs_new_stop`'))).toEqual([]);
+});
+
+it('names every refused answer of an emergency stop in the MCP README', () => {
+  const section = sectionOf(mcpReadme, 'Cancellation and emergency stops');
+  const refused = Object.entries(emergencyStopContract.resultOutcomes.outcomes).flatMap(
+    ([kind, outcome]) => (outcome === 'refused' ? [kind] : []),
+  );
+  expect(refused).toContain('needs_new_stop');
+  expect(refused.filter((kind) => !section.includes(`\`${kind}\``))).toEqual([]);
 });
 
 interface RegisteredTool {
@@ -88,6 +128,24 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
   it('reads at least one agent tool and one app-only tool from the list the server gives, so the comparison never runs on nothing', () => {
     expect(agentTools.length).toBeGreaterThan(0);
     expect(appOnlyTools.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the security summary in sync with the agent tool count and app-only visibility', () => {
+    const security = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
+    expect(security).toContain(`The MCP server has ${String(agentTools.length)} agent tools.`);
+    for (const name of appOnlyTools) {
+      expect(security).toContain(`\`${name}\` is marked app-only`);
+      expect(security).not.toContain(`Only the app can call \`${name}\``);
+    }
+  });
+
+  it('distinguishes the card answer tool from form elicitation in the security summary', () => {
+    const summary = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8')
+      .split('\n')
+      .find((line) => line.startsWith('- `stendar_approval_card_answer`'));
+    expect(summary).toMatch(/through this tool[^.]*must declare MCP Apps[^.]*valid card token/iu);
+    expect(summary).toMatch(/form elicitation[^.]*without MCP Apps/iu);
+    expect(summary).toMatch(/without showing (?:it|the card) to the user/iu);
   });
 
   it('keeps the registered agent tools together at the stable guide link', () => {

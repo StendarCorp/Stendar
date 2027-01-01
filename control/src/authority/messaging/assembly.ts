@@ -31,6 +31,7 @@ import {
   type TransactionContext,
   type Unchanged,
 } from '../../resources/index.js';
+import { requireNotStopped, type NotStopped } from '../emergency/assembly.js';
 import {
   MESSAGING_CHANNEL_END_KINDS,
   MESSAGING_CHANNEL_KINDS,
@@ -1657,11 +1658,13 @@ export const recordPairedPhoneChallenge = (
     readonly humanId: HumanId;
     readonly challenge: string;
     readonly binding: PairedPhoneChallengeBinding | null;
+    readonly notStopped?: NotStopped;
     readonly expiresAt: string;
     readonly recordedAt: string;
   },
 ): PairedPhoneChallengeRecord => {
   const { binding } = input;
+  if (binding !== null) requireNotStopped(context, input.notStopped, binding.actionId);
   input.access.execute(
     context,
     `INSERT INTO ${pairedPhoneChallengesTable} (${challengeColumns}, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL)`,
@@ -2270,9 +2273,11 @@ export const issueMessagingReference = (
   input: {
     readonly access: MessagingPersistenceAccess;
     readonly record: Omit<MessagingReferenceRecord, 'messageId' | 'state'>;
+    readonly notStopped: NotStopped;
   },
 ): void => {
   const record = input.record;
+  requireNotStopped(context, input.notStopped, record.actionId);
   input.access.execute(
     context,
     `INSERT INTO ${referencesTable} (${referenceColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'pending', ?, ?)`,

@@ -797,4 +797,9 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.proposal-card-decisions',
     definitionChecksum: '0a7de080c7571946f7f2e2cf9cbe0b12a2ccb9e0f09efa07156d3e829640085e',
   },
+  {
+    unitId: 'production-composition-135',
+    factId: 'authority.emergency-action-numbers',
+    definitionChecksum: 'baa9e593552543bc808c7239e6485d43c04312f0623c663ccf38a17f06342fe0',
+  },
 ];

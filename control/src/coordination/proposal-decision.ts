@@ -10,7 +10,7 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
+import { isUnreadableStop, stopHolding, type NotStopped } from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -99,6 +99,7 @@ export type ProposalDecisionBeginResult =
   | HiddenProposal
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' }
+  | { readonly kind: 'emergency_stop' }
   | Exclude<ProposalChallengeBeginResult, { readonly kind: 'challenge' }>;
 
 export interface ProposalDecisionInput {
@@ -165,7 +166,7 @@ export type ProposalRoutingRetryResult =
       readonly reason: typeof destinationUnavailable;
     }
   | { readonly kind: 'action_stale'; readonly action: ActionRow }
-  | { readonly kind: 'unknown' }
+  | { readonly kind: 'unknown' | 'emergency_stop' }
   | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
 
 export interface ProposalRoutingRetry {
@@ -303,11 +304,19 @@ export type AwaitingProposalDecision = {
   readonly assignment: ProposalAssignmentRecord;
 };
 
+export type ProposalVerdict =
+  | {
+      readonly outcome: 'approved_once';
+      readonly pinnedPolicyRevision: number | null;
+      readonly notStopped: NotStopped;
+    }
+  | { readonly outcome: Exclude<ProposalDecisionOutcome, 'approved_once'> };
+
 export type ProposalDecisionPrecondition =
   | {
       readonly kind: 'ready';
       readonly plan: StoredPlan;
-      readonly pinnedPolicyRevision: number | null;
+      readonly verdict: ProposalVerdict;
     }
   | { readonly kind: 'action_stale'; readonly action: ActionRow }
   | { readonly kind: 'assignment_stale' }
@@ -358,17 +367,15 @@ export const proposalDecisionPreconditions = (
     return { kind: 'action_stale', action };
   }
   if (input.outcome !== 'approved_once') {
-    return { kind: 'ready', plan, pinnedPolicyRevision: null };
+    return { kind: 'ready', plan, verdict: { outcome: input.outcome } };
   }
-  const stop = activeRestrictionsForAction(context, {
-    access,
-    workspaceId: plan.workspaceId,
-    bindingId: plan.effectFacts.bindingId,
-    principalKind: action.principalKind,
-    principalId: action.principalId,
-  })[0];
-  if (stop !== undefined) {
-    return { kind: 'emergency_stop', restrictionId: stop.id, scopeKey: stop.scopeKey };
+  const hold = stopHolding(context, { access, actionId: action.record.id });
+  if (hold.kind === 'held') {
+    return {
+      kind: 'emergency_stop',
+      restrictionId: hold.stop.id,
+      scopeKey: hold.stop.scopeKey,
+    };
   }
   const { evaluation } = evaluateCurrentPolicy(context, {
     access,
@@ -389,8 +396,24 @@ export const proposalDecisionPreconditions = (
   return {
     kind: 'ready',
     plan,
-    pinnedPolicyRevision: input.pinPolicyRevision ? evaluation.revision : null,
+    verdict: {
+      outcome: 'approved_once',
+      pinnedPolicyRevision: input.pinPolicyRevision ? evaluation.revision : null,
+      notStopped: hold.notStopped,
+    },
   };
+};
+
+export const deviceDecisionPreconditions = (
+  context: TransactionContext,
+  input: Parameters<typeof proposalDecisionPreconditions>[1],
+): ProposalDecisionPrecondition | { readonly kind: 'stop_unreadable' } => {
+  try {
+    return proposalDecisionPreconditions(context, input);
+  } catch (error) {
+    if (isUnreadableStop(error)) return { kind: 'stop_unreadable' };
+    throw error;
+  }
 };
 
 const decisionRecord = (
@@ -399,11 +422,10 @@ const decisionRecord = (
     readonly dependencies: FinancialCoordinationDependencies;
     readonly proposal: AwaitingProposalDecision;
     readonly plan: StoredPlan;
-    readonly outcome: ProposalDecisionOutcome;
+    readonly verdict: ProposalVerdict;
     readonly approvalValidity: ApprovalValidity | null;
     readonly humanId: HumanId;
     readonly proof: ProposalDecisionProof;
-    readonly pinnedPolicyRevision: number | null;
     readonly recordedAt: string;
   },
 ): ProposalDecision => {
@@ -419,8 +441,8 @@ const decisionRecord = (
     proof: input.proof,
     recordedAt: input.recordedAt,
   };
-  const outcome = input.outcome;
-  if (outcome !== 'approved_once') return { ...common, outcome };
+  const { verdict } = input;
+  if (verdict.outcome !== 'approved_once') return { ...common, outcome: verdict.outcome };
   const { validity } = resolveApprovalValidity(context, {
     access: input.dependencies.access,
     effectType: input.plan.effectType,
@@ -429,8 +451,8 @@ const decisionRecord = (
   const deadline = approvalDeadline({ decidedAt: input.recordedAt, validity });
   const approved = {
     ...common,
-    outcome,
-    pinnedPolicyRevision: input.pinnedPolicyRevision,
+    outcome: verdict.outcome,
+    pinnedPolicyRevision: verdict.pinnedPolicyRevision,
   };
   return deadline.approvalValidUntil === null
     ? { ...approved, approvalValidUntil: null, approvalNoExpiry: true }
@@ -465,9 +487,8 @@ export const commitProposalDecision = (
     readonly appendAudit: (context: TransactionContext, record: AuditRecordInput) => void;
     readonly proposal: AwaitingProposalDecision;
     readonly plan: StoredPlan;
-    readonly outcome: ProposalDecisionOutcome;
+    readonly verdict: ProposalVerdict;
     readonly approvalValidity: ApprovalValidity | null;
-    readonly pinnedPolicyRevision: number | null;
     readonly humanId: HumanId;
     readonly proof: ProposalDecisionProof;
     readonly recordedAt: string;
@@ -477,7 +498,9 @@ export const commitProposalDecision = (
   const { access } = dependencies;
   const { action, assignment } = proposal;
   const decision = decisionRecord(context, input);
-  recordProposalDecision(context, { access, decision });
+  const proof =
+    input.verdict.outcome === 'approved_once' ? { notStopped: input.verdict.notStopped } : {};
+  recordProposalDecision(context, { access, decision, ...proof });
   consumeProposalAssignment(context, {
     access,
     actionId: action.record.id,
@@ -489,6 +512,7 @@ export const commitProposalDecision = (
     actionId: action.record.id,
     expectedVersion: action.record.version,
     next: outcomeMove(decision),
+    ...proof,
     recordedAt,
   });
   input.appendAudit(
@@ -558,9 +582,8 @@ const decideOnContext = (
     appendAudit: input.appendAudit,
     proposal,
     plan: precondition.plan,
-    outcome: request.outcome,
+    verdict: precondition.verdict,
     approvalValidity: request.approvalValidity,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
     humanId: input.humanId,
     proof: {
       kind: 'session',
@@ -593,6 +616,10 @@ export const makeProposalDecision = (
               reviewProposal(context, { dependencies, principal, actionId: input.actionId }),
             );
             if (review.kind !== 'awaiting') return review;
+            const hold = yield* attempt(() =>
+              stopHolding(context, { access, actionId: review.action.record.id }),
+            );
+            if (hold.kind === 'held') return { kind: 'emergency_stop' as const };
             const plan = yield* attempt(() =>
               requiredPlan(context, { dependencies, action: review.action }),
             );
@@ -718,6 +745,9 @@ const retryOnContext = (
     action.record.version !== request.expectedActionVersion
   ) {
     return { kind: 'action_stale', action };
+  }
+  if (stopHolding(context, { access, actionId: action.record.id }).kind === 'held') {
+    return { kind: 'emergency_stop' };
   }
   if (proposalAssignmentEverExisted(context, { access, actionId: action.record.id })) {
     return { kind: 'assignment-exists', action };
