@@ -1185,52 +1185,35 @@ const hostWith = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   ...overrides,
 });
 
+const issuedScopes = (daemon: FakeDaemon): unknown =>
+  record(
+    record(
+      daemon.invoked.find((call) => call.operationId === 'authority.control-change.create')?.input,
+    )?.proposal,
+  )?.scopes;
+
 describe('stendar mcp setup card approvals', () => {
   const cardSets = (daemon: FakeDaemon): readonly unknown[] =>
     daemon.invoked
       .filter((call) => call.operationId === 'authority.agent-card-approvals.set')
       .map((call) => call.input);
 
-  it('turns card approvals on, with no agent cap and no end time, for a new credential that holds the card scope, and prints the setting', async () => {
+  it('leaves card approvals off for a new watched client, and names the command that turns them on', async () => {
     const setup = await setUp(commandFor('codex'));
 
     expect(setup.exitCode, setup.stderr).toBe(0);
-    expect(cardSets(setup.daemon)).toEqual([
-      {
-        credentialId: newId,
-        approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
-        expectedVersion: 0,
-      },
-    ]);
+    expect(issuedScopes(setup.daemon)).toContain('actions:approve-on-card');
+    expect(cardSets(setup.daemon)).toEqual([]);
     expect(setup.result).toMatchObject({
-      cardApprovals: {
-        state: 'on',
-        approvals: { kind: 'on', cap: { kind: 'none' }, endsAt: null },
-        version: 1,
-      },
+      cardApprovals: { state: 'off', approvals: { kind: 'off' }, version: 0 },
     });
     expect(setup.stderr).toContain(
-      'Card approvals for codex: card approvals on, no agent cap, no end time.',
+      `Card approvals are off for codex, so a card answer from its app decides nothing. To turn them on, run: stendar credential card-approvals ${newId} --on`,
     );
-  });
-
-  it('warns what the holder can approve, naming the shared card cap that applies, before it prints the setting it chose', async () => {
-    const setup = await setUp(
-      commandFor('codex'),
-      fakeDaemon({
-        cardCap: () => ({
-          kind: 'cap',
-          setting: { kind: 'set', cap: { kind: 'bounded', amount: '250' }, version: 1 },
-        }),
-      }),
+    expect(setup.stderr).toContain(
+      'codex is set up as watched: its credential holds actions:approve-on-card, so while card approvals are on, an answer on an approval card in its app decides the proposal.',
     );
-    const warning =
-      "Warning: card approvals turn on for codex. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 250, with no end time, until you turn card approvals off.";
-
-    expect(setup.stderr).toContain(warning);
-    expect(setup.stderr.indexOf(warning)).toBeLessThan(
-      setup.stderr.indexOf('Card approvals for codex: card approvals on'),
-    );
+    expect(setup.stderr).not.toContain('Warning: card approvals turn on');
   });
 
   const writeOldCredentialFile = () => {
@@ -1296,7 +1279,7 @@ describe('stendar mcp setup card approvals', () => {
       },
     ]);
     expect(setup.stderr).toContain(
-      `Card approvals for codex: card approvals on, agent cap 100 per card, until ${endsAt}, carried over from the credential this one replaces.`,
+      `Card approvals for codex: card approvals on, agent cap 100 per card, until ${endsAt}, carried over from the credential this one replaces. To turn them off, run: stendar credential card-approvals ${newId} --off`,
     );
   });
 
@@ -1397,19 +1380,15 @@ describe('stendar mcp setup card approvals', () => {
         ...daemonAgentCredentials([
           { id: oldId, name: 'codex', osAccount: { uid: 1001, name: 'stendar-agent' } },
         ]),
-        previousCards: { agents: [cardEntry(oldId, { kind: 'off' }, 'off')] },
+        previousCards: {
+          agents: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt: null }, 'on')],
+        },
       }),
     );
 
     expect(setup.exitCode, setup.stderr).toBe(0);
     expect(revokeInputs(setup.daemon)).toEqual([]);
-    expect(cardSets(setup.daemon)).toEqual([
-      {
-        credentialId: newId,
-        approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
-        expectedVersion: 0,
-      },
-    ]);
+    expect(cardSets(setup.daemon)).toEqual([]);
   });
 
   it('carries the cap and end time of an expired credential it replaces, which the daemon still lists with its setting', async () => {
@@ -1442,6 +1421,33 @@ describe('stendar mcp setup card approvals', () => {
       },
     ]);
     expect(revokeInputs(setup.daemon)).toEqual([{ credentialId: oldId }]);
+  });
+
+  const replacedWithCardsOn = (name: string) => ({
+    ...daemonAgentCredentials([{ id: oldId, name }]),
+    previousCards: {
+      agents: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt: null }, 'on')],
+    },
+  });
+
+  it('warns what the holder can approve, naming the shared card cap that applies, before it prints the setting it carried over', async () => {
+    const setup = await setUp(
+      commandFor('codex'),
+      fakeDaemon({
+        ...replacedWithCardsOn('codex'),
+        cardCap: () => ({
+          kind: 'cap',
+          setting: { kind: 'set', cap: { kind: 'bounded', amount: '250' }, version: 1 },
+        }),
+      }),
+    );
+    const warning =
+      "Warning: card approvals turn on for codex. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 250, with no end time, until you turn card approvals off.";
+
+    expect(setup.stderr).toContain(warning);
+    expect(setup.stderr.indexOf(warning)).toBeLessThan(
+      setup.stderr.indexOf('Card approvals for codex: card approvals on'),
+    );
   });
 
   const carriedOn = (endsAt: string) => ({
@@ -1644,20 +1650,8 @@ describe('stendar mcp setup card approvals', () => {
     const setup = await setUp(
       commandFor('codex'),
       fakeDaemon({
+        ...replacedWithCardsOn('codex'),
         cardSet: () => ({ kind: 'not_eligible' }),
-        agentCards: () => ({
-          kind: 'listed',
-          agents: [
-            {
-              credentialId: newId,
-              displayName: 'codex',
-              approvals: { kind: 'off' },
-              version: 0,
-              state: 'off',
-            },
-          ],
-          expired: [],
-        }),
       }),
     );
 
@@ -1678,8 +1672,12 @@ describe('stendar mcp setup card approvals', () => {
     const setup = await setUp(
       commandFor('codex'),
       fakeDaemon({
+        ...replacedWithCardsOn('codex'),
         cardSet: () => ({ kind: 'not_eligible' }),
-        agentCards: () => ({ kind: 'refused' }),
+        agentCards: (input) => {
+          const wanted = record(input)?.credentialIds;
+          return Array.isArray(wanted) && wanted.includes(newId) ? { kind: 'refused' } : undefined;
+        },
       }),
     );
 
@@ -1692,6 +1690,7 @@ describe('stendar mcp setup card approvals', () => {
     const setup = await setUp(
       commandFor('codex'),
       fakeDaemon({
+        ...replacedWithCardsOn('codex'),
         failAt: {
           operationId: 'authority.agent-card-approvals.set',
           failure: (operationId, identity) =>
@@ -1711,6 +1710,7 @@ describe('stendar mcp setup card approvals', () => {
     const setup = await setUp(
       commandFor('claude-code'),
       fakeDaemon({
+        ...replacedWithCardsOn('claude-code'),
         failAt: {
           operationId: 'authority.agent-card-approvals.set',
           failure: (operationId, identity) =>
@@ -1776,19 +1776,15 @@ describe('stendar mcp setup replaced credentials', () => {
       commandFor('codex'),
       fakeDaemon({
         ...daemonAgentCredentials([{ id: oldId, name: 'claude-code' }]),
-        previousCards: { agents: [cardEntry(oldId, { kind: 'off' }, 'off')] },
+        previousCards: {
+          agents: [cardEntry(oldId, { kind: 'on', cap: { kind: 'none' }, endsAt: null }, 'on')],
+        },
       }),
     );
 
     expect(setup.exitCode).toBe(3);
     expect(revokeInputs(setup.daemon)).toEqual([]);
-    expect(cardSets(setup.daemon)).toEqual([
-      {
-        credentialId: newId,
-        approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
-        expectedVersion: 0,
-      },
-    ]);
+    expect(cardSets(setup.daemon)).toEqual([]);
     expect(setup.result).toMatchObject({
       previousCredential: { kind: 'not-bound', credentialId: oldId, binding: 'other-agent' },
     });
@@ -2485,13 +2481,6 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
       target: { kind: 'named-account', request: { name: 'grok', acceptPrivileged: false } },
       ...overrides,
     });
-  const issuedScopes = (daemon: FakeDaemon): unknown =>
-    record(
-      record(
-        daemon.invoked.find((call) => call.operationId === 'authority.control-change.create')
-          ?.input,
-      )?.proposal,
-    )?.scopes;
   const sshServerWords = (name: string) => [
     'ssh',
     '-T',
@@ -2784,7 +2773,7 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     expect(setup.stderr).toContain('No off-host approval route');
   });
 
-  it('counts the watched client it just set up as a route, because its card approvals are on before the check', async () => {
+  it('names the missing route, and the command that turns cards on, after it sets up a watched client with card approvals off', async () => {
     const setup = await setUp(
       systemCommand('claude-code', { attendance: { kind: 'given', attendance: 'watched' } }),
       fakeDaemon({ channels: [] }),
@@ -2792,7 +2781,9 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
       accountsAt(join(configDirectory, 'grok')),
     );
 
-    expect(setup.result).toMatchObject({ offHostRoute: 'present' });
+    expect(setup.result).toMatchObject({ offHostRoute: 'none' });
+    expect(setup.stderr).toContain('No off-host approval route');
+    expect(setup.stderr).toContain('stendar credential card-approvals <credential id> --on');
   });
 
   it('names the missing route when the only phone that can approve is paired through a relay that is off', async () => {

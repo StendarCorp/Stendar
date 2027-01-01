@@ -99,6 +99,10 @@ import {
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
 import { refuseEnding } from '../../../../control/tests/support/held-work-fixtures.js';
+import {
+  decisionsInAuditRead,
+  shownDecision,
+} from '../../../../control/tests/support/shown-decision.js';
 import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import {
   damageStopFacts,
@@ -210,6 +214,7 @@ const issueAgent = async (
 
 interface Harness {
   readonly financial: FinancialHarness;
+  readonly agent: NonHumanCredentialPrincipalContext;
   readonly phones: PairedPhonePrograms;
   readonly decisions: PairedPhoneDecisionPrograms;
   readonly stop: EmergencyStop;
@@ -276,6 +281,7 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
     let proposalNumber = 0;
     return test({
       financial,
+      agent,
       phones,
       decisions: makePairedPhoneDecisionPrograms({
         ...dependencies,
@@ -615,7 +621,7 @@ describe('deciding a proposal from a paired phone', () => {
     });
   });
 
-  it('records the phone and its passkey as the paired-device method of the decision it audits', async () => {
+  it('records the phone and its passkey as the paired-device method of the decision it audits, and shows the owner that method but the proposing credential nothing of it', async () => {
     const result = await withHarness(async (harness) => {
       await harness.settings(approveUpTo('1000'));
       await enrolPasskey(harness);
@@ -631,6 +637,8 @@ describe('deciding a proposal from a paired phone', () => {
           actorId: row.actor_id,
           evidence: evidenceOf(row.evidence_json),
         })),
+        shown: await shownDecision(harness.financial, action.record.id),
+        shownToProposer: await decisionsInAuditRead(harness.financial, harness.agent),
       };
     });
 
@@ -643,6 +651,12 @@ describe('deciding a proposal from a paired phone', () => {
         methodClass: 'paired-device',
       },
     });
+    expect(result.shown).toMatchObject({
+      auditRead: [{ actorId: enrolledHuman, decisionMethod: 'paired-device' }],
+      auditExport: [{ actorId: enrolledHuman, methodClass: 'paired-device' }],
+      actionsShow: { action: { state: 'scheduled' }, decisionMethod: 'paired-device' },
+    });
+    expect(result.shownToProposer).toEqual([]);
     expect(result.audit).toHaveLength(1);
     expect(result.audit[0]?.actorId).toBe(enrolledHuman);
     expect(result.audit[0]?.evidence).toMatchObject({

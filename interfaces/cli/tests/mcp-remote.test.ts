@@ -374,7 +374,7 @@ describe('stendar mcp remote add card approvals', () => {
       }),
     );
     const warning =
-      "Warning: card approvals turn on for grok-bot. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 50, for 8h. Stendar records that answer as your approval.";
+      "Warning: card approvals turn on for grok-bot. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes with a worst-case notional up to 50, for 8h. Stendar records each answer as given in the agent's app, which does not show who answered.";
 
     expect(added.exitCode, added.stderr).toBe(0);
     expect(cardSets(added.daemon)).toEqual([

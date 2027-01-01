@@ -3586,7 +3586,9 @@ describe('stendar_plan_propose approval card', () => {
       .loose()
       .parse(asked[0]);
     expect(params.requestedSchema.properties.decision.enum).toEqual(['reject']);
-    expect(params.message).toContain(`stendar proposals decide ${ACTION_ID}`);
+    expect(params.message).toContain(
+      `To approve it, use your paired phone or Telegram, or run \`stendar proposals decide ${ACTION_ID}\` in a terminal.`,
+    );
     expect(result.structuredContent).toMatchObject({
       next: null,
       card: { kind: 'decided', outcome: 'rejected' },
@@ -4035,13 +4037,13 @@ describe('stendar_plan_propose approval card app', () => {
           approved_once: 'Approved. Stendar runs this action once.',
           rejected: 'Rejected. Stendar will not run this action.',
           outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${ACTION_ID}\` to see whether it decided the action.`,
-          above_cap: `This trade is above your card approval cap. To approve it, run \`stendar proposals decide ${ACTION_ID}\` or use your messaging channel.`,
+          above_cap: `This trade is above your card approval cap. To approve it, use your paired phone or Telegram, or run \`stendar proposals decide ${ACTION_ID}\` in a terminal.`,
           emergency_stop:
             'An emergency stop holds this action, so it cannot start. After a resume, ask for a new proposal.',
           not_asking: `This action no longer waits for a decision. Run \`stendar actions show ${ACTION_ID}\` to see where it stands.`,
           retry:
             'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
-          not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
+          not_decided: `Nothing was decided. Decide on your paired phone or in Telegram, or run \`stendar proposals decide ${ACTION_ID}\` in a terminal.`,
         },
       });
       expect(textOf(result)).not.toContain(card.token);

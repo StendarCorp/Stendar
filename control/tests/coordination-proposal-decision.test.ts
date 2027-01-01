@@ -47,6 +47,7 @@ import {
   proposeForDecision,
 } from './support/coordination-financial-harness.js';
 import { holdWaitingWork } from './support/emergency-stop-fixtures.js';
+import { decisionsInAuditRead, shownDecision } from './support/shown-decision.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -581,7 +582,7 @@ describe('proposal decision outcomes', () => {
     });
   });
 
-  it('records the secret-knowledge method class of a CLI passphrase session in the session proof of the decision record and in the decision audit evidence', async () => {
+  it('records the secret-knowledge method class of a CLI passphrase session in the decision record and its audit evidence, and shows the owner that method but the proposing credential nothing of it', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
@@ -608,6 +609,12 @@ describe('proposal decision outcomes', () => {
         outcome: 'rejected',
         methodClass: 'secret-knowledge',
       });
+      expect(await shownDecision(harness.financial, action.record.id)).toMatchObject({
+        auditRead: [{ actorId: 'human-1', decisionMethod: 'secret-knowledge' }],
+        auditExport: [{ actorId: 'human-1', methodClass: 'secret-knowledge' }],
+        actionsShow: { action: { state: 'denied' }, decisionMethod: 'secret-knowledge' },
+      });
+      expect(await decisionsInAuditRead(harness.financial, harness.agent)).toEqual([]);
     });
   });
 

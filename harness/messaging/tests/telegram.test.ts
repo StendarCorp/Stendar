@@ -645,7 +645,9 @@ describe('Telegram proposal notice rendering', () => {
 
   it.each([
     ['approved', 'Approved'],
+    ['approved_in_agent_app', "Approved in the agent's app"],
     ['rejected', 'Rejected'],
+    ['rejected_in_agent_app', "Rejected in the agent's app"],
     ['changes_requested', 'Changes requested'],
     ['expired', 'Expired'],
     ['cancelled', 'Cancelled'],
