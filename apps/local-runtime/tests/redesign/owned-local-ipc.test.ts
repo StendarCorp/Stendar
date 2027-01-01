@@ -175,6 +175,10 @@ it('fails with the first error, then each failed cleanup, and leaves nothing ope
     'a listener whose close fails only during the cleanup': {
       fails: failedWith('Error: the close failed'),
     },
+    'a listener whose close fails with a group of errors': {
+      'fails when the group has 0 errors': failedWith('AggregateError: the close failed'),
+      'fails when the group has 1 errors': failedWith('AggregateError: the close failed'),
+    },
     'a listener that has closed although its close fails': {
       fails: failedWith('Error: the close failed'),
       'leaves nothing open': passed,

@@ -138,6 +138,9 @@ const ownedByTest = Symbol('owned by a test');
 
 type Owned<T extends Closable> = T & { readonly [ownedByTest]: OwningTest };
 
+const membersOf = (group: unknown): readonly unknown[] =>
+  group instanceof AggregateError ? group.errors : [group];
+
 const isClosed = (failure: unknown): boolean =>
   failure instanceof Error && 'code' in failure && failure.code === 'ERR_SERVER_NOT_RUNNING';
 
@@ -160,12 +163,14 @@ const releasable = <T extends Closable>(
     await resource.close();
     isReleased = true;
   };
-  const reported = async (closing: () => void | Promise<void>): Promise<void> => {
+  const reported = async (
+    closing: () => void | Promise<void>,
+    failuresIn = (cause: unknown): readonly unknown[] => [cause],
+  ): Promise<void> => {
     try {
       await closing();
     } catch (cause) {
-      for (const failure of cause instanceof AggregateError ? cause.errors : [cause])
-        fails(failure);
+      for (const failure of failuresIn(cause)) fails(failure);
     }
   };
   const closeAgain = async (): Promise<void> => {
@@ -176,7 +181,7 @@ const releasable = <T extends Closable>(
     }
   };
   const release = async (): Promise<void> => {
-    await Promise.all(closeEnds.map(reported));
+    await Promise.all(closeEnds.map((closeEnd) => reported(closeEnd, membersOf)));
     if (!isClosing) await reported(closeOnce);
     if (!isReleased) await reported(closeAgain);
   };

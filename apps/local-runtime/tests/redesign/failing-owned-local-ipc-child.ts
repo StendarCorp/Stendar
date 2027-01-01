@@ -627,6 +627,20 @@ describe('a listener whose close fails only during the cleanup', () => {
   });
 });
 
+describe('a listener whose close fails with a group of errors', () => {
+  it.for([0, 1])('fails when the group has %i errors', async (length, test) => {
+    const group = Array.from({ length }, () => new Error('one of the group'));
+    let closes = 0;
+    const closable = await openClosable(test, async () => ({
+      close: async () => {
+        closes += 1;
+        if (closes === 1) throw new AggregateError(group, 'the close failed');
+      },
+    }));
+    expect(closable).toHaveProperty('close');
+  });
+});
+
 describe('a listener that has closed although its close fails', () => {
   it('fails', async (test) => {
     const { options } = await openOneOfEach(test);
