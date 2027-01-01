@@ -103,6 +103,7 @@ describe('site third-party notices', () => {
       'guides/mcp.md',
       'llms.txt',
       'robots.txt',
+      '.well-known/security.txt',
       'AGENTS.md',
       'guides/notes.txt',
     ]);
