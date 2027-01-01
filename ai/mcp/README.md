@@ -190,7 +190,7 @@ The binary does not read a `.env` file. It reads `STENDAR_LOCAL_RUNTIME_CONFIG_D
 
 stdout carries only MCP protocol traffic. Diagnostics go to stderr through the shared redacting logger. No result or diagnostic contains the credential secret, the file contents, or the credential name. The server registers no prompts, sampling, or Tasks. Its only resource is the approval card app and its only elicitation is the form card above, and no other MCP input counts as approval.
 
-The daemon records a valid card answer as the assigned human's decision. App-only visibility controls how the host exposes the tool. The daemon cannot verify who pressed a button in the client. Give `actions:approve-on-card` only to credentials for clients whose card answers you trust. [What an approval card trusts](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains the boundary.
+The daemon counts a valid card answer as the assigned human's decision. It records the credential as the one that answered and `agent-app-card` as the decision method. App-only visibility controls how the host exposes the tool. The daemon cannot verify who pressed a button in the client. Give `actions:approve-on-card` only to credentials for clients whose card answers you trust. [What an approval card trusts](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains the boundary.
 
 ## Public boundary
 

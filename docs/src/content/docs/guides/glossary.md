@@ -46,7 +46,7 @@ The settings of one connection that every live order must pass: whether live tra
 
 ## Card approval
 
-An approval or rejection that your client returns to Stendar. A client with card approvals enabled can answer without showing the card. Stendar counts the decision as yours. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
+An approval or rejection that your client returns to Stendar. Card approvals are off until you turn them on for a credential. Its client can then answer without showing the card. Stendar counts the decision as yours and records that it came from the agent's app. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
 
 ## Connection
 

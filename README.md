@@ -127,7 +127,7 @@ If the daemon stops, run `stendar daemon start` and enter your unlock passphrase
 
 ### Connect an agent client
 
-On this local setup, a new client can answer [approval cards](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) by default. A credential holder can answer without showing you a card. Stendar records the answer as yours. Add `--unattended` to omit that permission.
+A new client starts with [approval cards](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) off, so decide its proposals at the terminal. You can turn cards on with `stendar credential card-approvals`. A credential holder can then answer without showing you a card. Stendar counts the answer as your decision and records that it came from the agent's app.
 
 ```sh
 stendar mcp setup claude-code

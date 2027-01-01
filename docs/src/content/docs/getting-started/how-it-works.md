@@ -32,7 +32,7 @@ An agent client is the program you work in. The agent is the model working insid
 
 A local client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol (MCP). The server reads the agent credential and passes tool calls to the daemon. The [agent tools](/guides/mcp/#agent-tools) let the agent read records, plan and propose trades, and ask you for changes. The agent cannot use them to approve a proposal or withdraw funds.
 
-A client with [card approvals](/guides/mcp/#approve-on-a-card) enabled can answer its own card without showing it to you. Stendar counts the answer as yours.
+A client with [card approvals](/guides/mcp/#approve-on-a-card) enabled can answer its own card without showing it to you. Stendar counts the answer as your decision and records that it came from the agent's app. Card approvals are off until you turn them on.
 
 <span id="the-coinbase-connection"></span>
 
@@ -58,7 +58,7 @@ A standing authorization is a grant you accept once, at a terminal. It approves 
 When a proposal waits for you, you can decide it in any of these places:
 
 - At a terminal, with `stendar proposals decide` or `stendar proposals review` and your login passphrase.
-- On an approval card in a [client that displays it](/guides/mcp/#approve-on-a-card).
+- On an approval card in a [client that displays it](/guides/mcp/#approve-on-a-card), after you turn card approvals on for its credential.
 - In a Telegram bot that you create and own, after you turn its decisions on.
 - On a [paired phone](/guides/paired-phones/#check-the-page-the-relay-serves), after checking its page, registering a passkey, and turning on approvals.
 
