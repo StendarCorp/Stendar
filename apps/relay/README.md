@@ -89,7 +89,7 @@ The relay writes JSON lines to stderr through the shared redacting logger in `@s
 - `relay stopped`, or `relay could not stop cleanly` with the error code.
 - `relay could not start`, with the invalid variable's name or the error code, such as `EADDRINUSE`.
 - `relay admission check failed`, `relay registration failed`, `relay page read failed`, and `relay server error`.
-- `relay refused routing keys`, with how many registrations it refused for each key, or for a `missing` or `invalid` one. It writes this line at most once a minute, and once more when it stops.
+- `relay refused routing keys`, with how many registrations it refused for each key, or for a `missing` or `invalid` one. It writes this line at most once a minute, and when it stops only if it has refusals it hasn't reported yet.
 - `relay dropped log lines that did not fit in its log queue`, with how many.
 
 No line holds an address, a token, a token hash, a mailbox ID, an admission value, or frame content.
