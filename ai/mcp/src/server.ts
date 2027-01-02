@@ -42,7 +42,7 @@ import { controlChangeCreateContract } from '@stendar/control/authority/operatio
 import { ownerAssociationOfferAcceptContract } from '@stendar/control/identity/owner/operations';
 import {
   invocationOutcome,
-  isPostHandlerInvocationRejectionCode,
+  rejectionChangedNothing,
   OperationLifecycleSchema,
   recoversByIdempotencyKey,
   type KeyRecoveryLifecycle,
@@ -351,6 +351,7 @@ type NewKeyRepeat =
   | { readonly kind: 'can-record-second'; readonly record: 'request' | 'stop' };
 
 interface KeyAdvice {
+  readonly lost?: readonly string[];
   readonly sameKey: readonly string[];
   readonly newKey: NewKeyRepeat;
 }
@@ -387,7 +388,23 @@ const LOST_CHECK_SENTENCES = [
 ];
 
 const lostCheckGuidance = (advice: KeyAdvice): string =>
-  [...LOST_CHECK_SENTENCES, ...keyAdvice(advice)].join(' ');
+  [...(advice.lost ?? LOST_CHECK_SENTENCES), ...keyAdvice(advice)].join(' ');
+
+const LOST_STOP_SENTENCES = [
+  'The call was sent, and Stendar does not know whether it recorded this stop, so it may be in force.',
+  'Check with stendar_query and these arguments.',
+  'If that fails too, a human runs `stendar daemon stop`, then `stendar daemon start`, and you check again.',
+  'If the stop is not listed, send the stop again.',
+  'Approved work can start before that.',
+];
+
+const NOTHING_RECORDED_GUIDANCE = [
+  'Stendar could not record this stop, so this call stopped nothing.',
+  'A stop that was already in force still holds, and an earlier call with the same idempotencyKey can have recorded one.',
+  'Check with stendar_query and these arguments.',
+  'Try again with the same arguments and the same idempotencyKey.',
+  'If it keeps failing, a human runs `stendar daemon stop` to keep everything from starting, and cancels open orders at the exchange.',
+].join(' ');
 
 const LostCheckArgumentsSchema = z.union([
   z.object({ kind: OperationIdSchema, recover: QueryRecoverSchema }).strict(),
@@ -412,6 +429,11 @@ const keyedCall = <Contract extends DurableContract>(
   return { ...advice, contract, check: check ?? null };
 };
 
+const LIST_STOPS = {
+  kind: emergencyListContract.operationId,
+  arguments: {},
+} satisfies LostCheckArguments;
+
 const KEYED_CALLS = {
   [PLAN_PROPOSE_TOOL]: keyedCall(actionProposeContract, STARTS_NEW_CALL),
   [CONTROL_REQUEST_TOOL]: keyedCall(controlChangeCreateContract, CAN_RECORD_SECOND_REQUEST),
@@ -420,18 +442,31 @@ const KEYED_CALLS = {
   [EMERGENCY_STOP_TOOL]: keyedCall(
     emergencyStopContract,
     {
+      lost: LOST_STOP_SENTENCES,
       sameKey: [
         'Once a stop is recorded, a repeat with the same arguments and the same idempotencyKey changes nothing and returns the stop in force now.',
         'If a human lifted it and no newer stop is in force at that scope, a repeat with the same idempotencyKey returns needs_new_stop, and only a new key stops the scope again.',
       ],
       newKey: { kind: 'can-record-second', record: 'stop' },
     },
-    { kind: emergencyListContract.operationId, arguments: {} },
+    LIST_STOPS,
   ),
 };
 
 const keyedCallOf = (operationId: OperationReference['operationId']): KeyedCall | undefined =>
   Object.values(KEYED_CALLS).find((call) => call.contract.operationId === operationId);
+
+const checkSchema = (guidance: z.ZodType<string>) =>
+  z
+    .object({
+      kind: z.literal('check'),
+      tool: z.literal(QUERY_TOOL),
+      arguments: LostCheckArgumentsSchema,
+      guidance,
+    })
+    .strict();
+
+type CheckStep = z.infer<ReturnType<typeof checkSchema>>;
 
 const keyedLostSchema = (advice: KeyAdvice) =>
   z
@@ -445,14 +480,7 @@ const keyedLostSchema = (advice: KeyAdvice) =>
           idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
         })
         .strict(),
-      next: z
-        .object({
-          kind: z.literal('check'),
-          tool: z.literal(QUERY_TOOL),
-          arguments: LostCheckArgumentsSchema,
-          guidance: z.literal(lostCheckGuidance(advice)),
-        })
-        .strict(),
+      next: checkSchema(z.literal(lostCheckGuidance(advice))),
     })
     .strict();
 
@@ -660,8 +688,15 @@ const emergencyStopIdentity = operationIdentity(
   emergencyStopContract.operationId,
 );
 
+const [emergencyStopSucceeded, emergencyStopRefused, ...emergencyStopOtherVariants] =
+  operationVariants(emergencyStopIdentity, emergencyStopContract);
+
 const EmergencyStopEnvelopeSchema = z.discriminatedUnion('outcome', [
-  ...operationVariants(emergencyStopIdentity, emergencyStopContract),
+  emergencyStopSucceeded,
+  emergencyStopRefused.extend({
+    next: checkSchema(z.literal(NOTHING_RECORDED_GUIDANCE)).nullable(),
+  }),
+  ...emergencyStopOtherVariants,
   keyedLostSchema(KEYED_CALLS[EMERGENCY_STOP_TOOL]).extend(emergencyStopIdentity),
 ]);
 
@@ -1388,14 +1423,14 @@ const unavailableOperation = (
   };
 };
 
-const answeredAfterHandler = (
+const mayHaveChanged = (
   result: Exclude<InvocationResult, { readonly kind: 'normalized-result' }>,
 ): boolean => {
   switch (result.kind) {
     case 'disclosure-failure':
       return true;
     case 'invocation-rejected':
-      return isPostHandlerInvocationRejectionCode(result.code);
+      return !rejectionChangedNothing(result.code);
   }
 };
 
@@ -1506,6 +1541,26 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
   };
 };
 
+const emergencyStopRefusedNext = (
+  stop: z.infer<typeof emergencyStopContract.output>,
+): CheckStep | null => {
+  switch (stop.kind) {
+    case 'nothing_recorded':
+      return {
+        kind: 'check',
+        tool: QUERY_TOOL,
+        arguments: LIST_STOPS,
+        guidance: NOTHING_RECORDED_GUIDANCE,
+      };
+    case 'stopped':
+    case 'needs_new_stop':
+    case 'forbidden':
+    case 'unknown':
+    case 'rejected':
+      return null;
+  }
+};
+
 interface DurableContract {
   readonly operationId: OperationReference['operationId'];
   readonly input: z.ZodType<{ readonly idempotencyKey: string }>;
@@ -1540,7 +1595,7 @@ const durableInvocation =
 
 type OperationRun<Output> =
   | { readonly outcome: 'succeeded'; readonly result: Output; readonly next: NextStep | null }
-  | { readonly outcome: 'refused'; readonly result: Output; readonly next: null }
+  | { readonly outcome: 'refused'; readonly result: Output; readonly next: CheckStep | null }
   | Failure
   | Unavailable
   | Lost
@@ -1554,6 +1609,7 @@ const runOperation = async <Output extends KindedOutput>(request: {
   readonly contract: OperationContract<Output>;
   readonly invocation: (requestId: string) => Invocation;
   readonly next: (output: Output) => NextStep | null;
+  readonly refusedNext?: (output: Output) => CheckStep | null;
 }): Promise<OperationRun<Output>> => {
   const { capabilities, session } = await openSession(
     request.tool,
@@ -1593,14 +1649,18 @@ const runOperation = async <Output extends KindedOutput>(request: {
   return matchStateChange(change, {
     succeeded: (answered): OperationRun<Output> => {
       if (answered.kind === 'rejected') {
-        return answeredAfterHandler(answered.result)
+        return mayHaveChanged(answered.result)
           ? lost
           : invocationFailure(session, operationId, answered.result);
       }
       const { output } = answered;
       return invocationOutcome(request.contract.resultOutcomes, output).kind === 'succeeded'
         ? { outcome: 'succeeded' as const, result: output, next: request.next(output) }
-        : { outcome: 'refused' as const, result: output, next: null };
+        : {
+            outcome: 'refused' as const,
+            result: output,
+            next: request.refusedNext?.(output) ?? null,
+          };
     },
     refused: (refusal) => {
       throw refusal;
@@ -1738,7 +1798,7 @@ const cardRelay =
           if (result.kind === 'normalized-result') {
             return { kind: 'answered', output: result.output };
           }
-          return answeredAfterHandler(result) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
+          return mayHaveChanged(result) ? { kind: 'outcome_unknown' } : { kind: 'not_sent' };
         },
         refused: (): CardInvocation => ({ kind: 'not_sent' }),
         outcomeUnknown: (): CardInvocation => ({ kind: 'outcome_unknown' }),
@@ -2080,6 +2140,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
             contract: emergencyStopContract,
             invocation: durableInvocation(KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
             next: emergencyStopNext,
+            refusedNext: emergencyStopRefusedNext,
           }),
         );
         const envelope = {

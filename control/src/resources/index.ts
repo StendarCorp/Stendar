@@ -458,6 +458,20 @@ export class StorageTransactionError extends Data.TaggedError('StorageTransactio
   readonly cause?: unknown;
 }> {}
 
+const provenUnstored = new WeakSet<StorageTransactionError>();
+
+export const nothingIsStored = (failure: StorageTransactionError): boolean =>
+  provenUnstored.has(failure);
+
+export const statingWhatIsStored =
+  (stored: 'nothing' | 'unknown') =>
+  <E>(failure: E): E | StorageTransactionError => {
+    if (!(failure instanceof StorageTransactionError)) return failure;
+    const stated = new StorageTransactionError({ kind: failure.kind, cause: failure.cause });
+    if (stored === 'nothing') provenUnstored.add(stated);
+    return stated;
+  };
+
 export const storageTransactionError = (cause: unknown): StorageTransactionError =>
   new StorageTransactionError({
     kind:

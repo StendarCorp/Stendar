@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,14 +14,16 @@ import {
   timerSleepSample,
 } from '../../../tests/fixtures/terminal-wait.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
-import { processCommandLine, waitingOrGone } from '../src/process-ownership.js';
+import { processCommandLine, waitsForInput } from '../src/process-ownership.js';
 import { terminationGraceMs } from '../src/product-command.js';
 import {
   defaultScriptCommand,
   driveTerminal,
   utilLinuxScriptAvailable,
+  type InputWait,
   type TerminalStep,
 } from '../src/terminal-driver.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import {
   processRunning,
   processStat,
@@ -54,30 +56,27 @@ function temporaryDirectory(): string {
 
 async function exitedWithin(pidFile: string, timeoutMs: number): Promise<boolean> {
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!processRunning(pid)) return true;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
-  return false;
+  return lookUntil(
+    () => !processRunning(pid),
+    (exited) => exited,
+    { within: timeoutMs, pause: 25 },
+  );
 }
 
 async function fileWithin(path: string, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!existsSync(path)) {
-    if (Date.now() >= deadline) throw new Error(`${path} did not appear within ${timeoutMs} ms`);
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
+  const appeared = await lookUntil(
+    () => existsSync(path),
+    (exists) => exists,
+    { within: timeoutMs, pause: 25 },
+  );
+  if (!appeared) throw new Error(`${path} did not appear within ${timeoutMs} ms`);
 }
 
 function drive(
   source: string,
   steps: readonly TerminalStep[],
   options: {
+    readonly scriptCommand?: string;
     readonly args?: readonly string[];
     readonly promptTimeoutMs?: number;
     readonly exitTimeoutMs?: number;
@@ -85,10 +84,11 @@ function drive(
     readonly pagePrompt?: string;
     readonly secrets?: () => readonly string[];
     readonly onOutput?: (terminal: string) => void;
+    readonly inputWait?: InputWait;
   } = {},
 ) {
   return driveTerminal({
-    scriptCommand: defaultScriptCommand,
+    scriptCommand: options.scriptCommand ?? defaultScriptCommand,
     command: process.execPath,
     args: ['-e', source, ...(options.args ?? [])],
     cwd: tmpdir(),
@@ -100,6 +100,7 @@ function drive(
     ...(options.promptTimeoutMs === undefined ? {} : { promptTimeoutMs: options.promptTimeoutMs }),
     ...(options.exitTimeoutMs === undefined ? {} : { exitTimeoutMs: options.exitTimeoutMs }),
     ...(options.pagePrompt === undefined ? {} : { pagePrompt: options.pagePrompt }),
+    ...(options.inputWait === undefined ? {} : { inputWait: options.inputWait }),
   });
 }
 
@@ -155,6 +156,53 @@ if (process.argv[1] === 'exit') process.exit(0);
 process.stdin.on('data', (chunk) => writeFileSync(process.argv[2], chunk));
 setTimeout(() => process.exit(0), 5_000);
 `;
+
+const collectsAllInput = `
+let value = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  value += chunk;
+  if (value.includes('\\n')) setTimeout(() => {
+    process.stdout.write(JSON.stringify(value.replaceAll('\\r', '')));
+    process.exit(0);
+  }, 200);
+});
+process.stderr.write('Name: ');
+`;
+
+const printsAfterItsPrompt = `
+${collectsAllInput}
+for (let dots = 1; dots <= 5; dots += 1) setTimeout(() => process.stderr.write('.'), dots * 100);
+`;
+
+const asksLate = `
+setTimeout(() => {
+  ${collectsAllInput}
+}, 1_500);
+`;
+
+const asksAndEnds = `
+process.stderr.write('Name: ');
+setTimeout(() => process.exit(7), 200);
+`;
+
+const asksAndEndsWithoutWaiting = `
+process.stderr.write('Name: ');
+const end = Date.now() + 200;
+while (Date.now() < end);
+process.exit(7);
+`;
+
+const wrapperThatOutlivesItsCommand = (ending: string): string => {
+  const path = join(temporaryDirectory(), 'script');
+  writeFileSync(path, `#!/bin/sh\n/bin/sh -c "$4"\n${ending}\n`, { mode: 0o755 });
+  return path;
+};
+
+const onlyInTheLastLook = (limitMs: number): InputWait => {
+  const limitOver = performance.now() + limitMs;
+  return { reached: () => performance.now() >= limitOver, pauseMs: 60_000 };
+};
 
 const midRunSecret = 'pairing-link-one-time-secret-value-9f2c7d';
 
@@ -338,6 +386,198 @@ describe('verify-stendar terminal driver', () => {
       }),
     ).rejects.toThrow('terminal prompt "Name: " did not appear');
     expect(existsSync(received)).toBe(false);
+  });
+
+  it('types once when the program starts to wait for input during the last pause before the limit', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const result = await drive(
+      collectsAllInput,
+      [{ prompt: 'Name: ', input: 'alice', secret: false }],
+      { promptTimeoutMs: 2_000, inputWait: onlyInTheLastLook(2_000) },
+    );
+    expect(JSON.parse(result.stdout)).toBe('alice\n');
+  });
+
+  it('types once when more output arrives while it waits for the program', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    let printed = '';
+    const result = await drive(
+      printsAfterItsPrompt,
+      [{ prompt: 'Name: ', input: 'alice', secret: false }],
+      {
+        onOutput: (terminal) => {
+          printed = terminal;
+        },
+        inputWait: { reached: () => printed.endsWith('.....'), pauseMs: 5 },
+      },
+    );
+    expect(JSON.parse(result.stdout)).toBe('alice\n');
+  });
+
+  it('counts the time before the prompt towards the limit of the step', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const started = performance.now();
+    const looks: number[] = [];
+    await expect(
+      drive(asksLate, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+        promptTimeoutMs: 3_000,
+        inputWait: {
+          reached: () => {
+            looks.push(performance.now() - started);
+            return false;
+          },
+          pauseMs: 60_000,
+        },
+      }),
+    ).rejects.toThrow('did not appear within 3000 ms');
+    const [first = 0, last = 0] = looks;
+    expect(looks).toHaveLength(2);
+    expect(last - first).toBeLessThan(2_000);
+  });
+
+  it('answers a page prompt in the last look too, and then the named prompt', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const result = await drive(pagedPrompt, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+      pagePrompt: 'More: ',
+      promptTimeoutMs: 2_000,
+      inputWait: onlyInTheLastLook(2_000),
+    });
+    expect(JSON.parse(result.stdout)).toEqual(['', '', 'alice']);
+  });
+
+  it('gives the next step its own full limit after an answer in the last look', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const started = performance.now();
+    await expect(
+      drive(
+        twoPrompts,
+        [
+          { prompt: 'Name: ', input: 'alice', secret: false },
+          { prompt: 'Never: ', input: 'bob', secret: false, timeoutMs: 700 },
+        ],
+        { promptTimeoutMs: 2_000, inputWait: onlyInTheLastLook(2_000) },
+      ),
+    ).rejects.toThrow('terminal prompt "Never: " did not appear within 700 ms');
+    expect(performance.now() - started).toBeGreaterThanOrEqual(2_700);
+  });
+
+  it('fails at the limit and types nothing when the program never waits for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const received = join(temporaryDirectory(), 'received.txt');
+    await expect(
+      drive(recordAnyInput, [{ prompt: 'Other: ', input: 'alice', secret: false }], {
+        args: ['wait', received],
+        promptTimeoutMs: 500,
+        inputWait: { reached: () => false, pauseMs: 5 },
+      }),
+    ).rejects.toThrow('terminal prompt "Other: " did not appear within 500 ms');
+    expect(existsSync(received)).toBe(false);
+  });
+
+  it('ends at once when the program ends before it waits for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    await expect(
+      drive(asksAndEnds, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+        promptTimeoutMs: 600_000,
+        inputWait: { reached: () => false, pauseMs: 60_000 },
+      }),
+    ).rejects.toThrow('terminal prompt "Name: " did not appear before the command exited');
+  });
+
+  it.for([
+    ['the program', undefined],
+    ['a wrapper that outlived the program', 'exec sleep 0.3'],
+  ] as const)(
+    'fails as soon as %s ends when the program never waited for input',
+    async ([, ending], context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: scriptAvailable,
+        reason: scriptReason,
+      });
+      await expect(
+        drive(asksAndEndsWithoutWaiting, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+          promptTimeoutMs: 600_000,
+          ...(ending === undefined ? {} : { scriptCommand: wrapperThatOutlivesItsCommand(ending) }),
+        }),
+      ).rejects.toThrow('terminal prompt "Name: " did not appear before the command exited');
+    },
+  );
+
+  it('fails at the limit of the step and types nothing when the program has ended and its wrapper hangs', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const typed = join(temporaryDirectory(), 'typed.txt');
+    await expect(
+      drive(asksAndEndsWithoutWaiting, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+        promptTimeoutMs: 1_000,
+        scriptCommand: wrapperThatOutlivesItsCommand(`test -n "$(head -c 1)" && touch '${typed}'`),
+      }),
+    ).rejects.toThrow('terminal prompt "Name: " did not appear within 1000 ms');
+    expect(existsSync(typed)).toBe(false);
+  });
+
+  it('ends at once when the run stops, or the process cannot be read, before the program waits for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const steps = [{ prompt: 'Name: ', input: 'alice', secret: false }];
+    const stop = new AbortController();
+    const stopped = drive(collectsAllInput, steps, {
+      promptTimeoutMs: 600_000,
+      signal: stop.signal,
+      inputWait: {
+        reached: () => {
+          stop.abort();
+          return false;
+        },
+        pauseMs: 60_000,
+      },
+    });
+    await expect(stopped).rejects.toThrow('terminal command was aborted');
+    const unreadable = drive(collectsAllInput, steps, {
+      promptTimeoutMs: 600_000,
+      inputWait: {
+        reached: () => {
+          throw new Error('the process entry could not be read');
+        },
+        pauseMs: 60_000,
+      },
+    });
+    await expect(unreadable).rejects.toThrow('the process entry could not be read');
   });
 
   it('waits on each step for the deadline that step declares, not the run default', async (context) => {
@@ -680,7 +920,7 @@ describe('verify-stendar process waiting check', () => {
       const takenAsWaiting: (readonly string[])[] = [];
       for (let sample = 0; sample < waitingSamples; sample += 1) {
         readings.length = 0;
-        if (waitingOrGone(owned, recordingRead)) takenAsWaiting.push([...readings]);
+        if (waitsForInput(owned, recordingRead)) takenAsWaiting.push([...readings]);
       }
 
       expect(takenAsWaiting).toEqual([]);
@@ -691,19 +931,37 @@ describe('verify-stendar process waiting check', () => {
   it('takes a select wait as input-ready only while the context-switch counts stay stable', () => {
     const waitChannel = 'do_select';
     expect({
-      switchedAfterState: waitingOrGone(
+      switchedAfterState: waitsForInput(
         sampledProcess,
         sleepingProcessReads({ waitChannel, switchAfter: 'stat' }),
       ),
-      switchedAfterWaitChannel: waitingOrGone(
+      switchedAfterWaitChannel: waitsForInput(
         sampledProcess,
         sleepingProcessReads({ waitChannel, switchAfter: 'wchan' }),
       ),
-      stayedAsleep: waitingOrGone(sampledProcess, sleepingProcessReads({ waitChannel })),
+      stayedAsleep: waitsForInput(sampledProcess, sleepingProcessReads({ waitChannel })),
     }).toEqual({ switchedAfterState: false, switchedAfterWaitChannel: false, stayedAsleep: true });
   });
+  it.each([
+    ['its status', 'status', 1],
+    ['its stat', 'stat', 1],
+    ['its wait channel', 'wchan', 1],
+    ['its status again', 'status', 2],
+  ])('takes a process that is gone when it reads %s as not waiting', (_c, file, gone) => {
+    const sleeping = sleepingProcessReads({ waitChannel: 'do_select' });
+    let reads = 0;
+    const seen = waitsForInput(sampledProcess, (path) => {
+      if (path.endsWith(`/${file}`)) reads += 1;
+      return path.endsWith(`/${file}`) && reads === gone ? undefined : sleeping(path);
+    });
+    expect({ seen, reads }).toEqual({ seen: false, reads: gone });
+  });
+  it('takes a process with another start time as not waiting', () => {
+    const another = { ...sampledProcess, startTime: '778' };
+    expect(waitsForInput(another, sleepingProcessReads({ waitChannel: 'do_select' }))).toBe(false);
+  });
   it('rejects timer sleep as an input wait', () => {
-    expect(waitingOrGone(sampledProcess, sleepingProcessReads(timerSleepSample))).toBe(false);
+    expect(waitsForInput(sampledProcess, sleepingProcessReads(timerSleepSample))).toBe(false);
   });
   it('takes an idle process that waits in its event loop as waiting for input', async (context) => {
     requireLane(context, {
@@ -720,7 +978,7 @@ describe('verify-stendar process waiting check', () => {
       await startedLooping(idle);
       const owned = { pid, startTime: processStat(pid)?.startTime ?? '' };
 
-      await expect.poll(() => waitingOrGone(owned), { interval: 5 }).toBe(true);
+      await expect.poll(() => waitsForInput(owned), { interval: 5 }).toBe(true);
     } finally {
       idle.kill('SIGKILL');
     }

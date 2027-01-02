@@ -61,6 +61,7 @@ import {
   type OperationContract,
   type OperationDefinition,
   type OperationGrantEvidence,
+  type DispatcherInvocationRejectionCode,
   type PostHandlerInvocationRejectionCode,
 } from './operation-contract.js';
 export { requireGrantEvidence } from './operation-contract.js';
@@ -904,7 +905,7 @@ const withQueryRequestFields = (result: InvocationDispatchResult): InvocationDis
 
 const reject = (input: {
   readonly trace: TraceCorrelation;
-  readonly code: string;
+  readonly code: DispatcherInvocationRejectionCode;
   readonly path: readonly (string | number)[];
   readonly message: string;
   readonly currentContract?: OperationReference;

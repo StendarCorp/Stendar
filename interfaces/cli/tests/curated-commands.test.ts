@@ -26,7 +26,7 @@ import {
 } from '../src/integration/curated-support.js';
 import type { NotPromise } from '../src/integration/execute.js';
 import { failureEnvelope } from './failure-envelope.js';
-import { runtimeRefusals } from './runtime-refusals.js';
+import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
 import {
   checkWith,
   credentialReceiptCheck,
@@ -161,6 +161,7 @@ const connection = (
   }),
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: () => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

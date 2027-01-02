@@ -218,6 +218,21 @@ export const recordingChanges = async <A>(command: () => Promise<A>): Promise<A>
 
 export const changedEarlierInCommand = (): boolean => changesThisCommand.made > 0;
 
+export const unfitAnswer = (
+  operationId: string,
+  identity: { readonly idempotencyKey: string; readonly callerRequestId: string },
+): InvocationOutcomeUnknown =>
+  new InvocationOutcomeUnknown({
+    answer: new ClientProtocolError({
+      status: 200,
+      code: 'MALFORMED_RESPONSE',
+      message: `the answer to ${operationId} did not match its contract`,
+    }),
+    operationId,
+    idempotencyKey: identity.idempotencyKey,
+    recoverable: false,
+  });
+
 export const lostAnswerOf = (cause: unknown): InvocationOutcomeUnknown | undefined =>
   cause instanceof InvocationOutcomeUnknown ? cause : undefined;
 
@@ -441,6 +456,7 @@ type AgentCredentialStage =
 
 export type LostAnswerAdvice =
   | { readonly kind: 'check-state'; readonly check: string }
+  | { readonly kind: 'emergency-stop'; readonly route: StopRoute }
   | { readonly kind: 'lost-request'; readonly issuesCredential: boolean }
   | { readonly kind: 'lost-action' }
   | { readonly kind: 'lost-enrollment' }
@@ -478,6 +494,23 @@ export const checkState = (words: CommandWords): LostAnswerAdvice => ({
 
 const notShownYet = (record: string, attempt: string): string =>
   `A list without the ${record} does not show that it failed, because Stendar cannot yet show that a lost ${attempt} never arrived.`;
+
+export type StopRoute = 'command' | 'invoke';
+
+export const stopListCheck = {
+  command: 'stendar emergency list',
+  invoke:
+    'stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list',
+} as const satisfies Record<StopRoute, string>;
+
+const stopAgainWhenMissing = {
+  command: 'If the stop is not listed, send the stop again.',
+  invoke:
+    'If the scopeKey of the stop is not listed, send the stop again with the same idempotency key.',
+} as const satisfies Record<StopRoute, string>;
+
+export const uncertainStopStatement = (route: StopRoute): string =>
+  `Stendar does not know whether it recorded this stop, so it may be in force. Check with ${stopListCheck[route]}. If that fails too, run stendar daemon stop, then stendar daemon start, and check again. ${stopAgainWhenMissing[route]} Approved work can start before that.`;
 
 const createdRequestCheck = (input: {
   readonly requestId: string;
@@ -545,6 +578,8 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
   switch (advice.kind) {
     case 'check-state':
       return `Check whether it took effect with: ${advice.check}.`;
+    case 'emergency-stop':
+      return uncertainStopStatement(advice.route);
     case 'lost-request':
       return `${advice.issuesCredential ? 'This command sent no accept, so it issued no credential. ' : ''}It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request for this change, accept or reject that request with: stendar requests decide <request-id> --accept or --reject, and accept only one request for the same change. Do not run the command again while this one may still complete: that creates a second request, and accepting both makes the change twice. ${notShownYet('request', 'request')}`;
     case 'lost-action':

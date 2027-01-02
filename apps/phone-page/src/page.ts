@@ -36,6 +36,7 @@ import {
   type OpenedProposal,
   type PairedView,
   type PasskeyFailure,
+  type StopFailure,
   type Screen,
 } from './view.js';
 
@@ -343,6 +344,7 @@ const decisionFailureOf = (code: PairedPhoneErrorCode): DecisionFailure => {
     case 'unsupported-version':
     case 'unsupported-request':
     case 'passkey-already-registered':
+    case 'nothing-recorded':
     case 'unavailable':
       return 'refused';
   }
@@ -352,6 +354,29 @@ const decisionRefusal = (answer: Answer): DecisionFailure => {
   if (answer.kind === 'unanswered') return 'unanswered';
   const { message } = answer;
   return message.type === 'error' ? decisionFailureOf(message.code) : 'refused';
+};
+
+const stopFailureOf = (answer: Answer): StopFailure => {
+  if (answer.kind === 'unanswered' || answer.message.type !== 'error') return 'unknown';
+  switch (answer.message.code) {
+    case 'nothing-recorded':
+      return 'nothing_recorded';
+    case 'not-found':
+    case 'stale':
+    case 'invalid-request':
+    case 'unsupported-version':
+    case 'unsupported-request':
+      return 'refused';
+    case 'not-allowed':
+    case 'emergency-stop':
+    case 'challenge-rejected':
+    case 'assertion-rejected':
+    case 'clock-uncertain':
+    case 'passkey-missing':
+    case 'passkey-already-registered':
+    case 'unavailable':
+      return 'unknown';
+  }
 };
 
 const registerPasskey = (paired: Paired): void => {
@@ -520,15 +545,14 @@ const stopEverything = (paired: Paired): void => {
       type: 'emergency-stop',
       stopId: newPhoneStopId(),
     });
-    if (answer.kind === 'unanswered') {
-      updatePaired(paired, { stop: { kind: 'failed', reason: 'unanswered' } });
+    if (
+      answer.kind === 'unanswered' ||
+      (answer.message.type !== 'stopped' && answer.message.type !== 'already-stopped')
+    ) {
+      updatePaired(paired, { stop: { kind: 'failed', reason: stopFailureOf(answer) } });
       return;
     }
     const { message } = answer;
-    if (message.type !== 'stopped' && message.type !== 'already-stopped') {
-      updatePaired(paired, { stop: { kind: 'failed', reason: 'refused' } });
-      return;
-    }
     updatePaired(paired, {
       stop:
         message.type === 'stopped'

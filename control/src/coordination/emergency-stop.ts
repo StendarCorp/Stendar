@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import type { ActionId } from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
@@ -23,7 +23,11 @@ import {
   verifiedPrincipalId,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  nothingIsStored,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import { makeStoppedWork } from './stopped-work.js';
 import {
@@ -44,6 +48,11 @@ export interface EmergencyStopInput {
   readonly operationContractDigest: string;
 }
 
+export interface NothingRecorded {
+  readonly kind: 'nothing_recorded';
+  readonly scopeKey: string;
+}
+
 export type EmergencyStopResult =
   | {
       readonly kind: 'stopped';
@@ -60,6 +69,7 @@ export type EmergencyStopResult =
       readonly replayed: true;
     }
   | { readonly kind: 'needs_new_stop'; readonly scopeKey: string }
+  | NothingRecorded
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'unknown' }
   | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' };
@@ -105,6 +115,7 @@ interface RecordedStop {
   readonly restriction: EmergencyRestriction;
 }
 
+type StopRequestStep = Omit<StopStep, 'recordedAt'>;
 type RecognizedStopStep = StopStep & { readonly auditWorkspace: string };
 
 export const PAIRED_PHONE_STOP_CONTRACT = 'paired-phone.emergency-stop.v1' as const;
@@ -112,6 +123,8 @@ export const PAIRED_PHONE_STOP_CONTRACT = 'paired-phone.emergency-stop.v1' as co
 export const PAIRED_PHONE_STOP_CONTRACT_DIGEST = canonicalJsonSha256({
   route: PAIRED_PHONE_STOP_CONTRACT,
 });
+
+export const PAIRED_PHONE_STOP_SCOPE = { kind: 'global' } as const satisfies EmergencyScope;
 
 const unknownStop = { kind: 'unknown' } as const;
 const forbiddenStop = { kind: 'forbidden' } as const;
@@ -224,23 +237,48 @@ const decideOnContext = (
   return stopOnContext(context, { ...step, auditWorkspace }, authority);
 };
 
+export const answeringNothingRecorded =
+  (scope: EmergencyScope) =>
+  <A, R>(
+    program: Effect.Effect<A, StorageTransactionError, R>,
+  ): Effect.Effect<A | NothingRecorded, StorageTransactionError, R> =>
+    program.pipe(
+      Effect.catch((failure) =>
+        nothingIsStored(failure)
+          ? Effect.as(
+              Effect.logWarning(
+                'emergency stop was not recorded; it stopped nothing',
+                Cause.fail(failure),
+              ),
+              { kind: 'nothing_recorded', scopeKey: emergencyScopeKey(scope) } as const,
+            )
+          : Effect.fail(failure),
+      ),
+    );
+
 export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): EmergencyStop => {
   const { resource, access, clock } = dependencies;
   const appendAudit = financialAuditAppender({ resource, access });
   const { endFirstWorkOf } = makeStoppedWork(dependencies);
-  const stop = (
-    step: (recordedAt: string) => StopStep,
-  ): Effect.Effect<EmergencyStopResult, StorageTransactionError> =>
-    Effect.gen(function* () {
-      const decided = yield* resource.write((context) =>
+  const decide = (
+    step: StopRequestStep,
+  ): Effect.Effect<EmergencyStopResult | RecordedStop, StorageTransactionError> =>
+    resource
+      .write((context) =>
         Effect.gen(function* () {
           const now = yield* financialNow(context, { clock, access });
           return yield* Effect.try({
-            try: () => decideOnContext(context, step(now.recordedAt)),
+            try: () => decideOnContext(context, { ...step, recordedAt: now.recordedAt }),
             catch: asStorageError,
           });
         }),
-      );
+      )
+      .pipe(answeringNothingRecorded(step.scope));
+  const stop = (
+    step: StopRequestStep,
+  ): Effect.Effect<EmergencyStopResult, StorageTransactionError> =>
+    Effect.gen(function* () {
+      const decided = yield* decide(step);
       if (decided.kind !== 'recorded') return decided;
       const { restriction } = decided;
       const ended = yield* endFirstWorkOf(restriction.id);
@@ -256,7 +294,7 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
     const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);
     const scope = EmergencyScopeSchema.safeParse(request.scope);
     if (!principal.success || !scope.success) return Effect.succeed(unknownStop);
-    return stop((recordedAt) => ({
+    return stop({
       dependencies,
       appendAudit,
       workspaceId: principal.data.workspaceId,
@@ -266,17 +304,16 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
       request,
       authority: null,
       phone: null,
-      recordedAt,
-    }));
+    });
   };
   const emergencyStopFromPairedPhone: EmergencyStop['emergencyStopFromPairedPhone'] = (request) =>
-    stop((recordedAt) => ({
+    stop({
       dependencies,
       appendAudit,
       workspaceId: DEFAULT_WORKSPACE_ID,
       actorId: request.humanId,
       actor: { principalKind: 'human', principalId: request.humanId },
-      scope: { kind: 'global' },
+      scope: PAIRED_PHONE_STOP_SCOPE,
       request: {
         idempotencyKey: request.idempotencyKey,
         callerRequestId: request.callerRequestId,
@@ -284,7 +321,6 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
       },
       authority: { kind: 'paired_phone', messagingChannelId: request.messagingChannelId },
       phone: { messagingChannelId: request.messagingChannelId, name: request.phoneName },
-      recordedAt,
-    }));
+    });
   return { emergencyStop, emergencyStopFromPairedPhone };
 };

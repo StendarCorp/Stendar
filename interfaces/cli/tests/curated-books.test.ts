@@ -10,6 +10,7 @@ import {
 } from '../src/integration/curated.js';
 import { registerBooksCommands } from '../src/integration/curated-books.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const printedItems = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ items: Schema.Array(Schema.Unknown) })),
@@ -38,6 +39,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
     throw new Error('books commands never sign a decision');
   },
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: () => {
     throw new Error('books commands never prove the session');
   },

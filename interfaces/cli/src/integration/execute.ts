@@ -17,6 +17,7 @@ import {
   type ClientProtocolCredential,
   type InvocationRequest,
   type QueryRequest,
+  type InvocationResult,
   type RecoveryRequest,
   type WaitRequest,
 } from '@stendar/client-protocol';
@@ -59,6 +60,7 @@ import {
   recoversByIdempotencyKey,
 } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
+import { emergencyStopContract } from '@stendar/control/authority/financial-operations';
 import { runtimeInstanceId } from '@stendar/control/resources';
 import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Cause, Effect } from 'effect';
@@ -90,9 +92,12 @@ import {
   type ChangedOperation,
   outcomeUnknownResult,
   outcomeUnknownStatement,
+  stopListCheck,
   type LostAnswerAdvice,
   type LostAnswerReport,
+  uncertainStopStatement,
 } from './outcome-unknown.js';
+import { readStopAnswer } from './stop-answer.js';
 
 export const integrationExitCodes = {
   success: 0,
@@ -579,27 +584,41 @@ const interpret = (
   }
 };
 
+interface Dispatched {
+  readonly result: unknown;
+  readonly report: ResultReport;
+}
+
+const answeredWith = (result: unknown): Dispatched => ({ result, report: reportOfResult(result) });
+
+const invokedWith = (operationId: string, result: InvocationResult): Dispatched =>
+  operationId === emergencyStopContract.operationId
+    ? { result, report: reportOfStop(result) }
+    : answeredWith(result);
+
 const settleDispatch = (
   endpoint: LocatedEndpoint,
   credential: ClientProtocolCredential,
   command: Dispatch,
   settlement: StateChangeSettlement<InvocationOutcomeUnknown>,
-): Promise<StateChange<unknown, InvocationOutcomeUnknown>> =>
-  settleStateChange((): Promise<unknown> => {
+): Promise<StateChange<Dispatched, InvocationOutcomeUnknown>> =>
+  settleStateChange(async (): Promise<Dispatched> => {
     const client = openInstallationClient(endpoint, credential);
     switch (command.kind) {
       case 'capabilities':
-        return client.capabilities();
+        return answeredWith(await client.capabilities());
       case 'describe':
-        return client.describe(command.operationId);
-      case 'invoke':
-        return client.invoke(command.request);
+        return answeredWith(await client.describe(command.operationId));
+      case 'invoke': {
+        const { operationId } = command.request.operation;
+        return invokedWith(operationId, await client.invoke(command.request));
+      }
       case 'query':
-        return client.query(command.request);
+        return answeredWith(await client.query(command.request));
       case 'recover':
-        return client.recover(command.request);
+        return answeredWith(await client.recover(command.request));
       case 'wait':
-        return client.wait(command.request);
+        return answeredWith(await client.wait(command.request));
     }
   }, settlement);
 
@@ -730,34 +749,75 @@ export const completeHumanAuthentication = (input: {
     return session;
   });
 
+interface ResultReport {
+  readonly message: string;
+  readonly exitCode: number;
+}
+
+const reportOfResult = (result: unknown): ResultReport => {
+  const answer = isRecord(result) ? result : {};
+  if (answer.kind === 'invocation-rejected') {
+    const code = typeof answer.code === 'string' ? answer.code : 'REJECTED';
+    return { message: `Rejected ${code}.`, exitCode: integrationExitCodes.rejection };
+  }
+  const disclosureFailure = DisclosureFailureSchema.safeParse(result);
+  if (disclosureFailure.success) {
+    return {
+      message: `Disclosure failed. Run: stendar diagnostics show ${posixWord(disclosureFailure.data.diagnosticReference)}`,
+      exitCode: integrationExitCodes.rejection,
+    };
+  }
+  const kind = typeof answer.kind === 'string' ? answer.kind : 'result';
+  return { message: `Accepted ${kind}.`, exitCode: integrationExitCodes.success };
+};
+
+const reportOfStop = (result: InvocationResult): ResultReport => {
+  const answer = readStopAnswer(result);
+  const refused = (message: string) => ({ message, exitCode: integrationExitCodes.rejection });
+  switch (answer.kind) {
+    case 'refused':
+      return refused(`Rejected ${answer.code}. This call stopped nothing.`);
+    case 'unclear': {
+      const uncertain = uncertainStopStatement('invoke');
+      return {
+        message:
+          answer.reply === null
+            ? uncertain
+            : `${reportOfResult(answer.reply).message}\n${uncertain}`,
+        exitCode: integrationExitCodes.outcomeUnknown,
+      };
+    }
+    case 'answered':
+      switch (answer.stop.kind) {
+        case 'stopped':
+          return reportOfResult(result);
+        case 'nothing_recorded':
+          return refused(
+            `Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotency key can have recorded one. Check with ${stopListCheck.invoke}. Try again with the same idempotency key. If it keeps failing, run stendar daemon stop to keep everything from starting, and cancel open orders at the exchange.`,
+          );
+        case 'needs_new_stop':
+          return refused(
+            'Refused needs_new_stop. This call stopped nothing. Send the stop with a new idempotency key.',
+          );
+        case 'forbidden':
+        case 'unknown':
+        case 'rejected':
+          return refused(`Refused ${answer.stop.kind}. This call stopped nothing.`);
+      }
+  }
+};
+
 const publish = (input: {
   readonly runtime: IntegrationRuntime;
   readonly requestId: string;
   readonly idempotencyKey: string | undefined;
-  readonly result: unknown;
+  readonly dispatched: Dispatched;
 }): number => {
-  writeEnvelope(input);
-  const rejectedResult = isRecord(input.result) && input.result.kind === 'invocation-rejected';
-  if (rejectedResult) {
-    const code = typeof input.result.code === 'string' ? input.result.code : 'REJECTED';
-    writeLine(input.runtime.stderr, `Rejected ${code}.`);
-    input.runtime.setExitCode(integrationExitCodes.rejection);
-    return integrationExitCodes.rejection;
-  }
-  const disclosureFailure = DisclosureFailureSchema.safeParse(input.result);
-  if (disclosureFailure.success) {
-    writeLine(
-      input.runtime.stderr,
-      `Disclosure failed. Run: stendar diagnostics show ${posixWord(disclosureFailure.data.diagnosticReference)}`,
-    );
-    input.runtime.setExitCode(integrationExitCodes.rejection);
-    return integrationExitCodes.rejection;
-  }
-  const kind =
-    isRecord(input.result) && typeof input.result.kind === 'string' ? input.result.kind : 'result';
-  writeLine(input.runtime.stderr, `Accepted ${kind}.`);
-  input.runtime.setExitCode(integrationExitCodes.success);
-  return integrationExitCodes.success;
+  const { result, report } = input.dispatched;
+  writeEnvelope({ ...input, result });
+  writeLine(input.runtime.stderr, report.message);
+  input.runtime.setExitCode(report.exitCode);
+  return report.exitCode;
 };
 
 export const reportOutcomeUnknownFailure = (
@@ -1044,7 +1104,7 @@ const continueWithSecret = (input: {
             runtime: input.runtime,
             requestId: input.requestId,
             idempotencyKey: idempotencyKeyOf(input.prepared.command),
-            result: unknownOperationRejection(input.requestId),
+            dispatched: invokedWith(operationId, unknownOperationRejection(input.requestId)),
           });
         }
         changed =
@@ -1060,10 +1120,10 @@ const continueWithSecret = (input: {
             : input.dispatchCommand.request,
         requestId: input.requestId,
       });
-      const lostCheck = (operationId: string): LostAnswerAdvice => ({
-        kind: 'raw-operation',
-        operationId,
-      });
+      const lostCheck = (operationId: string): LostAnswerAdvice =>
+        operationId === emergencyStopContract.operationId
+          ? { kind: 'emergency-stop', route: 'invoke' }
+          : { kind: 'raw-operation', operationId };
       const recoverLogin = input.prepared.login ? ('--login' as const) : ('credential' as const);
       const changing = changed;
       const sent =
@@ -1086,17 +1146,17 @@ const continueWithSecret = (input: {
         catch: (cause) => cause,
       });
       return yield* matchStateChange<
-        unknown,
+        Dispatched,
         InvocationOutcomeUnknown,
         Effect.Effect<number, unknown>
       >(dispatched, {
-        succeeded: (result) =>
+        succeeded: (answer) =>
           Effect.succeed(
             publish({
               runtime: input.runtime,
               requestId: input.requestId,
               idempotencyKey: idempotencyKeyOf(input.prepared.command),
-              result,
+              dispatched: answer,
             }),
           ),
         refused: (refusal) => Effect.fail(refusal),

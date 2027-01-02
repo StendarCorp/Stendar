@@ -64,6 +64,14 @@ function unbound(node: Node, sourceCode: SourceCode): boolean {
   return node.type === 'Identifier' && (binding(node, sourceCode)?.defs.length ?? 0) === 0;
 }
 
+function typeOnlyExport(node: NodeOf<'ExportNamedDeclaration'>): boolean {
+  return (
+    node.exportKind === 'type' ||
+    (node.specifiers.length > 0 &&
+      node.specifiers.every((specifier) => specifier.exportKind === 'type'))
+  );
+}
+
 function typeOnlyImport(node: NodeOf<'ImportDeclaration'>): boolean {
   return (
     node.importKind === 'type' ||
@@ -132,6 +140,14 @@ const plugin: Plugin = {
           ImportDeclaration(node) {
             if (timerModules.has(node.source.value) && !typeOnlyImport(node))
               report(node, `an import from ${node.source.value}`);
+          },
+          ExportNamedDeclaration(node) {
+            if (timerModules.has(node.source?.value) && !typeOnlyExport(node))
+              report(node, `an export from ${node.source?.value}`);
+          },
+          ExportAllDeclaration(node) {
+            if (node.exportKind !== 'type' && timerModules.has(node.source.value))
+              report(node, `an export from ${node.source.value}`);
           },
           ImportExpression(node) {
             if (node.source.type === 'Literal' && timerModules.has(node.source.value))

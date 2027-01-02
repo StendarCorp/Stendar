@@ -171,6 +171,7 @@ export const PAIRED_PHONE_ERROR_CODES = [
   'challenge-rejected',
   'assertion-rejected',
   'clock-uncertain',
+  'nothing-recorded',
   'unavailable',
 ] as const;
 export type PairedPhoneErrorCode = (typeof PAIRED_PHONE_ERROR_CODES)[number];

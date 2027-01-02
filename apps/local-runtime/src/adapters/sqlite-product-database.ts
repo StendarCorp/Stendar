@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { Effect, Semaphore } from 'effect';
@@ -18,6 +19,7 @@ import {
   StorageOpenError,
   StorageSettingError,
   StorageTransactionError,
+  statingWhatIsStored,
   storageTransactionError as transactionError,
   StoredRow,
   StoredRows,
@@ -340,8 +342,24 @@ const makeResource = (
     operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
   ) => {
     const queryOnly = mode === 'read';
-    const acquire = storageFailure(() => {
+    const start = queryOnly ? null : `transaction_start_${randomBytes(16).toString('hex')}`;
+    const storedBeforeRollback = () => {
+      if (start === null) return 'nothing';
+      try {
+        database.exec(`ROLLBACK TO ${start}`);
+        return 'nothing';
+      } catch {
+        return 'unknown';
+      }
+    };
+    const begin = storageFailure(() => {
       database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+      try {
+        if (start !== null) database.exec(`SAVEPOINT ${start}`);
+      } catch (cause) {
+        database.exec('ROLLBACK');
+        throw cause;
+      }
       const context = makeContext();
       const access = makeTransactionAccess(database);
       readAccess.set(context, {
@@ -353,6 +371,12 @@ const makeResource = (
       }
       return context;
     }, transactionError);
+    const acquire = Effect.suspend(() =>
+      Effect.mapError(
+        begin,
+        statingWhatIsStored(database.open && !database.inTransaction ? 'nothing' : 'unknown'),
+      ),
+    );
     const cleanup = (context: TransactionContext) =>
       Effect.sync(() => {
         readAccess.delete(context);
@@ -382,7 +406,11 @@ const makeResource = (
           {
             onFailure: (operationFailure) =>
               Effect.matchEffect(
-                storageFailure(() => database.exec('ROLLBACK'), transactionError),
+                storageFailure(() => {
+                  const stored = storedBeforeRollback();
+                  database.exec('ROLLBACK');
+                  return stored;
+                }, transactionError),
                 {
                   onFailure: (finalizationFailure) =>
                     Effect.matchEffect(invalidateConnection(), {
@@ -408,7 +436,11 @@ const makeResource = (
                           }),
                         ),
                     }),
-                  onSuccess: () => Effect.failCause(operationFailure),
+                  onSuccess: (stored) =>
+                    Effect.mapError(
+                      Effect.failCause(operationFailure),
+                      statingWhatIsStored(stored),
+                    ),
                 },
               ).pipe(Effect.ensuring(cleanup(context))),
             onSuccess: (value) =>

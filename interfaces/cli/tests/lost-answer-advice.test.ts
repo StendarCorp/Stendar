@@ -12,6 +12,10 @@ const requestId = `ccr_${'a'.repeat(32)}`;
 
 const everyAdvice = {
   'check-state': [{ kind: 'check-state', check: 'stendar emergency list' }],
+  'emergency-stop': [
+    { kind: 'emergency-stop', route: 'command' },
+    { kind: 'emergency-stop', route: 'invoke' },
+  ],
   'lost-request': [
     { kind: 'lost-request', issuesCredential: false },
     { kind: 'lost-request', issuesCredential: true },
@@ -69,6 +73,7 @@ const everyAdvice = {
 } as const satisfies { readonly [K in LostAnswerAdvice['kind']]: readonly LostAnswerAdvice[] };
 
 const repeatedByDesign: ReadonlySet<LostAnswerAdvice['kind']> = new Set([
+  'emergency-stop',
   'repeat',
   'setup',
   'recovery-attempt',

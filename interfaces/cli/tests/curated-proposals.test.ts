@@ -23,6 +23,7 @@ import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js'
 import { LookupFailed } from '../src/integration/outcome-unknown.js';
 import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const actionId = `act_${'a'.repeat(32)}`;
 const otherActionId = `act_${'b'.repeat(32)}`;
@@ -168,6 +169,7 @@ const connection = (
     return 'decision-signature';
   },
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, payload, requestId) => {
     const payloadDigest = createHash('sha256').update(payload).digest('hex');
     proofs.push({ methodId, payloadDigest, requestId });

@@ -34,7 +34,7 @@ import {
   requestedByAgentRow,
   requestedByAgentRows,
 } from './request-requester-fixture.js';
-import { runtimeRefusals } from './runtime-refusals.js';
+import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
 
 const bindingId = `con_${'b'.repeat(32)}`;
 const requestId = `ccr_${'a'.repeat(32)}`;
@@ -102,6 +102,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
   },
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

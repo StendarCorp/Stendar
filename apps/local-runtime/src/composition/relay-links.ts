@@ -42,6 +42,7 @@ import type {
 import type {
   PairedPhoneDecisionPrograms,
   PhoneRefusal,
+  PhoneStopRefusal,
 } from '@stendar/control/coordination/paired-phone-decision';
 import type { HumanId } from '@stendar/control/identity';
 import {
@@ -387,6 +388,17 @@ const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
       return 'challenge-rejected';
     case 'clock_uncertain':
       return 'clock-uncertain';
+  }
+};
+
+const stopRefusalCode = (refusal: PhoneStopRefusal): PairedPhoneErrorCode => {
+  switch (refusal) {
+    case 'relay_disabled':
+    case 'nothing_recorded':
+      return 'nothing-recorded';
+    case 'not_found':
+    case 'stale':
+      return refusalCode(refusal);
   }
 };
 
@@ -863,7 +875,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
                 }
               : stopped.kind === 'already_stopped'
                 ? { version: PAIRED_PHONE_PROTOCOL_VERSION, type: 'already-stopped', requestId }
-                : errorMessage(requestId, refusalCode(stopped.kind)),
+                : errorMessage(requestId, stopRefusalCode(stopped.kind)),
         );
     }
   };

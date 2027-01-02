@@ -11,6 +11,7 @@ import { agentCardApprovalsSetContract } from '@stendar/control/authority/financ
 import { registerAgentCardApprovalsCommands } from '../src/integration/agent-card-approvals.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const credentialId = `ncr_${'a'.repeat(32)}`;
 const otherCredentialId = `ncr_${'b'.repeat(32)}`;
@@ -38,6 +39,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
     throw new Error('card approval settings never sign a decision');
   },
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: () => {
     throw new Error('card approval settings never prove a session method');
   },

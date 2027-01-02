@@ -162,6 +162,15 @@ describe('commands that Stendar tells a person to run', () => {
       'The stendar emergency list command accepts --everything.',
       'stendar emergency list has no option --everything',
     ],
+    [
+      'Check with stendar query authority.emergency.list, or log in.',
+      'stendar query needs --contract-digest',
+    ],
+    [
+      'Check the list with `stendar query authority.emergency.list --contract-digest <digest>`.',
+      'stendar query needs --contract-version',
+    ],
+    ['Run `stendar invoke exchange.plan --input <json>`.', 'stendar invoke needs --input-digest'],
   ])('rejects %s', async (text, problem) => {
     expect(await problemsOf(text)).toContain(problem);
   });
@@ -186,6 +195,9 @@ describe('commands that Stendar tells a person to run', () => {
     'Run sudo stendar \u0001 --system again when it finishes.',
     'The `stendar local mcp` commands report that `stendar mcp setup` replaced them.',
     'Run `stendar wait <recordType>:<recordId> --after <version> --for <duration>`.',
+    'Check with stendar query authority.emergency.list --contract-version <version> --contract-digest <digest>, or log in.',
+    '`stendar invoke` and `stendar query` print the reference.',
+    'An agent stops itself with `stendar invoke authority.emergency.stop`.',
   ])('accepts %s', async (text) => {
     expect(await problemsOf(text)).toEqual([]);
   });

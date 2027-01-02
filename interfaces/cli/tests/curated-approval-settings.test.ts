@@ -10,6 +10,7 @@ import {
 import { registerApprovalSettingsCommands } from '../src/integration/curated-approval-settings.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const capture = () => {
   let value = '';
@@ -34,6 +35,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
     throw new Error('approval settings never sign a decision');
   },
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: () => {
     throw new Error('approval settings never prove a session method');
   },

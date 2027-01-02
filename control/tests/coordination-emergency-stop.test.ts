@@ -54,7 +54,6 @@ import {
   selfScope,
   stopInput,
   stop,
-  attemptStop,
   startWorker,
   pendingAction,
   installGlobalRoute,
@@ -251,10 +250,7 @@ const durableState = async (harness: FinancialHarness) => ({
   ),
 });
 
-const unreadableStop = {
-  _tag: 'Failure',
-  failure: { cause: { _tag: 'EmergencyStoredFactError', fact: 'restriction' } },
-};
+const nothingRecorded = (scopeKey: string) => ({ kind: 'nothing_recorded', scopeKey });
 
 const newestFirst = (actions: readonly ActionRow[]): string[] =>
   actions.map(({ record }) => record.id).toReversed();
@@ -830,8 +826,8 @@ describe('emergency stop transition', () => {
           expect(
             await stop(harness, stopInput(human, { kind: 'connector', bindingId: venueA }, key)),
           ).toStrictEqual({ kind: 'rejected', reason: 'idempotency-mismatch' });
-          expect(await attemptStop(harness, stopInput(human, globalScope, key))).toMatchObject(
-            unreadableStop,
+          expect(await stop(harness, stopInput(human, globalScope, key))).toStrictEqual(
+            nothingRecorded('global'),
           );
         }
 
@@ -986,7 +982,7 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('fails and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
+  it('answers that nothing is recorded and writes nothing when a repeated stop finds a recorded stop whose stored intent does not match its scope', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
@@ -997,9 +993,9 @@ describe('emergency stop transition', () => {
       );
       const before = await durableState(harness);
 
-      const result = await attemptStop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      const result = await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
 
-      expect(result).toMatchObject(unreadableStop);
+      expect(result).toStrictEqual(nothingRecorded('global'));
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });
@@ -1026,7 +1022,7 @@ describe('emergency stop transition', () => {
     });
   });
 
-  it('fails a self stop with a storage error and writes no restriction, cancellation, or audit record when the identity lookup fails', async () => {
+  it('answers that a self stop is not recorded and writes no restriction, cancellation, or audit record when the identity lookup fails', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await pendingAction(harness);
@@ -1035,10 +1031,9 @@ describe('emergency stop transition', () => {
       );
       const before = await durableState(harness);
 
-      const result = await attemptStop(harness, stopInput(human, selfScope('agent-1'), 'k-1'));
+      const result = await stop(harness, stopInput(human, selfScope('agent-1'), 'k-1'));
 
-      if (result._tag !== 'Failure') throw new Error('expected the stop to fail');
-      expect(result.failure).toBeInstanceOf(StorageTransactionError);
+      expect(result).toStrictEqual(nothingRecorded('self:agent:agent-1'));
       expect(await durableState(harness)).toStrictEqual(before);
     });
   });
