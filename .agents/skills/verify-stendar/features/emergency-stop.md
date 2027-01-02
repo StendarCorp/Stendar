@@ -35,7 +35,9 @@ stendar emergency resume --scope self:agent:<principal-id>
 stendar emergency list
 stendar proposals list
 stendar emergency revoke-authority --capability resume --scope self:agent:<principal-id>
+stendar emergency resume --scope self:agent:<principal-id>
 stendar emergency authority --capability stop --scope global
+stendar emergency stop --scope global
 stendar emergency list
 stendar audit read --limit 50 --cursor <nextCursor>
 stendar audit verify

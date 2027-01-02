@@ -55,6 +55,6 @@ Focused tests in [owner-credential-associations.test.ts](../../../../control/tes
 
 ## Gotchas
 
-`stendar owner associations add` needs a login from the last two minutes. The CLI logs in for each command, so run it on its own, not after a long wait in the same session.
+`stendar owner associations add` needs a login from the last two minutes. The CLI logs in for each command, so an earlier login in the same shell does not count.
 
 Do not inspect SQLite directly as the proof. Use the audit reads and the association list.

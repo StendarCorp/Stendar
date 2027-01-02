@@ -56,7 +56,7 @@ Evidence:
 
 ## Gotchas
 
-`requests decide --accept` of a credential scope change confirms only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it. `--reject` still runs without a terminal.
+`requests decide --accept` of a credential scope change confirms only at a terminal, so the scenario declares `terminal: 'pseudo-terminal'`. Without util-linux `script`, the runner fails the scenario instead of running it. `--reject` asks for no confirmation, so it runs without a terminal when `--automation` lets the login passphrase come from stdin or a descriptor.
 
 This feature proves authority over credential scope changes. It does not prove desktop approval dialogs or human-presence checks.
 

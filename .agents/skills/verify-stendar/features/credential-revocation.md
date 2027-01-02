@@ -47,10 +47,10 @@ Evidence:
 
 ## Gotchas
 
-The plaintext credential secret must stay out of evidence. The helper records command status, stdout, and stderr. The runner redacts secrets before a run can pass.
+The plaintext credential secret must stay out of evidence. The helper records command status, stdout, and stderr. The runner fails a run whose evidence or daemon log holds a generated secret, then redacts the evidence.
 
 Do not pass the daemon token as the agent credential. The secret comes from descriptor 3.
 
 Restart must target the runner-owned daemon on this run's scratch state. Do not reuse the user's local-runtime or a start-script watcher.
 
-The production path cannot reach a daemon with no enrolled human, because every production-entry daemon is created through `stendar setup`. So the proof that the feature fails with `identity.enrollment.begin reported <state>` lives in two places: the verify-stendar unit suite, and an integration case against a verification-entry daemon, which is admitted through a descriptor without setup.
+This scenario cannot reach a daemon with no enrolled human, because the runner creates its daemon through `stendar setup`. So the proof that the feature fails with `identity.enrollment.begin reported <state>` lives in two places: the verify-stendar unit suite, and an integration case against a verification-entry daemon, which is admitted through a descriptor without setup.

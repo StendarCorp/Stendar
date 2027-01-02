@@ -87,7 +87,7 @@ A user's connection leaves out `--rail`, which defaults to the same `live_rail`.
 
 ## Driving it with the verification helper
 
-The scenario launches the production daemon entry on fresh ordinary state, inside a private mount namespace where `api.coinbase.com` and `api.exchange.coinbase.com` resolve to a fake Coinbase exchange on port 443 of a loopback address the run picks inside `127.0.0.0/8`. The runner mints that exchange's certificate for both hosts and hands the daemon the run's CA in `NODE_EXTRA_CA_CERTS`, so the daemon's own HTTPS transport, its JWT signing, and the live rail carry every request. [Scenarios against a fake Coinbase exchange](../SKILL.md#scenarios-against-a-fake-coinbase-exchange) owns that launch. Outside continuous integration the run takes the root that launch needs only when it sets `STENDAR_VERIFY_ALLOW_SUDO=1`, and this scenario fails naming that variable otherwise. The exchange answers from the Coinbase protocol fixture, which the runner configures in `exchange.json` beside its state.
+The scenario launches the production daemon entry on fresh ordinary state, inside a private mount namespace where `api.coinbase.com` and `api.exchange.coinbase.com` resolve to a fake Coinbase exchange on port 443 of a loopback address the run picks inside `127.0.0.0/8`. The runner mints that exchange's certificate for both hosts and hands the daemon the run's CA in `NODE_EXTRA_CA_CERTS`, so the daemon's own HTTPS transport, its JWT signing, and the live rail carry every request. [Scenarios against a fake Coinbase exchange](../SKILL.md#scenarios-against-a-fake-coinbase-exchange) owns that launch. Outside continuous integration, a run that is not already root takes the root that launch needs only when it sets `STENDAR_VERIFY_ALLOW_SUDO=1`, and this scenario fails naming that variable otherwise. The exchange answers from the Coinbase protocol fixture, which the runner configures in `exchange.json` beside its state.
 
 The fixture serves portfolio `4f1c8a27-6d3e-4b95-a0c2-7e8d9b1f3a56` of type `DEFAULT` with view and trade permissions and no transfer permission. It holds 10000 USD and no BTC. `BTC-USD` has base increment and minimum 0.00000001, quote increment 0.01, price increment 1, a 59990 bid and a 60010 ask. The price increment differs from the quote increment so that a worst price rounded to the wrong step fails the scenario. The taker fee rate is 0.006. The first created order fills 0.001 at 60010 with commission 0.36006. The second fills 0.001 at 59990 with commission 0.35994.
 
@@ -139,7 +139,7 @@ Evidence:
 - `market-15-disabled-proposal.json`
 - `market-16-audit-final.json`
 
-The evidence records command output, the agent's MCP tool results, and the fixture's order rows, never the key, the key name, the agent credential, or a JWT. The `enable-live` and approval evidence records the exit status and stdout, not the terminal transcript.
+The evidence records command output, the agent's MCP tool results, and the fixture's order rows, never the key, the key name, the agent credential, or a JWT. The `enable-live` evidence records the exit status and stdout, not the terminal transcript. The approval evidence also records the redacted terminal transcript, as `stderr`.
 
 ## Gotchas
 

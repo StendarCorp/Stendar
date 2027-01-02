@@ -11,7 +11,7 @@ The scenario follows the Quick start page in `docs/src/content/docs/getting-star
 - `stendar daemon stop`, then `stendar daemon start` with the unlock passphrase at a terminal
 - `stendar mcp setup claude-code` with the login passphrase at a terminal, run again while the daemon reports `CLOCK_UNCERTAIN`, which adds the `stendar` entry through `claude mcp add`
 - `stendar doctor` with the login passphrase at a terminal
-- No passphrase in any output or daemon log
+- No passphrase in command output or a daemon log
 
 ## How to get to it (user POV)
 
@@ -43,7 +43,7 @@ The feature passes when:
 - `stendar daemon stop` exits 0, `stendar daemon start` exits 0 and reports `started`, and `stendar daemon status` reports `"runState":"running"`.
 - `stendar mcp setup claude-code` exits 0, writes `~/.config/stendar/agent-credentials/claude-code.credential` with mode 0600, and reports `clientConfig` `written` and `added` through the stand-in `claude`. The stand-in ran once, as `claude mcp add --scope user stendar -- ~/.local/bin/stendar-mcp-stdio --credential claude-code`, and `~/.claude.json` holds that `stendar` entry.
 - `stendar doctor` exits 0 and reports the `running`, `enrolled`, and `clock_trusted` causes.
-- No command output or daemon log contains the login passphrase or the unlock passphrase.
+- No daemon log, no output of a command run without a terminal and no standard output of a command run at one contains the login passphrase or the unlock passphrase. The scenario does not scan the terminal transcripts.
 
 Evidence:
 
@@ -58,7 +58,7 @@ Evidence:
 
 For the migration and release checks, see [persistence and release coverage](README.md#persistence-and-release-coverage).
 
-Right after a daemon start, the daemon confirms its clock, and a command that logs in reports `CLOCK_UNCERTAIN` with the seconds to wait. The page tells the user to run the command again, and the scenario does the same for up to five minutes.
+After a reboot, or when the system clock changed while the daemon was stopped, the daemon confirms its clock again. Until then, a command that logs in reports `CLOCK_UNCERTAIN` with the seconds to wait, except `stendar doctor`, which reports `login_refused`. The page tells the user to run the command again, and the scenario repeats `stendar mcp setup claude-code` for up to five minutes. A restart on the same boot, like the one in this scenario, normally keeps the confirmed clock.
 
 The scenario stops at the first step that fails, because each step needs the one before it. It stops the daemon in its home even when a step fails.
 
