@@ -727,7 +727,7 @@
                 "reason": "connects to its own listener on this machine to test it, and sends no request"
               },
               {
-                "path": "harness/client-protocol/src/index.ts",
+                "path": "harness/client-wire/src/transport.ts",
                 "declaration": "createPinnedLocalIpcClientProtocolTransport",
                 "reason": "connects to the daemon on this machine and compares the public key of the installation"
               }
