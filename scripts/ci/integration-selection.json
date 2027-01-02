@@ -25,6 +25,8 @@
       "tests/integration/emergency-stop-answers.test.ts",
       "tests/integration/log-redaction-secret-shapes.test.ts",
       "tests/integration/mcp-setup-default-scopes.test.ts",
+      "tests/integration/operation-client-daemon.test.ts",
+      "tests/integration/operation-client-index.test.ts",
       "tests/integration/operation-id-published.test.ts",
       "tests/integration/publish-hardening.test.ts",
       "tests/integration/release-tarball.test.ts",
