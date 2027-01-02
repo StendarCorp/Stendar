@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { webRequest } from '@stendar/control/resources/web-request';
 import { STENDAR_OPERATED_RELAY_URL } from '@stendar/control/authority/messaging';
 
 import {
@@ -28,9 +29,9 @@ for (const file of ['llms.txt', ...mirrors]) {
   const url = new URL(file.replaceAll('\\', '/'), 'https://docs.stendar.com/');
   const local = readFileSync(join(site, file), 'utf8');
   try {
-    const response = await fetch(url, {
-      redirect: 'error',
-      cache: 'no-store',
+    const response = await webRequest(url, {
+      maximumBytes: 4 * 1024 * 1024,
+      headers: { 'cache-control': 'no-cache', pragma: 'no-cache' },
       signal: AbortSignal.timeout(15_000),
     });
     if (response.status !== 200) throw new Error(`HTTP ${response.status}`);

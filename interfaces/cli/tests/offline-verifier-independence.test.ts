@@ -45,6 +45,7 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/resources/process-signal',
   '@stendar/control/resources/state-file',
   '@stendar/control/resources/termination',
+  '@stendar/control/resources/web-request',
 ]);
 
 const sourceControlImports = () => {

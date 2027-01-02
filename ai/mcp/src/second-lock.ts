@@ -1,6 +1,7 @@
 import { createPublicKey, verify, type KeyObject } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { CloudflareAccessTarget } from '@stendar/control/lifecycle';
+import { webRequest } from '@stendar/control/resources/web-request';
 
 export type SecondLockCheck = 'accepted' | 'denied' | 'unavailable';
 
@@ -127,26 +128,13 @@ const parseSigningKeys = (document: unknown): ReadonlyMap<string, KeyObject> => 
 };
 
 const fetchSigningKeysDocument = async (url: string): Promise<unknown> => {
-  const response = await fetch(url, {
-    redirect: 'error',
+  const response = await webRequest(url, {
+    maximumBytes: MAXIMUM_KEYS_BYTES,
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(KEY_FETCH_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`${url} answered ${String(response.status)}`);
-  const tooLarge = () =>
-    new Error(`${url} answered with more than ${String(MAXIMUM_KEYS_BYTES)} bytes`);
-  if (Number(response.headers.get('content-length') ?? '0') > MAXIMUM_KEYS_BYTES) {
-    await response.body?.cancel();
-    throw tooLarge();
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for await (const chunk of response.body ?? []) {
-    total += chunk.byteLength;
-    if (total > MAXIMUM_KEYS_BYTES) throw tooLarge();
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return response.json();
 };
 
 export interface CloudflareAccessLockOptions {

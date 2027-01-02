@@ -27,7 +27,10 @@ const messageBytes = (data: RawData): Buffer =>
 
 export const webSocketRelayTransport: RelayTransport = {
   connect: (url, events) => {
-    const socket = new WebSocket(url, { maxPayload: MAX_FRAME_BYTES });
+    const socket = new WebSocket(url, {
+      maxPayload: MAX_FRAME_BYTES,
+      rejectUnauthorized: true,
+    });
     socket.binaryType = 'nodebuffer';
     socket.on('open', () => {
       events.onOpen();

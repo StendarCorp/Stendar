@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
   PHONE_PAGE_FILE_NAMES,
+  isLoopbackHost,
   phonePageListing,
   relayPageUrl,
   type PhonePageFileName,
 } from '@stendar/control/contracts';
+import { webRequest, WebResponseTooLarge } from '@stendar/control/resources/web-request';
 import type { ExpectedPhonePage } from './release-stamp.js';
 
 export const PHONE_PAGE_FILE_BYTE_LIMIT = 4 * 1024 * 1024;
@@ -54,48 +56,23 @@ export const checkPhonePage = async (input: {
     : { kind: 'changed', page, expected: input.expected.sha256, served };
 };
 
-const boundedBody = async (response: Response): Promise<PageFileRead> => {
-  const reader = response.body?.getReader();
-  if (reader === undefined) return { kind: 'read', bytes: new Uint8Array() };
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    size += chunk.value.byteLength;
-    if (size > PHONE_PAGE_FILE_BYTE_LIMIT) {
-      await reader.cancel();
-      return { kind: 'failed', reason: 'too_large' };
-    }
-    chunks.push(chunk.value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { kind: 'read', bytes };
-};
-
 const requestPageFile = async (url: URL): Promise<PageFileRead> => {
-  const response = await fetch(url, {
-    redirect: 'error',
-    cache: 'no-store',
-    credentials: 'omit',
+  const response = await webRequest(url, {
+    maximumBytes: PHONE_PAGE_FILE_BYTE_LIMIT,
+    headers: { 'cache-control': 'no-cache', pragma: 'no-cache' },
+    allowHttp: isLoopbackHost(url.hostname),
     signal: AbortSignal.timeout(PHONE_PAGE_FETCH_MILLISECONDS),
   });
-  if (!response.ok) {
-    await response.body?.cancel();
-    return { kind: 'failed', reason: `status_${response.status}` };
-  }
-  return boundedBody(response);
+  return response.ok
+    ? { kind: 'read', bytes: await response.bytes() }
+    : { kind: 'failed', reason: `status_${response.status}` };
 };
 
 export const fetchPageFile: PageFileFetch = async (url) => {
   try {
     return await requestPageFile(url);
   } catch (cause) {
+    if (cause instanceof WebResponseTooLarge) return { kind: 'failed', reason: 'too_large' };
     if (cause instanceof Error) return { kind: 'failed', reason: cause.name };
     throw cause;
   }
