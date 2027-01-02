@@ -41,6 +41,7 @@ import { localWork } from './local-work.js';
 import {
   advising,
   InvocationOutcomeUnknown,
+  knowing,
   lostAnswerOf,
   outcomeUnknownStatement,
   type KnownFacts,
@@ -635,6 +636,59 @@ export interface IssuedAgentCredential {
   readonly directorySync: DirectorySync;
 }
 
+const deliverIssuedCredential = ({
+  issuance,
+  runtime,
+  store,
+  previous,
+  finish,
+  credentialId,
+  expiresAt,
+}: {
+  readonly issuance: AgentIssuance;
+  readonly runtime: AgentIssuanceRuntime;
+  readonly store: CredentialStore;
+  readonly previous: PreviousFile;
+  readonly finish: (issued: IssuedAgentCredential) => Effect.Effect<number, unknown>;
+  readonly credentialId: string;
+  readonly expiresAt: string;
+}): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const { connection } = runtime;
+    const secret = secretFor(yield* revealIssuanceSecret(connection, credentialId), credentialId);
+    if (secret === undefined) {
+      return failure(runtime, {
+        result: { kind: 'credential-reveal-failed', credentialId },
+        message: `The credential secret could not be revealed and no file was written. Revoke the credential with: stendar credential revoke ${posixWord(credentialId)}`,
+        exitCode: integrationExitCodes.protocolError,
+      });
+    }
+    const written = yield* localWork('Writing the credential file', () => store.write(secret));
+    if (written.kind === 'unwritable') {
+      const revoked = yield* revoke(connection, credentialId);
+      return fileUnwritable(
+        runtime,
+        issuance.credentialFile.path,
+        written.message,
+        revoked.kind === 'revoked'
+          ? 'The new credential was revoked, and the old file is unchanged.'
+          : revoked.kind === 'revoke-unknown'
+            ? `The old file is unchanged. ${revokeMayStillComplete(revoked, credentialId)}`
+            : `The old file is unchanged. Revoke the new credential with: stendar credential revoke ${posixWord(credentialId)}`,
+      );
+    }
+    const replacement = yield* replaceCredentials(connection, issuance, {
+      previous,
+      issued: credentialId,
+    });
+    return yield* finish({
+      credentialId,
+      expiresAt,
+      ...replacement,
+      directorySync: written.directorySync,
+    });
+  });
+
 const issueUnderLock = (
   issuance: AgentIssuance,
   runtime: AgentIssuanceRuntime,
@@ -681,39 +735,15 @@ const issueUnderLock = (
     const issued = issuedCredentialDecision(acceptance);
     if (issued.kind === 'malformed') return malformed(runtime);
     if (issued.kind === 'refused') return refused(runtime, issued.result);
-    const { credentialId } = issued;
-    const secret = secretFor(yield* revealIssuanceSecret(connection, credentialId), credentialId);
-    if (secret === undefined) {
-      return failure(runtime, {
-        result: { kind: 'credential-reveal-failed', credentialId },
-        message: `The credential secret could not be revealed and no file was written. Revoke the credential with: stendar credential revoke ${posixWord(credentialId)}`,
-        exitCode: integrationExitCodes.protocolError,
-      });
-    }
-    const written = yield* localWork('Writing the credential file', () => store.write(secret));
-    if (written.kind === 'unwritable') {
-      const revoked = yield* revoke(connection, credentialId);
-      return fileUnwritable(
-        runtime,
-        issuance.credentialFile.path,
-        written.message,
-        revoked.kind === 'revoked'
-          ? 'The new credential was revoked, and the old file is unchanged.'
-          : revoked.kind === 'revoke-unknown'
-            ? `The old file is unchanged. ${revokeMayStillComplete(revoked, credentialId)}`
-            : `The old file is unchanged. Revoke the new credential with: stendar credential revoke ${posixWord(credentialId)}`,
-      );
-    }
-    const replacement = yield* replaceCredentials(connection, issuance, {
+    return yield* deliverIssuedCredential({
+      issuance,
+      runtime,
+      store,
       previous,
-      issued: credentialId,
-    });
-    return yield* finish({
-      credentialId,
+      finish,
+      credentialId: issued.credentialId,
       expiresAt,
-      ...replacement,
-      directorySync: written.directorySync,
-    });
+    }).pipe(knowing({ known: { kind: 'issued-credential', credentialId: issued.credentialId } }));
   });
 
 const lostIssuanceCheck = (issuance: AgentIssuance, facts: KnownFacts): LostAnswerAdvice => {

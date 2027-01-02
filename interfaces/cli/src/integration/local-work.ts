@@ -20,12 +20,25 @@ export class LocalWorkFailed extends Error {
 
 export type LocalWorkError = LocalWorkFailed | TerminationReceived;
 
+const localWorkError = (work: string, cause: unknown): LocalWorkError =>
+  cause instanceof TerminationReceived ? cause : new LocalWorkFailed(work, cause);
+
 export const localWork = <A>(
   work: string,
   run: () => Promise<A>,
 ): Effect.Effect<A, LocalWorkError> =>
-  Effect.tryPromise({
-    try: run,
-    catch: (cause) =>
-      cause instanceof TerminationReceived ? cause : new LocalWorkFailed(work, cause),
-  });
+  Effect.tryPromise({ try: run, catch: (cause) => localWorkError(work, cause) });
+
+export const answeredLocalWork = async <A>(
+  work: string,
+  run: () => Promise<A>,
+  answer: (message: string) => A,
+): Promise<A> => {
+  try {
+    return await run();
+  } catch (cause) {
+    const failure = localWorkError(work, cause);
+    if (failure instanceof TerminationReceived) throw failure;
+    return answer(failure.message);
+  }
+};
