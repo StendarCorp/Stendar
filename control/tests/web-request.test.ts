@@ -203,18 +203,17 @@ describe('web request', () => {
 
   it('accepts a body at the size limit and refuses a larger one, announced or not', async () => {
     const { origin } = await serve((request, response) => {
-      const [, sent, announced] = (request.url ?? '').split('/');
-      if (announced !== undefined) response.setHeader('content-length', announced);
-      else response.flushHeaders();
-      response.write('x'.repeat(Number(sent)));
-      if (announced === undefined || announced === sent) response.end();
+      if (request.url === '/announced') {
+        response.writeHead(200, { 'content-length': '1001' }).write('x');
+        return;
+      }
+      response.flushHeaders();
+      response.end('x'.repeat(request.url === '/larger' ? 1_001 : 1_000));
     });
 
-    await expect(ask(`${origin}/1000`).then((response) => response.text())).resolves.toHaveLength(
-      1_000,
-    );
-    await expect(ask(`${origin}/1001`)).rejects.toBeInstanceOf(WebResponseTooLarge);
-    await expect(ask(`${origin}/1/1001`)).rejects.toBeInstanceOf(WebResponseTooLarge);
+    await expect(ask(origin).then((response) => response.text())).resolves.toHaveLength(1_000);
+    await expect(ask(`${origin}/larger`)).rejects.toBeInstanceOf(WebResponseTooLarge);
+    await expect(ask(`${origin}/announced`)).rejects.toBeInstanceOf(WebResponseTooLarge);
   });
 
   it('refuses a body that ends before its announced length', async () => {
