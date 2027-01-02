@@ -1,6 +1,6 @@
 # Installation owner after an upgrade
 
-An installation set up before owners were recorded gets its owner when the daemon upgrades, but only when the choice is certain. Otherwise ownership stays unresolved, nobody can grant, and every restriction stays until a member selects themselves with a fresh login and one of their unused recovery codes.
+An installation set up before owners were recorded gets its owner when the daemon upgrades, but only when the choice is certain. Otherwise ownership stays unresolved, nobody can grant, and every restriction stays until the approvals administrator selects themselves with a fresh login and one of their unused recovery codes, or with the daemon's selection proof when they have no unused codes.
 
 ## Sub-features
 
@@ -43,7 +43,7 @@ Evidence: `50-owner-upgrade-recovery-codes.json` to `81-owner-upgrade-restart-st
 
 ## Focused coverage
 
-Focused tests in [principal-owner.test.ts](../../../../apps/local-runtime/tests/redesign/principal-owner.test.ts) build the state with the migration units from before the owner units, without the audit record that setup now writes. They check that the upgrade leaves every other row's values unchanged, that a missing passphrase leaves ownership unresolved, and that a consumed recovery code is marked used. They also prove the selection guards: a login older than two minutes, a proof over another code or member, a request sent by another session, the recovery attempt limit and uncertain trusted time are each refused with no code used and no owner recorded. Only the approvals administrator can be selected: the one active member who holds the routing grant, when every active route, global or for a category, names that member, or no route is active. When no active member holds the grant, or the grant and a route name different members, Doctor reports `owner_unreachable` and every selection is refused. Doctor also reports `owner_unreachable` when the administrator can't be selected.
+Focused tests in [principal-owner.test.ts](../../../../apps/local-runtime/tests/redesign/principal-owner.test.ts) build the state with the migration units from before the owner units, without the audit record that setup now writes. They check that the upgrade leaves every other row's values unchanged, that a missing passphrase leaves ownership unresolved, and that a consumed recovery code is marked used. They also prove the selection guards: a login older than two minutes, a proof over another code or member, a request sent by another session, the recovery attempt limit and uncertain trusted time are each refused with no code used and no owner recorded. Only the approvals administrator can be selected: the one active member who holds the routing grant, when every active route, global or for a category, names that member, or no route is active. When no active member holds the grant, or the grant and a route name different members, Doctor reports `owner_unreachable` and every selection is refused. Doctor also reports `owner_unreachable` when the administrator can't be selected. They also cover `stendar owner select --state-proof`, which takes the one-time proof that the daemon writes for an administrator with no unused recovery codes. The scenario does not drive it.
 
 ## Gotchas
 

@@ -45,7 +45,7 @@ stendar local setup secret-store configure --mode encrypted-file
 
 Start `stendar-mcp-stdio` without a live daemon to confirm the child process boots.
 
-Then issue an agent credential with `stendar credential issue --kind agent`, write its secret to `<config directory>/agent-credentials/verifier-mcp.credential` with mode 0600 in a directory with mode 0700, start `stendar-mcp-stdio --credential verifier-mcp`, and call `stendar_exchange_plan`.
+Then issue an agent credential with `stendar credential issue --kind agent --name 'Verifier MCP agent' --scope exchange:plan --output-fd 3`, write its secret to `<config directory>/agent-credentials/verifier-mcp.credential` with mode 0600 in a directory with mode 0700, start `stendar-mcp-stdio --credential verifier-mcp`, and call `stendar_exchange_plan`.
 
 ## Driving it with the verification helper
 
@@ -53,9 +53,9 @@ The helper reads `stendar capabilities --login` and `stendar status`. It expects
 
 It expects `exchange.plan` to be `available` with no restoring unit and no blocker, and the `exchange-execution` family to be `active` with no restoring unit.
 
-The helper runs each command in the [`retiredCommands` list](../../../../tooling/verify-stendar/src/scenarios/unavailable-capabilities.ts). Each `unavailable` command must exit non-zero with the `unavailable` result for its restoring unit on stdout and `unavailable until` with that unit on stderr. The commands `stendar init`, `stendar migrate-strategy`, and `stendar local setup secret-store configure` must each exit non-zero with the `retired` result on stdout and `was retired` on stderr. The helper starts `ai/mcp/dist/bin/stdio.js` with no credential and no daemon, then checks that stdout stays empty and stderr includes `Stendar MCP stdio server starting`.
+The helper runs each command in the [`retiredCommands` list](../../../../tooling/verify-stendar/src/scenarios/unavailable-capabilities.ts). Each `unavailable` command must exit non-zero with the `unavailable` result for its restoring unit on stdout and `unavailable until` with that unit on stderr. The commands `stendar init`, `stendar migrate-strategy`, and `stendar local setup secret-store configure` must each exit non-zero with the `retired` result on stdout and `was retired` on stderr. The helper starts `ai/mcp/dist/bin/stdio.js`, or the release's `stendar-mcp-stdio` on an installed build, with no credential and no daemon, then checks that stdout stays empty and stderr includes `Stendar MCP stdio server starting`.
 
-Last, it issues an agent credential with the financial agent scopes, writes it to the owner-only credential file, and drives the built server over stdio on MCP revision 2026-07-28. The session calls `stendar_exchange_plan` with a 1 BTC limit buy at 1 USD on binding `verification-venue`. No Coinbase connection exists, so the result must be `isError` with outcome `refused`, a `blocked` result, code `EXECUTION_BINDING_UNKNOWN`, and the message `no execution binding with this ID is available; connect Coinbase with stendar connections add coinbase`.
+Last, it issues an agent credential with the financial agent scopes, writes it to the owner-only credential file, and drives the built server over stdio on MCP revision 2026-07-28. The session calls `stendar_exchange_plan` with a 1 BTC limit buy at 1 USD on binding `verification-venue` with execution posture `verification_fixture`. On `live_rail`, a limit order is refused with `ORDER_TYPE_PAUSED` before the binding is looked up. No Coinbase connection exists, so the result must be `isError` with outcome `refused`, a `blocked` result, code `EXECUTION_BINDING_UNKNOWN`, and the message `no execution binding with this ID is available; connect Coinbase with stendar connections add coinbase`.
 
 The feature passes when the families, operations, and exchange blocker match, agent-interfaces reports active, the retired commands reject as expected, the MCP child starts cleanly without daemon access, and `stendar_exchange_plan` reports `EXECUTION_BINDING_UNKNOWN`.
 
@@ -69,7 +69,7 @@ Evidence:
 
 ## Gotchas
 
-This feature proves unavailability on an ordinary installation, and that exchange planning without a connection names how to connect one. It places no order and makes no provider request. The financial features place orders on the deterministic venue through the verification entrypoint.
+This feature proves unavailability on an ordinary installation, and that exchange planning without a connection names how to connect one. It places no order and makes no provider request. The financial features place orders on the deterministic venue or a Coinbase fixture.
 
 HTTP handlers for connectors and agent identities may still exist in local-runtime. The composed capability posture and retired CLI are the user-facing contract this verifier asserts.
 

@@ -34,9 +34,9 @@ The feature passes when:
 - The install names `~/.local/bin` for PATH.
 - No process runs from the home and no state or config directory exists after install.
 - A second install of the same version reports `reinstalled`, restores a removed launcher, and drops a stray file.
-- In another fresh home, the scenario installs a copy of the same build stamped with the next beta number. Installing the original release then returns `older-version` and leaves `current` pointing to that copy.
-- After `stendar setup` through the linked launcher, `stendar uninstall` refuses with `daemon-running`. After `stendar daemon stop`, it removes the release directories, `current`, and the three links, leaves the state and config directories unchanged, prints both, and tells the user to remove the `stendar` entry from each client.
-- After that uninstall, `stendar install` from the same unpacked release reports `repaired`, links every launcher again, leaves the state and config directories unchanged, and says to run `stendar daemon start`.
+- In another fresh home, the scenario installs the release, renames its release directory to the next beta number, and points `current` at it. Installing the original release then returns `older-version`, copies nothing, and leaves `current` pointing to the renamed directory.
+- After `stendar setup` through the linked launcher, `stendar uninstall` refuses with `daemon-running`. After `stendar daemon stop`, it removes the release directories, `current`, and the three links, keeps every entry in the state and config directories, prints both, and tells the user to remove the `stendar` entry from each client.
+- After that uninstall, `stendar install` from the same unpacked release reports `repaired`, links every launcher again, keeps every entry in the state and config directories, and says to run `stendar daemon start`.
 - No output or daemon log contains the login passphrase or the unlock passphrase.
 
 Evidence:

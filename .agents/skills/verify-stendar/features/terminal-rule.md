@@ -57,7 +57,7 @@ Evidence:
 
 ## Gotchas
 
-The scenario needs util-linux `script`. A Linux run without it fails this scenario and runs the others.
+The scenario needs util-linux `script`. A Linux run without it fails every scenario that declares a pseudo-terminal, this one included, and runs the others.
 
 The verifier passes only the allowlisted environment to product commands, so a marker in the verifier's own environment never reaches them. The scenario sets `CLAUDECODE=1` itself.
 
