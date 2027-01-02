@@ -188,6 +188,8 @@ const integratedOwners = new Set([
   'package-verify-stendar',
   'repository-integration-tests',
   'client-protocol',
+  'client-wire',
+  'operation-client',
   'relay',
   'relay-channel',
   'relay-protocol',

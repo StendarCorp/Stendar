@@ -21,7 +21,7 @@ import {
   type RecoveryRequest,
   type WaitRequest,
 } from '@stendar/client-protocol';
-import { createInstallationClient } from '@stendar/client-protocol/installation';
+import { createInstallationClient } from '@stendar/client-wire';
 import type { SpawnDaemon, SpawnLockedDaemon } from './daemon-launch.js';
 import type { SystemHost } from './system-install.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
@@ -61,8 +61,9 @@ import {
 } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { emergencyStopContract } from '@stendar/control/authority/financial-operations';
-import { runtimeInstanceId } from '@stendar/control/resources';
+import { defectOnRejection, runtimeInstanceId } from '@stendar/control/resources';
 import { TerminationReceived } from '@stendar/control/resources/termination';
+import { offersRecovery } from '@stendar/operation-client';
 import { Cause, Effect } from 'effect';
 import { locateInstallationEndpoint, type InstallationEndpoint } from './endpoints.js';
 import type { HostFacts } from './host-platform.js';
@@ -252,6 +253,7 @@ export interface FailureReading {
   readonly made: LostAnswerReport | undefined;
   readonly lookup: boolean;
   readonly connection: ConnectionFailureReport | undefined;
+  readonly statements: readonly string[];
   readonly told: (prose: string) => string;
 }
 
@@ -270,6 +272,7 @@ export const readFailure = (cause: unknown): FailureReading => {
     made,
     lookup,
     connection: connectionFailureReport(failure, { changedEarlier }),
+    statements,
     told: (prose) => [prose, ...statements].join('\n'),
   };
 };
@@ -970,10 +973,24 @@ const unknownOperationRejection = (requestId: string) =>
     },
   });
 
+export const recoveryOfferedFor = async (
+  {
+    operationId,
+    idempotencyKey,
+  }: Pick<ChangedOperation, 'operationId'> & {
+    readonly idempotencyKey: string | undefined;
+  },
+  capabilities: Parameters<typeof offersRecovery>[0],
+): Promise<boolean> =>
+  idempotencyKey !== undefined &&
+  operationId !== emergencyStopContract.operationId &&
+  offersRecovery(capabilities);
+
 export const changedOperation = (
   operationId: string,
   described: unknown,
   idempotencyKey: string | undefined,
+  recoveryOffered: boolean,
 ): ChangedOperation | undefined => {
   const artifact =
     isRecord(described) && isRecord(described.artifact) ? described.artifact : undefined;
@@ -983,7 +1000,7 @@ export const changedOperation = (
   return {
     operationId,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    recoverable: lifecycle.success && recoversByIdempotencyKey(lifecycle.data),
+    recoverable: recoveryOffered && lifecycle.success && recoversByIdempotencyKey(lifecycle.data),
   };
 };
 
@@ -1072,6 +1089,22 @@ const continueWithSecret = (input: {
       let changed: ChangedOperation | undefined;
       if (describedOperationId !== undefined) {
         const operationId = describedOperationId;
+        const idempotencyKey =
+          input.dispatchCommand.kind === 'invoke'
+            ? idempotencyKeyOf(input.prepared.command)
+            : undefined;
+        const recoveryOffered = yield* defectOnRejection(() =>
+          recoveryOfferedFor({ operationId, idempotencyKey }, () =>
+            openInstallationClient(
+              input.endpoint,
+              credentialFor({
+                method: 'client.capabilities.read',
+                body: {},
+                requestId: generatedRequestId(),
+              }),
+            ).capabilities(),
+          ),
+        );
         const describeRequestId = generatedRequestId();
         const described = yield* Effect.tryPromise({
           try: () =>
@@ -1109,7 +1142,7 @@ const continueWithSecret = (input: {
         }
         changed =
           input.dispatchCommand.kind === 'invoke'
-            ? changedOperation(operationId, described, idempotencyKeyOf(input.prepared.command))
+            ? changedOperation(operationId, described, idempotencyKey, recoveryOffered)
             : undefined;
       }
       const credential: ClientProtocolCredential = credentialFor({

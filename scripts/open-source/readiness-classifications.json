@@ -205,6 +205,11 @@
     "reason": "Client protocol package the daemon runs."
   },
   {
+    "path": "harness/client-wire",
+    "classification": "public",
+    "reason": "Raw daemon client package that the operation client runs on."
+  },
+  {
     "path": "harness/connections",
     "classification": "public",
     "reason": "Connection package the daemon runs."
@@ -213,6 +218,11 @@
     "path": "harness/messaging",
     "classification": "public",
     "reason": "Messaging package the daemon runs."
+  },
+  {
+    "path": "harness/operation-client",
+    "classification": "public",
+    "reason": "Operation client package the CLI and MCP server run."
   },
   {
     "path": "harness/relay-channel",

@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Effect } from 'effect';
 import { z } from 'zod';
 import {
@@ -68,6 +69,7 @@ import {
   ROUTE_REPLACE_OPERATION,
   RouteSelectorSchema,
   UNSUPPORTED_ROUTE_SELECTOR_KINDS,
+  interpretRouteSelector,
   routeMutationMaterial,
   type RouteFallback,
   type RouteMutation,
@@ -761,6 +763,88 @@ const requestOperationContracts = <View, Prompt, ReadPrompt>(
   };
 };
 
+type RequestState = z.output<typeof requestStateSchema>;
+
+const statesBesideKind: Readonly<Record<string, readonly RequestState[]>> = {
+  already_decided: ['accepted', 'rejected'],
+  approval_expired: ['approval_expired'],
+  requester_withdrawn: ['requester_withdrawn'],
+};
+
+export const statesOneRequestState = (answer: {
+  readonly kind: string;
+  readonly outcome?: string;
+  readonly request: { readonly state: RequestState };
+}): boolean =>
+  answer.outcome === undefined
+    ? (statesBesideKind[answer.kind] ?? ['pending']).includes(answer.request.state)
+    : answer.outcome === answer.request.state;
+
+interface StatedPrompt {
+  readonly requestKind: string;
+  readonly challengeExpiresAt: string | null;
+  readonly material: { readonly kind: string };
+}
+
+const namesItsMaterial = ({ requestKind, material }: StatedPrompt): boolean =>
+  requestKind === material.kind;
+
+export const beginsOneDecision = ({
+  expiresAt,
+  prompt,
+}: {
+  readonly expiresAt: string;
+  readonly prompt: StatedPrompt;
+}): boolean => expiresAt === prompt.challengeExpiresAt && namesItsMaterial(prompt);
+
+export const promptsForItsRequest = ({
+  request,
+  prompt,
+}: Pick<
+  Extract<
+    z.output<(typeof controlChangeRequestContracts)['read']['output']>,
+    { readonly kind: 'visible' }
+  >,
+  'request' | 'prompt'
+>): boolean => {
+  if (prompt === null) return true;
+  const { assignment, requester } = request;
+  if (assignment === null) return false;
+  const material: Readonly<Record<string, unknown>> = prompt.material;
+  return (
+    isDeepStrictEqual(
+      {
+        requestId: prompt.requestId,
+        requestKind: prompt.requestKind,
+        requestVersion: prompt.requestVersion,
+        actor: prompt.actor,
+        route: prompt.route,
+        expiresAt: prompt.expiresAt,
+        revisionDigest: prompt.revisionDigest,
+        authorityRequested: prompt.authorityRequested,
+      },
+      {
+        requestId: request.id,
+        requestKind: request.proposal.kind,
+        requestVersion: request.recordVersion,
+        actor: { kind: requester.principalKind, id: requester.principalId },
+        route: {
+          selectorKey: assignment.selectorKey,
+          routeRevision: assignment.routeRevision,
+          assignedHumanId: assignment.assignedHumanId,
+          assignmentVersion: assignment.version,
+        },
+        expiresAt: request.expiresAt,
+        revisionDigest: request.revisionDigest,
+        authorityRequested: request.category,
+      },
+    ) &&
+    Object.entries(request.proposal).every(([field, value]) =>
+      isDeepStrictEqual(material[field], value),
+    )
+  );
+};
+
 export const controlChangeRequestContracts = requestOperationContracts(m3RequestContract);
 
 const credentialIdSchema = z.string().regex(CREDENTIAL_ID_PATTERN);
@@ -928,6 +1012,14 @@ export const controlChangeCredentialReceiptContract = {
     'none',
   ),
   lifecycle: immediateLifecycle('observed-at'),
+};
+
+export const keysItsSelector = (route: {
+  readonly selector: z.output<typeof CanonicalRouteSelectorSchema>;
+  readonly selectorKey: string;
+}): boolean => {
+  const interpreted = interpretRouteSelector(route.selector);
+  return interpreted.kind === 'supported' && interpreted.selectorKey === route.selectorKey;
 };
 
 export const routesListContract = {

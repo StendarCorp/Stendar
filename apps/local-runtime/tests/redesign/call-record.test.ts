@@ -27,6 +27,7 @@ import {
 } from './composition-harness.js';
 import { matching } from '../../../../tests/matchers.js';
 import { executeCuratedCommand } from '../../../../interfaces/cli/src/integration/curated.ts';
+import { unusedClient } from '../../../../interfaces/cli/tests/checked-client.ts';
 import type { CuratedConnection } from '../../../../interfaces/cli/src/integration/curated-support.ts';
 
 afterEach(() => cleanupCompositionHarness());
@@ -121,6 +122,7 @@ const humanCli = (
   return {
     session: { humanId: human.humanId, ...human.session },
     lastRequestId: () => lastRequestId,
+    client: unusedClient,
     capabilities: unused,
     beginFreshChallenge: unused,
     decisionSignature: unused,

@@ -13,6 +13,11 @@ import {
   recordCancellationAttempt,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
+import {
+  statesOneCancellation,
+  statesOneEnd,
+  statesOneWithdrawal,
+} from '@stendar/control/actions/operations';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
@@ -185,11 +190,27 @@ const attemptCancellation = (harness: FinancialHarness, input: ActionStopInput) 
     Effect.result(makeCancellation(dependencies(harness)).requestCancellation(input)),
   );
 
-const cancel = (harness: FinancialHarness, input: ActionStopInput) =>
-  Effect.runPromise(makeCancellation(dependencies(harness)).requestCancellation(input));
+const cancel = async (harness: FinancialHarness, input: ActionStopInput) => {
+  const result = await Effect.runPromise(
+    makeCancellation(dependencies(harness)).requestCancellation(input),
+  );
+  if (result.kind === 'terminal') expect(statesOneEnd({ action: result.action.record })).toBe(true);
+  if ('request' in result) {
+    const { kind, request, action } = result;
+    expect(statesOneCancellation({ kind, request, action: action.record })).toBe(true);
+  }
+  return result;
+};
 
-const withdraw = (harness: FinancialHarness, input: ActionStopInput) =>
-  Effect.runPromise(makeCancellation(dependencies(harness)).withdrawProposal(input));
+const withdraw = async (harness: FinancialHarness, input: ActionStopInput) => {
+  const result = await Effect.runPromise(
+    makeCancellation(dependencies(harness)).withdrawProposal(input),
+  );
+  if (result.kind === 'withdrawn') {
+    expect(statesOneWithdrawal({ action: result.action.record })).toBe(true);
+  }
+  return result;
+};
 
 const executionStart = (harness: FinancialHarness) =>
   makeExecutionStart({

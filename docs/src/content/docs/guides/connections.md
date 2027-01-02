@@ -67,7 +67,20 @@ On failure, the command prints the reason and exits non-zero. The request stays 
 | `provider_unreachable`      | Stendar could not reach the provider. Retry later.                             |
 | `settlement_asset_unknown`  | Stendar could not detect the settlement asset. The Coinbase guide explains it. |
 
-Each state-changing step retries once with the same idempotency key when its first try fails. When the daemon answers either try with `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT`, the command prints `outcome-unknown` with that code and exits `6`, because the step may still complete. That holds even when the other try was refused or lost. When a try lost its connection after Stendar sent the step, and the other try was lost or refused too, for example with `429 RATE_LIMITED`, the command prints `outcome-unknown` with the code `CONNECTION_LOST` and exits `6`, because the lost try may have committed. Either way, stderr names the check for the step, such as `stendar connections requests`, and also prints the `stendar operation-recover` command that reads the step's record under its key. An answer of `record-unknown` there does not show that the step failed. Do not run the command again while the step may still complete.
+Stendar sends each state-changing step once. When it cannot tell whether the step took effect, the command prints `outcome-unknown` with a code and exits `6`, because the step may still complete:
+
+| Code                                                      | Cause                                                                                                                      |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECTION_LOST`                                         | The connection was lost after Stendar sent the step.                                                                       |
+| `REQUEST_TIMEOUT`                                         | The daemon did not finish the step in time.                                                                                |
+| `MALFORMED_RESPONSE`                                      | The answer does not fit the step, or is about another request or connection.                                               |
+| `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, `OUTPUT_TOO_LARGE` | The daemon ran the step and withheld its answer.                                                                           |
+| Any other code                                            | The daemon rejected the step with a code that this version of the CLI does not know.                                       |
+| `VERSIONS_DIFFER`                                         | The CLI and the daemon come from different Stendar builds, and the CLI cannot read the answer. Stderr names both versions. |
+
+When the CLI and the daemon come from different Stendar builds, stderr names both versions under the other codes too.
+
+The command prints nothing of an answer it cannot accept, and it does not go on to the next step. In each case, stderr names the check for the step, such as `stendar connections requests`. When the daemon can look the step up by its key, stderr also prints the `stendar operation-recover` command that reads its record. An answer of `record-unknown` there does not show that the step failed. Do not run the command again while the step may still complete.
 
 When `stendar connections add coinbase` loses the answer to its first step, it may have created an enrollment request that does not show yet. When a later step loses its answer, the result carries the request ID in `requestId`, and stderr names `stendar connections fulfill <request-id>` to finish that request.
 

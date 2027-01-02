@@ -12,6 +12,7 @@ import { registerAgentCardApprovalsCommands } from '../src/integration/agent-car
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const credentialId = `ncr_${'a'.repeat(32)}`;
 const otherCredentialId = `ncr_${'b'.repeat(32)}`;
@@ -30,6 +31,7 @@ const capture = () => {
 };
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {
@@ -568,5 +570,5 @@ outcomeUnknownCases(
     const result = await runWith(row.argv, () => connection(daemon.invoke));
     return { ...result, writeKeys: daemon.writeKeys };
   },
-  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+  { through: 'the-older-calls', firstRow: 'one-test-like-the-rest' },
 );

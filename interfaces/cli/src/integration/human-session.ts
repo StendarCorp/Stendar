@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Writable } from 'node:stream';
 import type { ClientProtocolCredential } from '@stendar/client-protocol';
-import { createInstallationClient } from '@stendar/client-protocol/installation';
+import { createInstallationClient } from '@stendar/client-wire';
 import {
   SESSION_END_METHOD,
   sessionProofSigningBytes,

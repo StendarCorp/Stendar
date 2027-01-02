@@ -11,6 +11,7 @@ import {
 import { registerBooksCommands } from '../src/integration/curated-books.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const printedItems = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ items: Schema.Array(Schema.Unknown) })),
@@ -30,6 +31,7 @@ const capture = () => {
 };
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {

@@ -28,11 +28,13 @@ import {
   CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
   ClientProtocolError,
   createClientProtocolAuthorizationHeader,
-  createClientProtocolClient,
-  createPinnedLocalIpcClientProtocolTransport,
   isOutcomeUnknownProtocolCode,
   OUTCOME_UNKNOWN_PROTOCOL_CODES,
 } from '@stendar/client-protocol';
+import {
+  createClientProtocolClient,
+  createPinnedLocalIpcClientProtocolTransport,
+} from '@stendar/client-wire';
 import {
   createTlsLocalIpcClientProtocolListener,
   InsecureLocalIpcDirectory,

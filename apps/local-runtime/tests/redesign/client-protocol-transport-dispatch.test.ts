@@ -13,11 +13,11 @@ import {
   ClientProtocolTransportNotSent,
   ClientProtocolTransportUncertain,
   classifyClientProtocolFailure,
-  createPinnedLocalIpcClientProtocolTransport,
   InvocationRequestSchema,
   OUTCOME_UNKNOWN_PROTOCOL_CODES,
   type ClientProtocolRequest,
 } from '@stendar/client-protocol';
+import { createPinnedLocalIpcClientProtocolTransport } from '@stendar/client-wire';
 import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
 
 const pemCertificate = (der: Uint8Array): string =>

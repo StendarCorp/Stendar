@@ -3,57 +3,10 @@ import type {
   RelayOperationPrograms,
   RelayStatusView,
 } from '@stendar/control/authority/messaging';
-import type {
-  DoctorCauseRow,
-  DoctorPartObservation,
-  DoctorPartSource,
-} from '@stendar/control/doctor';
+import type { DoctorPartObservation, DoctorPartSource } from '@stendar/control/doctor';
+import { doctorParts } from '@stendar/control/doctor/parts';
 import { humanId } from '@stendar/control/identity';
 import { Effect } from 'effect';
-
-const secretStep = (text: string): DoctorCauseRow['step'] => ({
-  text,
-  secret: true,
-  reverses: false,
-});
-
-const row = (
-  partKind: 'relay' | 'paired_phone',
-  cause: string,
-  needsAction: boolean,
-  step: DoctorCauseRow['step'],
-): DoctorCauseRow => ({ partKind, cause, needsAction, step, agent: { kind: 'none' } });
-
-const rows: readonly DoctorCauseRow[] = [
-  row('relay', 'relay_off', false, null),
-  row('relay', 'relay_idle', false, null),
-  row('relay', 'relay_connected', false, null),
-  row(
-    'relay',
-    'relay_connecting',
-    true,
-    secretStep(
-      "Check this machine's network and the relay address that `stendar relay status` shows, then run `stendar doctor` again.",
-    ),
-  ),
-  row(
-    'relay',
-    'relay_refused',
-    true,
-    secretStep(
-      'Run `stendar relay status` to see why the relay refused the daemon. For an admission refusal, run `stendar relay enable` again with the relay shared secret or admission token.',
-    ),
-  ),
-  row('paired_phone', 'phone_contacted', false, null),
-  row(
-    'paired_phone',
-    'phone_never_contacted',
-    false,
-    secretStep(
-      'Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke <channelId>` and pair it again with `stendar relay pair`.',
-    ),
-  ),
-];
 
 const relayConnectionCause: Readonly<Record<RelayConnectionState, string>> = {
   idle: 'relay_idle',
@@ -95,15 +48,7 @@ const phoneObservation = (
 export const makeDoctorRelayPart = (input: {
   readonly readRelayStatus: RelayOperationPrograms['status'];
 }): DoctorPartSource => ({
-  rows,
-  notShown: {
-    relay: { text: 'Run `stendar relay status` to see the relay.', secret: false, reverses: false },
-    paired_phone: {
-      text: 'Run `stendar relay devices list` to see every paired phone.',
-      secret: false,
-      reverses: false,
-    },
-  },
+  ...doctorParts.relay,
   read: async (principal, _time, nowMilliseconds) => {
     if (principal.kind !== 'human-session') return [];
     const status = await Effect.runPromise(

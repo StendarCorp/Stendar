@@ -22,6 +22,7 @@ import {
   secretHeading,
 } from './request-requester-fixture.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const requestId = `ccr_${'a'.repeat(32)}`;
 const revisionDigest = 'a'.repeat(64);
@@ -49,6 +50,7 @@ interface InvokeCall {
 }
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {

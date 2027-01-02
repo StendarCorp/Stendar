@@ -319,6 +319,11 @@ sys.stdout.buffer.write(b'CODE %d\\n' % (code if code >= 0 else 1))
 sys.stdout.buffer.write(base64.b64encode(b''.join(chunks)))
 `;
 import { requestedByAgent } from './request-requester-fixture.js';
+import {
+  enrollmentRequestClaimed,
+  enrollmentRequestCreated,
+  enrollmentRequestVisible,
+} from './enrollment-answers.js';
 
 const capturePtyPassphrase = async (input: {
   readonly argv: readonly string[];
@@ -2611,6 +2616,38 @@ describe('client protocol integration commands', () => {
     expect(result.err).toContain('MALFORMED_RESPONSE');
   });
 
+  it.each([
+    ['names operation-recover when the daemon offers recovery', ['describe', 'invoke', 'recover']],
+    ['names no operation-recover when the daemon offers none', ['describe', 'invoke']],
+  ] as const)(
+    'a generic invoke whose answer is lost %s, and exits 6 after one invocation',
+    async (_name, facilities) => {
+      const offered = facilities.some((facility) => facility === 'recover');
+      const result = await runAgainstRecordingFixture({
+        argv: invokeArgv({
+          operationId: 'action.cancel',
+          inputText: '{}',
+          extra: ['--idempotency-key', 'idem_cancel'],
+        }),
+        secret: `${token}\n`,
+        human: false,
+        overrides: {
+          facilities,
+          describe: (operationId) => publishedOperation(operationId),
+          invoke: async () => {
+            throw new Error('fixture command failure');
+          },
+        },
+      });
+
+      expect(result.code, result.err).toBe(6);
+      expect(result.invoked).toHaveLength(1);
+      expect(result.err.includes('stendar operation-recover action.cancel idem_cancel')).toBe(
+        offered,
+      );
+    },
+  );
+
   const stopOperation = 'authority.emergency.stop';
   const stopList =
     'Check with stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list.';
@@ -3493,6 +3530,14 @@ describe('curated invocations whose answer fails after the handler may have run'
         operation: 'a mutation operation with idempotency-binding recovery',
         artifact: { name: 'fixture', stateEffect: { kind: 'mutation' }, lifecycle: recoverable },
         recoverable: true,
+      },
+      {
+        ...row,
+        listener: { ...row.listener, facilities: ['describe', 'invoke', 'ceremony'] as const },
+        operation:
+          'a mutation operation with idempotency-binding recovery that the daemon does not offer',
+        artifact: { name: 'fixture', stateEffect: { kind: 'mutation' }, lifecycle: recoverable },
+        recoverable: false,
       },
       {
         ...row,
@@ -4765,29 +4810,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     ],
     nextCursor: null,
   };
-  const pendingEnrollment = {
-    kind: 'visible',
-    request: {
-      requestId: enrollmentRequest,
-      workspaceId: 'workspace-1',
-      kind: 'new_connection',
-      connectorId: 'coinbase-advanced-trade',
-      rail: 'live_rail',
-      label: null,
-      targetConnectionId: null,
-      requesterKind: 'agent',
-      requesterId: 'agent-1',
-      state: 'pending',
-      activeClaimId: null,
-      lastFailureReason: null,
-      fulfilledConnectionId: null,
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      expiresAtMilliseconds: Date.now() + 3_600_000,
-      updatedAt: new Date().toISOString(),
-      version: 1,
-    },
-  };
+  const pendingEnrollment = enrollmentRequestVisible(enrollmentRequest);
   const firstChange: Readonly<
     Record<string, { readonly change: string; readonly reads?: Readonly<Record<string, unknown>> }>
   > = {
@@ -5616,12 +5639,8 @@ describe('every CLI command in the command registry, classified by what a lost a
     60_000,
   );
 
-  const enrollmentCreated = {
-    kind: 'accepted',
-    request: { requestId: enrollmentRequest },
-    replayed: false,
-  };
-  const enrollmentClaimed = { kind: 'accepted', claim: { claimId: `ccl_${'a'.repeat(32)}` } };
+  const enrollmentCreated = enrollmentRequestCreated(enrollmentRequest);
+  const enrollmentClaimed = enrollmentRequestClaimed(enrollmentRequest, `ccl_${'a'.repeat(32)}`);
 
   it.each([
     {

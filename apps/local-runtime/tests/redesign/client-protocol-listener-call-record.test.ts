@@ -1,9 +1,7 @@
 import { addAbortListener } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import {
-  createClientProtocolAuthorizationHeader,
-  createClientProtocolClient,
-} from '@stendar/client-protocol';
+import { createClientProtocolAuthorizationHeader } from '@stendar/client-protocol';
+import { createClientProtocolClient } from '@stendar/client-wire';
 import {
   DisclosureFailureSchema,
   DurableRecordReferenceSchema,

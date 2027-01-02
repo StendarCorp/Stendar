@@ -60,10 +60,8 @@ import {
   type StoredRow,
   type StoredRows,
 } from '@stendar/control/resources';
-import {
-  createClientProtocolAuthorizationHeader,
-  createClientProtocolClient,
-} from '@stendar/client-protocol';
+import { createClientProtocolAuthorizationHeader } from '@stendar/client-protocol';
+import { createClientProtocolClient } from '@stendar/client-wire';
 import { startTlsLocalIpcTestListener } from '../fixtures/redesign/tls-local-ipc-listener.js';
 import { fixturePrincipal } from '../fixtures/redesign/client-protocol-fixture.js';
 import {

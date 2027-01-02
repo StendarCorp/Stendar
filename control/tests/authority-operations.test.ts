@@ -83,6 +83,7 @@ import {
   type PassphraseDerivationResource,
   type TrustedClockResource,
 } from '@stendar/control/resources';
+import { agreeing } from './support/agreeing-answers.js';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
@@ -246,7 +247,7 @@ const requestView = (value: unknown): RequestView => {
 
 let traceNumber = 0;
 
-const invoke = (
+const invoke = async (
   harness: Harness,
   principal: VerifiedPrincipalContext,
   operationId: string,
@@ -262,7 +263,7 @@ const invoke = (
     traceId: `trace-authority-${traceNumber}`,
     requestId: `request-authority-${traceNumber}`,
   });
-  return Effect.runPromise(
+  const result = await Effect.runPromise(
     harness.composition.dispatcher.dispatch({
       principal,
       operation: OperationReferenceSchema.parse({
@@ -278,6 +279,7 @@ const invoke = (
       trace,
     }),
   );
+  return agreeing(operationId, result);
 };
 
 const withOperations = async <A>(

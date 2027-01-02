@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   PlanBuild,
   PlanBuildResult,
@@ -230,6 +231,18 @@ const policyReadiness = (policyExpectation: PolicyExpectation): ExchangeReadines
     result: 'informative',
   },
 ];
+
+export const plansWithItsPreview = ({
+  preview,
+  readiness,
+  policyExpectation,
+  validUntil,
+}: Pick<
+  Extract<ExchangePlanOutput, { readonly kind: 'planned' }>,
+  'policyExpectation' | 'preview' | 'readiness' | 'validUntil'
+>): boolean =>
+  preview.validUntil === validUntil &&
+  isDeepStrictEqual(readiness, [...preview.readiness, ...policyReadiness(policyExpectation)]);
 
 const blockedOutput = (blocked: ExchangePlanV2Blocked): ExchangePlanOutput => ({
   kind: 'blocked',

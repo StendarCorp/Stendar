@@ -1,4 +1,4 @@
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { packageRoot, probeDirectory, probeProgram } from './type-probe.js';
@@ -41,9 +41,12 @@ const probeSource = [
   '',
 ].join('\n');
 
+const mcpSources = join(packageRoot, '../../ai/mcp/src');
+
 const program = probeProgram({
   probes: new Map([[probePath, probeSource]]),
   withPackageSources: true,
+  otherSources: ts.sys.readDirectory(mcpSources, ['.ts']),
 });
 const checker = program.getTypeChecker();
 
@@ -85,12 +88,12 @@ const droppedOutcomes = (sourceFile: ts.SourceFile): string[] => {
   return found;
 };
 
-const cliSourceFiles = program
-  .getSourceFiles()
-  .filter(
-    (sourceFile) =>
-      sourceFile.fileName.startsWith(join(packageRoot, 'src')) && sourceFile.fileName !== probePath,
-  );
+const sourceFilesIn = (directory: string) =>
+  program
+    .getSourceFiles()
+    .filter(({ fileName }) => fileName.startsWith(`${directory}${sep}`) && fileName !== probePath);
+const cliSourceFiles = sourceFilesIn(join(packageRoot, 'src'));
+const mcpSourceFiles = sourceFilesIn(mcpSources);
 const probe = program.getSourceFile(probePath);
 const probeFindings = probe === undefined ? [] : droppedOutcomes(probe);
 const cliFindings = cliSourceFiles.flatMap(droppedOutcomes);
@@ -108,5 +111,10 @@ describe('a result that names its kind, such as a daemon stop outcome or a lock 
   it('is never dropped by a bare statement in interfaces/cli/src, so every CLI caller decides what each kind means', () => {
     expect(cliSourceFiles.length).toBeGreaterThan(0);
     expect(cliFindings).toEqual([]);
+  });
+
+  it('is never dropped by a bare statement in ai/mcp/src, so every tool decides what each answer to its call means', () => {
+    expect(mcpSourceFiles.length).toBeGreaterThan(0);
+    expect(mcpSourceFiles.flatMap(droppedOutcomes)).toEqual([]);
   });
 });

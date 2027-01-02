@@ -96,6 +96,57 @@ export const durableEnvelopes = [
   'record-version.v1',
 ] as const;
 
+interface StatedRequest {
+  readonly expiresAt: string;
+  readonly expiresAtMilliseconds: number;
+}
+
+export const statesOneExpiry = ({ expiresAt, expiresAtMilliseconds }: StatedRequest): boolean =>
+  Date.parse(expiresAt) === expiresAtMilliseconds;
+
+interface RecordedRequest {
+  readonly record: { readonly recordId: string };
+  readonly request: StatedRequest & { readonly requestId: string };
+}
+
+const recordsRequest = ({ record, request }: RecordedRequest): boolean =>
+  record.recordId === request.requestId && statesOneExpiry(request);
+
+export const recordsOneRequest = (
+  answer: RecordedRequest & {
+    readonly version: { readonly value: number };
+    readonly request: { readonly version: number };
+  },
+): boolean => recordsRequest(answer) && answer.version.value === answer.request.version;
+
+export const recordsOneFailure = (
+  answer: RecordedRequest & {
+    readonly reason: string;
+    readonly request: { readonly lastFailureReason: string | null };
+  },
+): boolean => recordsRequest(answer) && answer.reason === answer.request.lastFailureReason;
+
+interface StatedConnection {
+  readonly connectionId: string;
+  readonly observation?: { readonly connectionId: string } | null;
+}
+
+export const observesItself = ({ connectionId, observation }: StatedConnection): boolean =>
+  observation === undefined || observation === null || observation.connectionId === connectionId;
+
+export const recordsOneConnection = ({
+  record,
+  version,
+  connection,
+}: {
+  readonly record: { readonly recordId: string };
+  readonly version: { readonly value: number };
+  readonly connection: StatedConnection & { readonly version: number };
+}): boolean =>
+  record.recordId === connection.connectionId &&
+  version.value === connection.version &&
+  observesItself(connection);
+
 export const recordReferenceTo = <RecordType extends string>(recordType: RecordType) =>
   DurableRecordReferenceWireSchema.extend({ recordType: z.literal(recordType) }).strict();
 

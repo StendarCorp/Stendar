@@ -4,7 +4,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CeremonyMethodSchema, createClientProtocolClient } from '@stendar/client-protocol';
+import { CeremonyMethodSchema } from '@stendar/client-protocol';
+import { createClientProtocolClient } from '@stendar/client-wire';
 import type { AuditPersistence, AuditService } from '@stendar/control/audit';
 import { makeAuditExportOperation, makeAuditReadOperation } from '@stendar/control/audit/assembly';
 import {

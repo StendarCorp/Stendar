@@ -394,6 +394,14 @@
       "types": "./dist/doctor/index.d.ts",
       "import": "./dist/doctor/index.js"
     },
+    "./doctor/operations": {
+      "types": "./dist/doctor/operations.d.ts",
+      "import": "./dist/doctor/operations.js"
+    },
+    "./doctor/parts": {
+      "types": "./dist/doctor/parts.d.ts",
+      "import": "./dist/doctor/parts.js"
+    },
     "./doctor/assembly": {
       "types": "./dist/doctor/assembly.d.ts",
       "import": "./dist/doctor/assembly.js"

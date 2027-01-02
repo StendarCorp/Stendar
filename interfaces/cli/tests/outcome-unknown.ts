@@ -35,10 +35,38 @@ export const transportLostAfterWrite = (): ClientProtocolTransportUncertain =>
     cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
   });
 
-export const lostAnswerStatement = (answer: LostAnswer, operationId: string): string =>
-  answer.code === 'CONNECTION_LOST'
+const unreadStatus = 200;
+
+export type UnreadAnswer = {
+  readonly code: 'MALFORMED_RESPONSE' | 'VERSIONS_DIFFER';
+  readonly status: typeof unreadStatus;
+};
+
+export const unreadAnswer = (code: UnreadAnswer['code']): UnreadAnswer => ({
+  code,
+  status: unreadStatus,
+});
+
+export type WithheldAnswer = {
+  readonly code: 'OUTPUT_INVALID' | 'DISCLOSURE_FAILED' | 'A_CODE_OF_A_NEWER_DAEMON';
+  readonly status: 'withheld';
+};
+
+export const withheldAnswer = (code: WithheldAnswer['code']): WithheldAnswer => ({
+  code,
+  status: 'withheld',
+});
+
+export type ReportedAnswer = LostAnswer | UnreadAnswer | WithheldAnswer;
+
+export const lostAnswerStatement = (answer: ReportedAnswer, operationId: string): string => {
+  if (answer.status === unreadStatus) {
+    return `Stendar did not get a valid answer to ${operationId}, so the change may still complete.`;
+  }
+  return answer.code === 'CONNECTION_LOST'
     ? `The connection to the daemon was lost after Stendar sent ${operationId}, so the change may still complete.`
     : `The daemon answered ${answer.code} after it may have started ${operationId}, so the change may still complete.`;
+};
 
 export const timedOutAnswer: PostHandlerAnswer = {
   code: 'REQUEST_TIMEOUT',
@@ -174,15 +202,17 @@ export interface ObservedCommand {
 export const expectOutcomeUnknown = (
   observed: ObservedCommand,
   expected: {
-    readonly answer: LostAnswer;
+    readonly answer: ReportedAnswer;
+    readonly explanation?: string;
     readonly operationId: string;
     readonly idempotencyKey: string | null;
     readonly next: NextStep;
     readonly requestId?: string;
+    readonly dispatchedRequestId?: string | undefined;
     readonly recoverable?: boolean;
   },
 ): void => {
-  const { next } = expected;
+  const { next, explanation } = expected;
   const requestId = next.kind === 'created-request' ? next.requestId : expected.requestId;
   const recorded =
     expected.recoverable === true && expected.idempotencyKey !== null
@@ -190,28 +220,35 @@ export const expectOutcomeUnknown = (
       : undefined;
   expect(observed.exitCode).toBe(6);
   expect(JSON.parse(observed.stdout)).toEqual(
-    failureEnvelope({
-      kind: 'outcome-unknown',
-      code: expected.answer.code,
-      operationId: expected.operationId,
-      idempotencyKey: expected.idempotencyKey,
-      ...(requestId === undefined ? {} : { requestId }),
-    }),
+    failureEnvelope(
+      {
+        kind: 'outcome-unknown',
+        code: expected.answer.code,
+        operationId: expected.operationId,
+        idempotencyKey: expected.idempotencyKey,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+      expected.dispatchedRequestId,
+    ),
   );
-  expect(observed.stderr).toContain(lostAnswerStatement(expected.answer, expected.operationId));
+  expect(observed.stderr).toContain(
+    [lostAnswerStatement(expected.answer, expected.operationId), explanation ?? [], next.text]
+      .flat()
+      .join(' '),
+  );
   if (requestId !== undefined) expect(observed.stderr).toContain(requestId);
-  expect(observed.stderr).toContain(next.text);
   if (recorded === undefined) expect(observed.stderr).not.toContain('stendar operation-recover');
   else expect(observed.stderr).toContain(recorded);
   expect(stendarPhrases(statementLine(observed.stderr))).toEqual(
-    stendarPhrases(`${next.text} ${recorded ?? ''}`),
+    stendarPhrases(`${explanation ?? ''} ${next.text} ${recorded ?? ''}`),
   );
   expect(repeatAdvice(statementLine(observed.stderr))).toEqual(
     next.kind === 'repeat' ? repeatAdvice(next.text) : [],
   );
 };
 
-const statementStart = /The daemon answered |The connection to the daemon was lost after /u;
+const statementStart =
+  /The daemon answered |The connection to the daemon was lost after |Stendar did not get a valid answer to /u;
 
 const statementLine = (stderr: string): string => {
   const line = stderr.split('\n').find((text) => statementStart.test(text)) ?? '';
@@ -252,6 +289,7 @@ export interface OutcomeUnknownRow {
 
 export interface ObservedWrite extends ObservedCommand {
   readonly writeKeys: readonly (string | undefined)[];
+  readonly dispatchedRequestId?: string;
 }
 
 const lifecycles = [
@@ -265,11 +303,11 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
   rows: readonly Row[],
   runCommand: (row: Row, failWrite: WriteFailure) => Promise<ObservedWrite>,
   table: {
-    readonly attempts: 1 | 2;
+    readonly through: 'the-checked-client' | 'the-older-calls';
     readonly firstRow: 'proves-the-shared-report' | 'one-test-like-the-rest';
   },
 ): void => {
-  const { attempts } = table;
+  const checked = table.through === 'the-checked-client';
   const reportsTheLostAnswer = (
     tableRows: readonly Row[],
     shown: {
@@ -280,22 +318,22 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
     describe.each(tableRows)('$command', (row) => {
       describe.each(shown.lifecycles)('when its change has $lifecycle', ({ recoverable }) => {
         it.each(shown.answers)(
-          attempts === 1
-            ? 'reports a $status $code on its change as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6'
-            : 'retries its change once with the same identity, then reports a second $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
+          'sends its change once and reports a $status $code as outcome-unknown that may still complete, with how to check, no advice to repeat a change outside the repeats made by design, and exits 6',
           async (answer) => {
             const observed = await runCommand(row, (operationId, identity) =>
-              outcomeUnknownAt(answer, operationId, identity, recoverable),
+              checked
+                ? lostAnswerError(answer)
+                : outcomeUnknownAt(answer, operationId, identity, recoverable),
             );
 
-            expect(observed.writeKeys).toHaveLength(attempts);
-            expect(new Set(observed.writeKeys).size).toBe(1);
+            expect(observed.writeKeys).toHaveLength(1);
             expectOutcomeUnknown(observed, {
               answer,
               operationId: row.write,
               idempotencyKey: observed.writeKeys[0] ?? null,
               next: row.next,
               recoverable,
+              dispatchedRequestId: observed.dispatchedRequestId,
               ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
             });
           },
@@ -305,9 +343,13 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
   };
 
   const reportRows = table.firstRow === 'proves-the-shared-report' ? rows.slice(0, 1) : [];
-  reportsTheLostAnswer(reportRows, { lifecycles, answers: postHandlerAnswers });
+  const recoverableLifecycles = lifecycles.filter((entry) => entry.recoverable);
+  reportsTheLostAnswer(reportRows, {
+    lifecycles: checked ? recoverableLifecycles : lifecycles,
+    answers: postHandlerAnswers,
+  });
   reportsTheLostAnswer(rows.slice(reportRows.length), {
-    lifecycles: lifecycles.filter((entry) => entry.recoverable),
+    lifecycles: recoverableLifecycles,
     answers: postHandlerAnswers.slice(0, 1),
   });
 
@@ -315,10 +357,13 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
     it('keeps a 429 RATE_LIMITED refusal sent before any handler runs as command-failed PROTOCOL_ERROR', async () => {
       const observed = await runCommand(row, refusedBeforeHandler);
 
-      expect(observed.writeKeys).toHaveLength(attempts);
+      expect(observed.writeKeys).toHaveLength(1);
       expect(observed.exitCode).toBe(3);
       expect(JSON.parse(observed.stdout)).toMatchObject(
-        failureEnvelope({ kind: 'command-failed', code: 'PROTOCOL_ERROR' }),
+        failureEnvelope(
+          { kind: 'command-failed', code: 'PROTOCOL_ERROR' },
+          observed.dispatchedRequestId,
+        ),
       );
     });
   });

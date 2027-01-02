@@ -19,6 +19,7 @@ import {
 } from './owned-human-harness.js';
 import { repeatAdvice } from '../../../scripts/lint/rerun-advice.ts';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
+import { enrollmentRequestCreated } from './enrollment-answers.js';
 import { requestedByAgent } from './request-requester-fixture.js';
 
 const policyRead = {
@@ -127,10 +128,7 @@ const answers: Readonly<Record<string, unknown>> = {
     prompt: { requestVersion: 1, revisionDigest: digest, route: { assignmentVersion: 1 } },
   },
   'authority.decision.accept': { kind: 'decided', outcome: 'accepted', credentialId },
-  'connections.enrollment-request.create': {
-    kind: 'accepted',
-    request: { requestId: enrollmentId },
-  },
+  'connections.enrollment-request.create': enrollmentRequestCreated(enrollmentId),
 };
 
 type Ending = 'stopped' | 'lost';
@@ -147,9 +145,12 @@ const runUntil = async (input: {
     exited = resolve;
   });
   const exits: number[] = [];
+  const captured = streams();
+  let shownAtExit: ReturnType<typeof captured.text> | undefined;
   vi.spyOn(process, 'exit').mockImplementation((code) => {
     const status = typeof code === 'number' ? code : -1;
     exits.push(status);
+    shownAtExit ??= captured.text();
     exited(status);
     return undefined as never;
   });
@@ -197,7 +198,6 @@ const runUntil = async (input: {
     socketPath: paths.socketPath,
     secureContext: identity.secureContext,
   });
-  const captured = streams();
   let code: number | undefined;
   try {
     await runArgv([...input.argv(paths.root, opened), '--automation'], {
@@ -217,7 +217,11 @@ const runUntil = async (input: {
     await rm(paths.root, { recursive: true, force: true });
     vi.restoreAllMocks();
   }
-  return { ...captured.text(), code: input.ending === 'stopped' ? exits[0] : code, stepKey };
+  return {
+    ...(shownAtExit ?? captured.text()),
+    code: input.ending === 'stopped' ? exits[0] : code,
+    stepKey,
+  };
 };
 
 const uncertainLead = /^.*?, so the change (?:may still complete|may have taken effect)\. /mu;

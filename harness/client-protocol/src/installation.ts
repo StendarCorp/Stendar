@@ -30,7 +30,6 @@ import {
   runtimeLockMarkerPath,
   type InstallationBuild,
   type InstallationLayout,
-  type InstallationLayoutRefusal,
   type InstallationProfileRecord,
   type RecordedInstallationProfile,
   SYSTEM_INSTALLATION,
@@ -46,13 +45,6 @@ import {
 import { recordProcess } from '@stendar/control/resources/process-signal';
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { Effect } from 'effect';
-import {
-  CLIENT_PROTOCOL_MAJOR,
-  createClientProtocolClient,
-  createPinnedLocalIpcClientProtocolTransport,
-  type ClientProtocolClient,
-  type ClientProtocolCredential,
-} from './index.js';
 
 export {
   CredentialFileReasonSchema,
@@ -78,15 +70,6 @@ export {
   readDaemonLogText,
   type DaemonLogText,
 } from './daemon-log.js';
-
-export interface InstallationClientOptions {
-  readonly credential?: ClientProtocolCredential;
-  readonly signal?: AbortSignal;
-}
-
-export type InstallationConnection =
-  | { readonly kind: 'connected'; readonly client: ClientProtocolClient }
-  | InstallationLayoutRefusal;
 
 const invalidRecord = (reason: InvalidTrustRecord['reason']): InvalidTrustRecord =>
   new InvalidTrustRecord({ reason });
@@ -194,43 +177,6 @@ export const requireSystemEndpointOwner = (input: {
     if (!owned(entry, kind)) throw new SystemEndpointUntrusted(entry);
   }
 };
-
-const systemEndpointReader = (endpoint: {
-  readonly socketPath: string;
-  readonly trustRecordPath: string;
-}): TrustRecordReaderResource => {
-  const reader = createInstallationTrustRecordReader(endpoint.trustRecordPath);
-  return {
-    read: () =>
-      Effect.flatMap(
-        Effect.try({
-          try: () => {
-            requireSystemEndpointOwner(endpoint);
-          },
-          catch: (cause) => new ResourceUnavailable({ resource: 'trust-record', cause }),
-        }),
-        () => reader.read(),
-      ),
-  };
-};
-
-export const createInstallationClient = ({
-  trustRecordPath,
-  ...transport
-}: InstallationClientOptions & {
-  readonly socketPath: string;
-  readonly trustRecordPath: string;
-}): ClientProtocolClient =>
-  createClientProtocolClient({
-    protocolMajor: CLIENT_PROTOCOL_MAJOR,
-    transport: createPinnedLocalIpcClientProtocolTransport({
-      ...transport,
-      trustRecordReader:
-        transport.socketPath === SYSTEM_INSTALLATION.socketPath
-          ? systemEndpointReader({ socketPath: transport.socketPath, trustRecordPath })
-          : createInstallationTrustRecordReader(trustRecordPath),
-    }),
-  });
 
 export const daemonRunRecordFileName = 'daemon-process.json';
 export const daemonRunRecordByteLimit = 4096;
@@ -798,26 +744,6 @@ export const systemRuntimeLocked = (
     }
     throw cause;
   }
-};
-
-export const connectInstallation = ({
-  platform,
-  env,
-  ...options
-}: InstallationClientOptions & {
-  readonly platform: NodeJS.Platform;
-  readonly env: NodeJS.ProcessEnv;
-}): InstallationConnection => {
-  const layout = resolveRunningInstallationLayout({ platform, env });
-  if (layout.kind !== 'located') return layout;
-  return {
-    kind: 'connected',
-    client: createInstallationClient({
-      ...options,
-      socketPath: layout.socketPath,
-      trustRecordPath: layout.trustRecordPath,
-    }),
-  };
 };
 
 const admissionVersion = 'enrollment-admission.v1';

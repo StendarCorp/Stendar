@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
@@ -55,6 +55,12 @@ import {
 } from './pty-driver.ts';
 import { promptedBy, requestedByAgent, requestedByHuman } from './request-requester-fixture.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { checkedClient } from './checked-client.js';
+import {
+  connectionFulfilled,
+  enrollmentRequestClaimed,
+  enrollmentRequestCreated,
+} from './enrollment-answers.js';
 
 harnessLoaded();
 
@@ -321,6 +327,10 @@ const offerTerms = {
   ownerView: ['action.list', 'action.read', 'audit.read'],
 };
 
+const asked = Schema.decodeUnknownSync(
+  Schema.Struct({ confirmedSettlementAsset: Schema.optionalKey(Schema.Literals(['USD', 'USDC'])) }),
+);
+
 const answers = (operationId: string, input: unknown): unknown => {
   switch (operationId) {
     case 'authority.routing.retry':
@@ -451,12 +461,9 @@ const answers = (operationId: string, input: unknown): unknown => {
     case 'messaging.channel.decision-settings.change':
       return { kind: 'changed', channelId, version: 4 };
     case 'connections.enrollment-request.create':
-      return { kind: 'accepted', request: { requestId: enrollmentRequestId } };
+      return enrollmentRequestCreated(enrollmentRequestId);
     case 'connections.enrollment-request.claim':
-      return {
-        kind: 'accepted',
-        claim: { claimId: enrollmentClaimId, requestId: enrollmentRequestId },
-      };
+      return enrollmentRequestClaimed(enrollmentRequestId, enrollmentClaimId);
     case 'identity.owner.association.offer.preview':
       return {
         kind: 'previewed',
@@ -480,7 +487,9 @@ const answers = (operationId: string, input: unknown): unknown => {
         },
       };
     case 'connections.enrollment-request.fulfill':
-      return { kind: 'accepted', connection: { warnings: [] }, riskNotice: false };
+      return connectionFulfilled(`con_${'c'.repeat(32)}`, [], {
+        settlementAsset: asked(input).confirmedSettlementAsset ?? 'USD',
+      });
     default:
       throw new Error(`unexpected operation ${operationId}`);
   }
@@ -489,6 +498,12 @@ const answers = (operationId: string, input: unknown): unknown => {
 const operations: string[] = [];
 
 const connection: CuratedConnection & MessagingConnection = {
+  ...checkedClient({
+    answer: (operationId, input) => {
+      operations.push(operationId);
+      return answers(operationId, input);
+    },
+  }),
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke: async (operationId: string, input?: unknown) => {
     operations.push(operationId);
@@ -504,7 +519,6 @@ const connection: CuratedConnection & MessagingConnection = {
     challenge: 'Y2hhbGxlbmdl',
   }),
   decisionSignature: () => 'decision-signature',
-  lastRequestId: () => undefined,
   reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',

@@ -11,6 +11,7 @@ import {
 import type { IntegrationRuntime } from '../src/integration/execute.ts';
 import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 harnessLoaded();
 
@@ -57,6 +58,7 @@ const channelRead = (current: Flow) =>
       };
 
 const connection: MessagingConnection = {
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke: async (operationId, input) => {
     operations.push(operationId);

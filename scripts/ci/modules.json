@@ -383,6 +383,7 @@
         "control/tests/decision-challenge-encoding.test.ts",
         "control/tests/decision-challenge-material.test.ts",
         "control/tests/fixtures/read-snapshot-compile-fail",
+        "control/tests/support/agreeing-answers.ts",
         "control/tests/support/control-change-no-active-grants.ts",
         "control/tests/authority-decisions.test.ts",
         "control/tests/authority-routes.test.ts",
@@ -1050,6 +1051,7 @@
       "id": "connections",
       "roots": [
         "harness/connections/src",
+        "harness/connections/tests/support/agreeing-answers.ts",
         "harness/connections/tests/connections-claims.test.ts",
         "harness/connections/tests/connections-persistence.test.ts",
         "harness/connections/tests/connections-request-operations.test.ts",
@@ -1259,6 +1261,14 @@
     {
       "id": "client-protocol",
       "roots": ["harness/client-protocol"]
+    },
+    {
+      "id": "client-wire",
+      "roots": ["harness/client-wire"]
+    },
+    {
+      "id": "operation-client",
+      "roots": ["harness/operation-client"]
     },
     {
       "id": "local-runtime-composition",

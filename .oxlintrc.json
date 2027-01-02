@@ -8,6 +8,10 @@
     { "name": "input-policy", "specifier": "./scripts/lint/input-policy.ts" },
     { "name": "evidence-order", "specifier": "./scripts/lint/evidence-order.ts" },
     { "name": "outcome-policy", "specifier": "./scripts/lint/outcome-policy.ts" },
+    {
+      "name": "operation-client-policy",
+      "specifier": "./scripts/lint/operation-client-policy.ts"
+    },
     { "name": "time-policy", "specifier": "./scripts/lint/time-policy.ts" },
     { "name": "file-write-policy", "specifier": "./scripts/lint/file-write-policy.ts" },
     { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
@@ -373,15 +377,32 @@
           }
         ],
         "outcome-policy/no-conditional-rerun-advice": "error",
+        "operation-client-policy/no-wire-client": [
+          "error",
+          {
+            "owners": [
+              "interfaces/cli/src/integration/daemon-launch.ts",
+              "interfaces/cli/src/integration/execute.ts",
+              "interfaces/cli/src/integration/human-session.ts"
+            ]
+          }
+        ],
+        "operation-client-policy/named-call-owner": [
+          "error",
+          {
+            "owners": [
+              "ai/mcp/src/server.ts",
+              "interfaces/cli/src/integration/agent-read.ts",
+              "interfaces/cli/src/integration/execute.ts"
+            ]
+          }
+        ],
         "outcome-policy/invoke-through-state-change": [
           "error",
           {
             "owners": [
               "interfaces/cli/src/integration/ceremony.ts",
               "interfaces/cli/src/integration/curated.ts"
-            ],
-            "settlers": [
-              { "module": "ai/mcp/src/lost-answer.ts", "names": ["sendChange", "settleRead"] }
             ]
           }
         ]
@@ -706,7 +727,7 @@
                 "reason": "connects to its own listener on this machine to test it, and sends no request"
               },
               {
-                "path": "harness/client-protocol/src/index.ts",
+                "path": "harness/client-wire/src/transport.ts",
                 "declaration": "createPinnedLocalIpcClientProtocolTransport",
                 "reason": "connects to the daemon on this machine and compares the public key of the installation"
               }

@@ -1,4 +1,4 @@
-import { connectInstallation } from '@stendar/client-protocol/installation';
+import { connectInstallation } from '@stendar/client-wire';
 
 export const composedClient = (scratchRoot: string, signal?: AbortSignal) => {
   const connection = connectInstallation({

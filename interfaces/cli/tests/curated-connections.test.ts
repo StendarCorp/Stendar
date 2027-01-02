@@ -9,6 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { ClientProtocolError } from '@stendar/client-protocol';
 import { Command } from 'commander';
 import { Effect, Fiber, Schema } from 'effect';
 import { assert, describe, expect, it, vi } from 'vitest';
@@ -32,9 +33,24 @@ import {
   typedAheadRuling,
 } from '../src/integration/secret-input.js';
 import { adviceWords } from './advised-commands.js';
+import {
+  checkedClient,
+  describedOperation,
+  offering,
+  type DaemonIdentity,
+  type FakeDaemon,
+} from './checked-client.js';
+import {
+  connectionFulfilled,
+  connectionHumanView,
+  enrollmentRequestAccepted,
+  enrollmentRequestClaimed,
+  enrollmentRequestCreated,
+  enrollmentRequestRecord,
+} from './enrollment-answers.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { matching } from '../../../tests/matchers.js';
-import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
+import { withoutReplies } from './runtime-refusals.js';
 import { renderResult } from '../src/integration/result-view.js';
 import {
   connectionLostAnswer,
@@ -43,10 +59,13 @@ import {
   checkWith,
   enrollmentRequest,
   lostEnrollment,
-  outcomeUnknownAt,
   outcomeUnknownCases,
-  refusedBeforeHandler,
-  timedOutAnswer,
+  postHandlerAnswers,
+  transportLostAfterWrite,
+  unreadAnswer,
+  withheldAnswer,
+  type NextStep,
+  type ObservedCommand,
   type WriteFailure,
 } from './outcome-unknown.js';
 import { markerGate, markerNotice } from '../src/integration/login-passphrase.js';
@@ -145,26 +164,11 @@ const capture = (observe?: (text: string) => void, shape: StderrShape = standard
   };
 };
 
-const requestRecord = (kind: 'new_connection' | 'credential_replacement') => ({
-  requestId,
-  workspaceId: 'workspace-1',
-  kind,
-  connectorId: 'coinbase-advanced-trade',
-  rail: 'live_rail',
-  label: null,
-  targetConnectionId: kind === 'credential_replacement' ? connectionId : null,
-  requesterKind: 'agent',
-  requesterId: 'agent-1',
-  state: 'pending',
-  activeClaimId: null,
-  lastFailureReason: null,
-  fulfilledConnectionId: null,
-  createdAt: '2026-11-07T10:00:00.000Z',
-  expiresAt: '2026-11-07T11:00:00.000Z',
-  expiresAtMilliseconds: 1_793_444_400_000,
-  updatedAt: '2026-11-07T10:00:00.000Z',
-  version: 1,
-});
+const requestRecord = (kind: 'new_connection' | 'credential_replacement') =>
+  enrollmentRequestRecord(requestId, {
+    kind,
+    targetConnectionId: kind === 'credential_replacement' ? connectionId : null,
+  });
 
 const protectedInputProcess = (
   source: string,
@@ -399,72 +403,19 @@ describe('protected descriptor close failures', () => {
   }, 60_000);
 });
 
-const requestReference = {
-  revision: 'durable-record-reference.v1',
-  kind: 'durable-record-reference',
-  recordType: 'connection-enrollment-request',
-  recordId: requestId,
-};
+const acceptedRequest = enrollmentRequestAccepted(requestId);
 
-const created = {
-  kind: 'accepted',
-  record: requestReference,
-  version: { revision: 'record-version.v1', kind: 'record-version', value: 1 },
-  request: requestRecord('new_connection'),
-  replayed: false,
-};
+const requestReference = acceptedRequest.record;
 
-const claimed = {
-  kind: 'accepted',
-  record: requestReference,
-  version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
-  claim: { claimId, requestId, state: 'active', expiresAt: '2026-11-07T10:10:00.000Z' },
-  replayed: false,
-};
+const created = enrollmentRequestCreated(requestId);
 
-const connectionView = (warnings: readonly string[], settlementAsset: 'USD' | 'USDC' = 'USD') => ({
-  connectionId,
-  workspaceId: 'workspace-1',
-  connectorId: 'coinbase-advanced-trade',
-  connectorRevision: 1,
-  rail: 'live_rail',
-  label: null,
-  accountBinding: {
-    providerAccountRef: 'portfolio-1',
-    accountKind: 'DEFAULT',
-    booksAccountId: 'coinbase:live:portfolio-1',
-  },
-  settlementAsset,
-  credential: { algorithm: 'ecdsa-p256' },
-  permissions: {
-    canView: true,
-    canTrade: true,
-    canTransfer: warnings.includes('key_can_transfer'),
-    observedAt: '2026-11-07T10:00:01.000Z',
-  },
-  warnings,
-  transferOverride: warnings.includes('key_can_transfer'),
-  state: 'active',
-  blockedReason: null,
-  createdAt: '2026-11-07T10:00:01.000Z',
-  updatedAt: '2026-11-07T10:00:01.000Z',
-  version: 1,
-  observation: null,
-});
+const claimed = enrollmentRequestClaimed(requestId, claimId);
 
-const fulfilled = (warnings: readonly string[] = ['shared_key_risk'], riskNotice = false) => ({
-  kind: 'accepted',
-  record: {
-    revision: 'durable-record-reference.v1',
-    kind: 'durable-record-reference',
-    recordType: 'connection',
-    recordId: connectionId,
-  },
-  version: { revision: 'record-version.v1', kind: 'record-version', value: 1 },
-  connection: connectionView(warnings),
-  replayed: false,
-  riskNotice,
-});
+const connectionView = (warnings: readonly string[], settlementAsset: 'USD' | 'USDC' = 'USD') =>
+  connectionHumanView(connectionId, warnings, settlementAsset);
+
+const fulfilled = (warnings: readonly string[] = ['shared_key_risk'], riskNotice = false) =>
+  connectionFulfilled(connectionId, warnings, { riskNotice });
 
 const failedFulfillment = (reason: string) => ({
   kind: 'failed',
@@ -473,27 +424,25 @@ const failedFulfillment = (reason: string) => ({
   request: { ...requestRecord('new_connection'), lastFailureReason: reason, version: 3 },
 });
 
-type DurableIdentity = NonNullable<Parameters<CuratedConnection['invoke']>[2]>;
-
 interface InvokeCall {
   readonly operationId: string;
   readonly input: Readonly<Record<string, unknown>>;
-  readonly identity: DurableIdentity | undefined;
+  readonly identity: DaemonIdentity | undefined;
+  readonly requestId: string;
 }
 
-const fieldsOf = (value: unknown): Readonly<Record<string, unknown>> => {
-  if (value === undefined) return {};
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('an invocation input is not an object');
-  }
-  return Object.fromEntries(Object.entries(value));
+const settledAsAsked = (result: unknown, asset: unknown): unknown => {
+  const answer = jsonRecord(result);
+  return asset === undefined || answer.kind !== 'accepted'
+    ? answer
+    : { ...answer, connection: { ...jsonRecord(answer.connection), settlementAsset: asset } };
 };
 
 type Responder = (operationId: string, input: Readonly<Record<string, unknown>>) => unknown;
 
 const enrollmentResponses =
   (fulfillResult: unknown = fulfilled()): Responder =>
-  (operationId) => {
+  (operationId, { confirmedSettlementAsset }) => {
     switch (operationId) {
       case 'connections.enrollment-request.create':
         return created;
@@ -502,39 +451,36 @@ const enrollmentResponses =
       case 'connections.enrollment-request.claim':
         return claimed;
       case 'connections.enrollment-request.fulfill':
-        return fulfillResult;
+        return settledAsAsked(fulfillResult, confirmedSettlementAsset);
       default:
         throw new Error(`unexpected operation ${operationId}`);
     }
   };
 
-const connectionLostAt = (operationId: string, values: Readonly<Record<string, unknown>>) =>
-  outcomeUnknownAt(
-    connectionLostAnswer,
-    operationId,
-    typeof values.idempotencyKey === 'string'
-      ? { idempotencyKey: values.idempotencyKey }
-      : undefined,
-    true,
-  );
-
-const world = (respond: Responder, login?: (calls: readonly InvokeCall[]) => Promise<void>) => {
+const world = (
+  respond: Responder,
+  login?: (calls: readonly InvokeCall[]) => Promise<void>,
+  daemon: Pick<FakeDaemon, 'describe' | 'capabilities'> = {},
+) => {
   const calls: InvokeCall[] = [];
-  const invoke = vi.fn(async (operationId: string, input?: unknown, identity?: DurableIdentity) => {
-    const values = fieldsOf(input);
-    calls.push({ operationId, input: values, identity });
-    return respond(operationId, values);
-  });
   const client: CuratedConnection = {
+    ...checkedClient({
+      answer: async (operationId, input, identity, sentAs) => {
+        calls.push({ operationId, input, identity, requestId: sentAs });
+        return respond(operationId, input);
+      },
+      ...daemon,
+    }),
     capabilities: async () => ({ kind: 'capabilities' }),
-    invoke,
+    invoke: async () => {
+      throw new Error('connections commands ask only through the checked client');
+    },
     beginFreshChallenge: async () => {
       throw new Error('connections commands never use the fresh challenge path');
     },
     decisionSignature: () => {
       throw new Error('connections commands never sign a decision');
     },
-    lastRequestId: () => undefined,
     reply: withoutReplies,
     sessionProof: () => {
       throw new Error('connections commands never prove the session');
@@ -676,13 +622,38 @@ const expectNoKeyIn = (
   expect(result.stderr).not.toContain('PRIVATE KEY');
 };
 
-const identityOf = (call: InvokeCall | undefined): DurableIdentity => {
+const identityOf = (call: InvokeCall | undefined): DaemonIdentity => {
   if (call?.identity === undefined) throw new Error('the call carries no durable identity');
   return call.identity;
 };
 
+const lastSent = ({ calls }: { readonly calls: readonly InvokeCall[] }): string => {
+  const call = calls.at(-1);
+  if (call === undefined) throw new Error('the command sent no request');
+  return call.requestId;
+};
+
 const operationsOf = (calls: readonly InvokeCall[]): readonly string[] =>
   calls.map((call) => call.operationId);
+
+const expectUnread = (
+  result: ObservedCommand,
+  scene: { readonly calls: readonly InvokeCall[] },
+  expected: {
+    readonly operationId: string;
+    readonly next: NextStep;
+    readonly requestId?: string;
+  },
+): void => {
+  expect(operationsOf(scene.calls)).toEqual([expected.operationId]);
+  expectOutcomeUnknown(result, {
+    dispatchedRequestId: lastSent(scene),
+    ...expected,
+    answer: unreadAnswer('MALFORMED_RESPONSE'),
+    idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+    recoverable: true,
+  });
+};
 
 describe('stendar connections add coinbase', () => {
   it('creates, claims, and fulfills one new-connection request in order with a fresh identity per step, then prints the human view and the shared-key warning', async () => {
@@ -755,6 +726,7 @@ describe('stendar connections add coinbase', () => {
         keyName,
         '--settlement-asset',
         'USDC',
+        '--accept-withdrawal-risk',
         '--key-fd',
         String(keyFd),
         '--secret-fd',
@@ -1602,7 +1574,7 @@ describe('stendar connections key input refusals', () => {
     [
       'lost',
       () => {
-        throw connectionLostAt('connections.enrollment-request.fulfill', {});
+        throw transportLostAfterWrite();
       },
     ],
   ])(
@@ -1702,7 +1674,7 @@ describe('stendar connections fulfill', () => {
       'connections.enrollment-request.fulfill',
     ]);
     const [read, claim, fulfill] = result.scene.calls;
-    expect(read).toEqual({
+    expect(read).toMatchObject({
       operationId: 'connections.enrollment-request.read',
       input: { requestId },
       identity: undefined,
@@ -1728,7 +1700,10 @@ describe('stendar connections fulfill', () => {
     expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
     expect(result.fds.read).toEqual([]);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE' }),
+      failureEnvelope(
+        { kind: 'command-failed', code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE' },
+        lastSent(result.scene),
+      ),
     );
     expect(result.stderr).toBe(
       `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${requestId}\n`,
@@ -1746,7 +1721,9 @@ describe('stendar connections fulfill', () => {
 
     expect(result.exitCode).toBe(2);
     expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'unknown' }, lastSent(result.scene)),
+    );
   });
 
   it('reports a visible read that lacks its request as a malformed answer and exits 3 without claiming it', async () => {
@@ -1761,7 +1738,10 @@ describe('stendar connections fulfill', () => {
     expect(result.exitCode).toBe(3);
     expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      failureEnvelope(
+        { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        lastSent(result.scene),
+      ),
     );
   });
 
@@ -1781,12 +1761,38 @@ describe('stendar connections fulfill', () => {
       'connections.enrollment-request.claim',
       'connections.enrollment-request.fulfill',
     ]);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure, lastSent(result.scene)));
     expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('pending');
     expect(result.stderr).toBe(
       `The key was not accepted: credential_rejected. The request stays pending. Retry with: stendar connections fulfill ${requestId} --key-name ${keyName} ${descriptorAdvice}\n`,
     );
   });
+
+  it.each([
+    ['credential_rejected', 'The key was not accepted: credential_rejected.'],
+    [
+      'credential_can_transfer',
+      'This key can move funds out of Coinbase, so Stendar did not connect it.',
+    ],
+    ['settlement_asset_unknown', 'Coinbase showed no USD or USDC account in this portfolio.'],
+  ] as const)(
+    'names the state of a request that ended and advises no retry after a fulfillment failed with %s',
+    async (reason, message) => {
+      const failure = failedFulfillment(reason);
+      const ended = { ...failure, request: { ...failure.request, state: 'withdrawn' } };
+      const result = await runWithDescriptorKey(
+        ['connections', 'fulfill', requestId, '--key-name', keyName],
+        (operationId, values) =>
+          operationId === 'connections.enrollment-request.fulfill'
+            ? ended
+            : replacing('new_connection')(operationId, values),
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('withdrawn');
+      expect(result.stderr).toBe(`${message} The request is now withdrawn.\n`);
+    },
+  );
 
   it('prints the transfer refusal with the view-and-trade retry and the override retry for credential_can_transfer, exits 2, and sends no withdrawal-risk acceptance', async () => {
     const failure = failedFulfillment('credential_can_transfer');
@@ -1800,7 +1806,7 @@ describe('stendar connections fulfill', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls[2]?.input).not.toHaveProperty('acceptWithdrawalRisk');
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure, lastSent(result.scene)));
     expect(result.stderr).toBe(`${transferRefusalLine(requestId, keyName)}\n`);
   });
 
@@ -1943,60 +1949,6 @@ describe('stendar connections settlement asset', () => {
   });
 });
 
-describe('stendar connections lost responses', () => {
-  it('retries a durable call once with the same identity and input when its response is lost', async () => {
-    let lost = 0;
-    const result = await runWithDescriptorKey(
-      ['connections', 'add', 'coinbase', '--key-name', keyName],
-      (operationId, values) => {
-        if (operationId === 'connections.enrollment-request.fulfill' && lost === 0) {
-          lost += 1;
-          throw connectionLostAt(operationId, values);
-        }
-        return enrollmentResponses()(operationId, values);
-      },
-    );
-
-    expect(result.exitCode).toBe(0);
-    expect(operationsOf(result.scene.calls)).toEqual([
-      'connections.enrollment-request.create',
-      'connections.enrollment-request.claim',
-      'connections.enrollment-request.fulfill',
-      'connections.enrollment-request.fulfill',
-    ]);
-    const [, , first, second] = result.scene.calls;
-    expect(second?.identity).toEqual(first?.identity);
-    expect(second?.input).toEqual(first?.input);
-    expect(second?.input.privateKeyPem).toBe(result.pem);
-  });
-
-  it('reports the create lost twice as outcome-unknown with how to recover, because it may still complete, and exits 6', async () => {
-    const result = await runWithDescriptorKey(
-      ['connections', 'add', 'coinbase', '--key-name', keyName],
-      (operationId, values) => {
-        if (operationId === 'connections.enrollment-request.create') {
-          throw connectionLostAt(operationId, values);
-        }
-        return enrollmentResponses()(operationId, values);
-      },
-    );
-
-    expect(operationsOf(result.scene.calls)).toEqual([
-      'connections.enrollment-request.create',
-      'connections.enrollment-request.create',
-    ]);
-    const idempotencyKey = identityOf(result.scene.calls[0]).idempotencyKey;
-    expect(identityOf(result.scene.calls[1]).idempotencyKey).toBe(idempotencyKey);
-    expectOutcomeUnknown(result, {
-      answer: connectionLostAnswer,
-      operationId: 'connections.enrollment-request.create',
-      idempotencyKey,
-      next: lostEnrollment,
-      recoverable: true,
-    });
-  });
-});
-
 describe('stendar connections requests and decline', () => {
   it('lists pending requests with requester, connector, rail, and expiry', async () => {
     const page = { kind: 'listed', items: [requestRecord('new_connection')], nextCursor: null };
@@ -2013,6 +1965,7 @@ describe('stendar connections requests and decline', () => {
         operationId: 'connections.enrollment-request.list',
         input: { states: ['pending'], limit: 5, cursor: 'c1' },
         identity: undefined,
+        requestId: lastSent(scene),
       },
     ]);
     expect(printedItems(result.stdout).items[0]).toMatchObject({
@@ -2026,8 +1979,8 @@ describe('stendar connections requests and decline', () => {
 
   const declinedRequest = { ...requestRecord('new_connection'), state: 'declined', version: 2 };
   const declineAnswer = (replayed: boolean) => ({
-    ...created,
-    version: { ...created.version, value: 2 },
+    ...acceptedRequest,
+    version: { ...acceptedRequest.version, value: 2 },
     request: declinedRequest,
     replayed,
   });
@@ -2084,13 +2037,6 @@ describe('stendar connections requests and decline', () => {
     traceId: 'trace-1',
     requestId: 'request-1',
   };
-  const declineDisclosureFailure = {
-    revision: 'disclosure-failure.v1',
-    kind: 'disclosure-failure',
-    code: 'DISCLOSURE_FAILED',
-    diagnosticReference: 'diagnostic-1',
-    trace: declineTrace,
-  };
   const declineInvocationRejected = {
     revision: 'invocation-rejected.v1',
     kind: 'invocation-rejected',
@@ -2100,10 +2046,6 @@ describe('stendar connections requests and decline', () => {
     nextActions: [],
     trace: declineTrace,
   };
-  const declineUnavailable = {
-    kind: 'operation-unavailable',
-    operationId: 'connections.enrollment-request.decline',
-  };
   const declineBlocker = {
     revision: 'blocker.v1',
     kind: 'blocker',
@@ -2111,7 +2053,6 @@ describe('stendar connections requests and decline', () => {
     retryable: false,
     message: 'capability family connections is unavailable until M3',
   };
-  const declineBlocked = { ...declineUnavailable, restoringUnit: 'M3', blocker: declineBlocker };
 
   it.each(['idempotency_conflict', 'clock_uncertain', 'unknown', 'not_pending'])(
     'prints a %s refusal of the decline as a failure and exits 2',
@@ -2122,41 +2063,67 @@ describe('stendar connections requests and decline', () => {
       const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
       expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal, lastSent(scene)));
       expect(result.stderr).toBe('');
     },
   );
 
   it.each([
-    { name: 'an unavailable decline operation', response: declineUnavailable, stderr: '' },
     {
-      name: 'an unavailable decline operation with its restoring unit and blocker',
-      response: declineBlocked,
-      stderr: '',
+      name: 'an operation the daemon does not have',
+      describe: () => ({ kind: 'operation-unavailable' }),
+      shown: {},
     },
     {
-      name: 'an unavailable decline operation with no restoring unit or blocker',
-      response: { ...declineUnavailable, restoringUnit: null, blocker: null },
-      stderr: '',
+      name: 'an operation the daemon blocks until a later milestone',
+      describe: (described: Readonly<Record<string, unknown>>) => ({
+        ...described,
+        availability: 'unavailable',
+        restoringUnit: 'M3',
+        blocker: declineBlocker,
+      }),
+      shown: { restoringUnit: 'M3', blocker: declineBlocker },
     },
-    {
-      name: 'an invocation rejection',
-      response: declineInvocationRejected,
-      stderr: 'Rejected OPERATION_UNKNOWN.\n',
-    },
-    {
-      name: 'a disclosure failure',
-      response: declineDisclosureFailure,
-      stderr: 'Disclosure failed. Run: stendar diagnostics show diagnostic-1\n',
-    },
-  ])('keeps $name as the answer and exits 2', async ({ response, stderr }) => {
-    const scene = world(() => response);
+  ])('reports $name as unavailable, sends no decline, and exits 2', async ({ describe, shown }) => {
+    const scene = world(
+      () => {
+        throw new Error('an unavailable operation is never asked');
+      },
+      undefined,
+      { describe },
+    );
 
     const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
-    expect(result.stderr).toBe(stderr);
+    expect(JSON.parse(result.stdout)).toEqual({
+      requestId: matching.stringMatching(/^describe-[0-9a-f]{32}$/u),
+      result: {
+        kind: 'operation-unavailable',
+        operationId: 'connections.enrollment-request.decline',
+        ...shown,
+      },
+    });
+    expect(result.stderr).toBe('');
+    expect(scene.calls).toEqual([]);
+  });
+
+  it('prints an invocation the daemon rejected before it ran and exits 2', async () => {
+    const scene = world(() => declineInvocationRejected);
+
+    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope(
+        {
+          ...declineInvocationRejected,
+          trace: { ...declineTrace, requestId: identityOf(scene.calls[0]).callerRequestId },
+        },
+        lastSent(scene),
+      ),
+    );
+    expect(result.stderr).toBe('Rejected OPERATION_UNKNOWN.\n');
   });
 
   const otherRequestId = `cer_${'d'.repeat(32)}`;
@@ -2178,7 +2145,7 @@ describe('stendar connections requests and decline', () => {
     },
     {
       name: `a version other than the request's, replayed ${String(replayed)}`,
-      response: { ...declineAnswer(replayed), version: { ...created.version, value: 3 } },
+      response: { ...declineAnswer(replayed), version: { ...acceptedRequest.version, value: 3 } },
     },
   ];
 
@@ -2187,7 +2154,7 @@ describe('stendar connections requests and decline', () => {
       name: 'a request that is not declined',
       response: { ...declineAnswer(false), request: requestRecord('new_connection') },
     },
-    { name: 'no request', response: { ...created, request: undefined } },
+    { name: 'no request', response: { ...acceptedRequest, request: undefined } },
     { name: 'an unknown kind', response: { ...declineAnswer(false), kind: 'declined' } },
     {
       name: 'a secret-shaped field',
@@ -2205,52 +2172,32 @@ describe('stendar connections requests and decline', () => {
       response: { kind: 'rejected', reason: 'not_pending', note: 'extra' },
     },
     {
-      name: 'an unavailable result for another operation',
-      response: { ...declineUnavailable, operationId: 'connections.enrollment-request.claim' },
-    },
-    {
-      name: 'an unavailable result with a restoring unit and no blocker',
-      response: { ...declineUnavailable, restoringUnit: 'M3' },
-    },
-    {
-      name: 'an unavailable result with a blocker and no restoring unit',
-      response: { ...declineUnavailable, blocker: declineBlocker },
-    },
-    {
-      name: 'an unavailable result with an invalid restoring unit',
-      response: { ...declineBlocked, restoringUnit: 'soon' },
-    },
-    {
-      name: 'an unavailable result with an incomplete blocker',
-      response: { ...declineBlocked, blocker: { ...declineBlocker, message: undefined } },
-    },
-    {
-      name: 'an unavailable result with an unexpected blocker field',
-      response: { ...declineBlocked, blocker: { ...declineBlocker, note: 'extra' } },
-    },
-    {
-      name: 'an unavailable result with an unexpected field',
-      response: { ...declineBlocked, note: 'extra' },
-    },
-    {
       name: 'an invocation rejection that breaks the envelope',
       response: { kind: 'invocation-rejected', code: 'OPERATION_UNKNOWN' },
     },
     {
       name: 'a disclosure failure without a diagnostic reference',
-      response: { ...declineDisclosureFailure, diagnosticReference: undefined },
+      response: {
+        revision: 'disclosure-failure.v1',
+        kind: 'disclosure-failure',
+        code: 'DISCLOSURE_FAILED',
+      },
     },
-  ])('never reports $name as declined, and exits 3', async ({ response }) => {
-    const scene = world(() => response);
+  ])(
+    'never reports $name as declined or refused, says the decline may have happened, and exits 6',
+    async ({ response }) => {
+      const scene = world(() => response);
 
-    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+      const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
-    expect(result.exitCode).toBe(3);
-    expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
-    );
-    expect(result.stderr).toBe('malformed runtime response\n');
-  });
+      expectUnread(result, scene, {
+        operationId: 'connections.enrollment-request.decline',
+        next: checkWith('stendar connections requests'),
+        requestId,
+      });
+      expect(result.stdout).not.toContain('"declined"');
+    },
+  );
 });
 
 describe('stendar connections add coinbase --label', () => {
@@ -2311,9 +2258,17 @@ describe('stendar connections flag values', () => {
   });
 
   it('creates the request on the verification fixture rail when --rail verification_fixture is given', async () => {
+    const rail = 'verification_fixture';
+    const connected = fulfilled();
     const result = await runWithDescriptorKey(
-      ['connections', 'add', 'coinbase', '--rail', 'verification_fixture', '--key-name', keyName],
-      enrollmentResponses(),
+      ['connections', 'add', 'coinbase', '--rail', rail, '--key-name', keyName],
+      (operationId, input) =>
+        operationId === 'connections.enrollment-request.create'
+          ? { ...created, request: { ...created.request, rail } }
+          : enrollmentResponses({
+              ...connected,
+              connection: { ...connected.connection, rail },
+            })(operationId, input),
     );
 
     expect(result.exitCode).toBe(0);
@@ -2407,7 +2362,7 @@ describe('stendar connections piped key', () => {
 describe('stendar connections output order', () => {
   it('emits the connection human view before each warning line across stdout and stderr', async () => {
     const result = await runWithDescriptorKey(
-      ['connections', 'add', 'coinbase', '--key-name', keyName],
+      ['connections', 'add', 'coinbase', '--key-name', keyName, '--accept-withdrawal-risk'],
       enrollmentResponses(fulfilled(['key_can_transfer', 'shared_key_risk'])),
     );
 
@@ -3270,6 +3225,7 @@ describe('stendar connections list', () => {
         operationId: 'connections.list',
         input: { limit: 5, cursor: 'c1' },
         identity: undefined,
+        requestId: lastSent(scene),
       },
     ]);
     expect(JSON.parse(result.stdout)).toEqual(page);
@@ -3305,7 +3261,12 @@ describe('stendar connections show', () => {
 
     expect(result.exitCode).toBe(0);
     expect(scene.calls).toEqual([
-      { operationId: 'connections.read', input: { connectionId }, identity: undefined },
+      {
+        operationId: 'connections.read',
+        input: { connectionId },
+        identity: undefined,
+        requestId: lastSent(scene),
+      },
     ]);
     const printed = printedField(result.stdout, 'connection');
     expect(printed).toMatchObject({
@@ -3325,7 +3286,9 @@ describe('stendar connections show', () => {
     const result = await run({ argv: ['connections', 'show', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'unknown' }, lastSent(scene)),
+    );
   });
 
   it('refuses to print a response that carries a secret-shaped field and exits 3', async () => {
@@ -3340,7 +3303,7 @@ describe('stendar connections show', () => {
     expect(result.exitCode).toBe(3);
     expect(result.stdout).not.toContain('leaked-value');
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }, lastSent(scene)),
     );
   });
 
@@ -3371,16 +3334,6 @@ const refreshAccepted = {
   version: { revision: 'record-version.v1', kind: 'record-version', value: 2 },
   replayed: false,
 };
-
-const losingFirst =
-  (count: number, answer: unknown): Responder =>
-  (operationId, values) => {
-    if (count > 0) {
-      count -= 1;
-      throw connectionLostAt(operationId, values);
-    }
-    return answer;
-  };
 
 describe('stendar connections refresh', () => {
   it('requests one observation through connections.observe with a fresh durable identity per run', async () => {
@@ -3417,7 +3370,7 @@ describe('stendar connections refresh', () => {
     const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected, lastSent(scene)));
   });
 
   it('exits 0 or 2 for each refresh kind as connections.observe declares it', async () => {
@@ -3450,31 +3403,30 @@ describe('stendar connections refresh', () => {
       const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
       expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal, lastSent(scene)));
       expect(result.stderr).toBe('');
       expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
     },
   );
 
-  const refusalGuidance = {
-    'an unavailable operation': '',
-    'a rejected invocation': 'Rejected INPUT_INVALID.\n',
-    'a disclosure failure': 'Disclosure failed. Run: stendar diagnostics show diagnostic-1\n',
-  };
+  it('prints a refresh rejected before it ran with its guidance after one request, and exits 2', async () => {
+    const rejection = {
+      revision: 'invocation-rejected.v1',
+      kind: 'invocation-rejected',
+      code: 'INPUT_INVALID',
+      retryable: false,
+      fieldIssues: [],
+      nextActions: [],
+    };
+    const scene = world(() => rejection);
 
-  it.each(runtimeRefusals('connections.observe'))(
-    'prints %s with its guidance after one request, and exits 2',
-    async (refusal, response) => {
-      const scene = world(() => response);
+    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
-      const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
-
-      expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
-      expect(result.stderr).toBe(refusalGuidance[refusal]);
-      expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
-    },
-  );
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject(failureEnvelope(rejection, lastSent(scene)));
+    expect(result.stderr).toBe('Rejected INPUT_INVALID.\n');
+    expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
+  });
 
   it.each([
     { name: 'an accepted answer with no record or version', response: { kind: 'accepted' } },
@@ -3507,33 +3459,20 @@ describe('stendar connections refresh', () => {
       response: { kind: 'rejected', reason: 'not_active', accepted: true },
     },
     { name: 'an answer with no kind', response: { detail: 'no kind or flag' } },
-  ])('reports $name as malformed, prints none of it, and exits 3', async ({ response }) => {
-    const scene = world(() => response);
+  ])(
+    'prints none of $name, says the refresh may have happened, and exits 6',
+    async ({ response }) => {
+      const scene = world(() => response);
 
-    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+      const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
-    expect(result.exitCode).toBe(3);
-    expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
-    );
-    expect(result.stderr).toBe('malformed runtime response\n');
-    expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
-  });
-
-  it('reports a refresh lost twice as outcome-unknown with its idempotency key and the recovery command, and exits 6', async () => {
-    const scene = world(losingFirst(2, refreshAccepted));
-
-    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
-
-    expect(operationsOf(scene.calls)).toEqual(['connections.observe', 'connections.observe']);
-    expectOutcomeUnknown(result, {
-      answer: connectionLostAnswer,
-      operationId: 'connections.observe',
-      idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
-      next: checkWith(`stendar connections show ${connectionId}`),
-      recoverable: true,
-    });
-  });
+      expectUnread(result, scene, {
+        operationId: 'connections.observe',
+        next: checkWith(`stendar connections show ${connectionId}`),
+      });
+      expect(result.stdout).not.toContain('"accepted"');
+    },
+  );
 });
 
 const revocationLine =
@@ -3575,7 +3514,7 @@ describe('stendar connections disconnect', () => {
     expect(operationsOf(scene.calls)).toEqual(['connections.disconnect']);
     const [call] = scene.calls;
     expect(call?.input).toEqual({ ...identityOf(call), connectionId });
-    expect(identityOf(call).idempotencyKey).toMatch(/^connections-disconnect-[0-9a-f]{32}$/u);
+    expect(identityOf(call).idempotencyKey).toMatch(/^connections\.disconnect-[0-9a-f]{32}$/u);
     expect(JSON.parse(result.stdout)).toEqual(disconnected);
     expect(result.stderr).toBe(revocationLine);
     const view = result.channels.findIndex(
@@ -3592,7 +3531,7 @@ describe('stendar connections disconnect', () => {
     const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected, lastSent(scene)));
     expect(result.stderr).toBe('');
   });
 
@@ -3619,19 +3558,6 @@ describe('stendar connections disconnect', () => {
       name: 'accepted kind with a contradictory flag',
       response: { ...disconnected, accepted: false },
     },
-  ])('rejects a $name without claiming the key was removed', async ({ response }) => {
-    const scene = world(() => response);
-
-    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
-
-    expect(result.exitCode).toBe(3);
-    expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
-    );
-    expect(result.stderr).toBe('malformed runtime response\n');
-  });
-
-  it.each([
     {
       name: 'another connection',
       response: {
@@ -3657,43 +3583,21 @@ describe('stendar connections disconnect', () => {
         },
       },
     },
-  ])('never reports an accepted answer for $name as this disconnection', async ({ response }) => {
-    const scene = world(() => response);
+    { name: 'a secret-shaped field', response: { ...disconnected, clientSecret: 'leaked-value' } },
+  ])(
+    'prints nothing of an answer with $name, says the disconnection may have happened, claims no removed key, and exits 6',
+    async ({ response }) => {
+      const scene = world(() => response);
 
-    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+      const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
 
-    expect(result.exitCode).toBe(3);
-    expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
-    );
-    expect(result.stderr).toBe('malformed runtime response\n');
-    expect(operationsOf(scene.calls)).toEqual(['connections.disconnect']);
-  });
-
-  it('prints no revocation instruction when the disconnection response carries a secret-shaped field, and exits 3', async () => {
-    const scene = world(() => ({ ...disconnected, clientSecret: 'leaked-value' }));
-
-    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
-
-    expect(result.exitCode).toBe(3);
-    expect(result.stdout).not.toContain('leaked-value');
-    expect(result.stderr).toBe('malformed runtime response\n');
-  });
-
-  it('prints no revocation instruction when the disconnection response is lost twice, reports outcome-unknown, and exits 6', async () => {
-    const scene = world(losingFirst(2, disconnected));
-
-    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
-
-    expectOutcomeUnknown(result, {
-      answer: connectionLostAnswer,
-      operationId: 'connections.disconnect',
-      idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
-      next: checkWith(`stendar connections show ${connectionId}`),
-      recoverable: true,
-    });
-    expect(result.stderr).not.toContain(revocationLine);
-  });
+      expectUnread(result, scene, {
+        operationId: 'connections.disconnect',
+        next: checkWith(`stendar connections show ${connectionId}`),
+      });
+      expect(result.stderr).not.toContain(revocationLine);
+    },
+  );
 });
 
 const openActions = [
@@ -3718,7 +3622,7 @@ describe('stendar connections disconnect with outstanding obligations', () => {
     const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(outstanding));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(outstanding, lastSent(scene)));
     expect(result.stderr).toBe(
       [
         'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
@@ -3815,15 +3719,17 @@ describe('stendar connections disconnect with outstanding obligations', () => {
       response: { ...outstanding, openActionCount: 1 },
     },
   ])(
-    'prints an outstanding_obligations rejection with $name without the re-run instruction',
+    'never reports an outstanding_obligations rejection with $name as a refusal, gives no re-run instruction, and exits 6',
     async ({ response }) => {
       const scene = world(() => response);
 
       const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
 
-      expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
-      expect(result.stderr).toBe('');
+      expectUnread(result, scene, {
+        operationId: 'connections.disconnect',
+        next: checkWith(`stendar connections show ${connectionId}`),
+      });
+      expect(result.stderr).not.toContain('--acknowledge-outstanding');
     },
   );
 });
@@ -3942,100 +3848,330 @@ outcomeUnknownCases(
       stdout: result.stdout,
       stderr: result.stderr,
       writeKeys: daemon.writeKeys,
+      dispatchedRequestId: lastSent(result.scene),
     };
   },
-  { attempts: 2, firstRow: 'proves-the-shared-report' },
+  { through: 'the-checked-client', firstRow: 'proves-the-shared-report' },
 );
 
-const lostTransport: WriteFailure = (operationId, identity) =>
-  outcomeUnknownAt(connectionLostAnswer, operationId, identity, true);
+const elsewhere: Readonly<Record<string, unknown>> = {
+  'connections.enrollment-request.create': {
+    ...created,
+    record: { ...requestReference, recordId: `cer_${'d'.repeat(32)}` },
+  },
+  'connections.enrollment-request.claim': {
+    ...claimed,
+    claim: { ...claimed.claim, requestId: `cer_${'d'.repeat(32)}` },
+  },
+  'connections.enrollment-request.fulfill': {
+    ...failedFulfillment('credential_rejected'),
+    record: { ...requestReference, recordId: `cer_${'d'.repeat(32)}` },
+  },
+  'connections.enrollment-request.decline': {
+    ...acceptedRequest,
+    version: { ...acceptedRequest.version, value: 2 },
+    request: { ...requestRecord('new_connection'), state: 'declined', version: 2 },
+    record: { ...requestReference, recordId: `cer_${'d'.repeat(32)}` },
+  },
+  'connections.observe': { ...refreshAccepted, record: otherConnectionReference },
+  'connections.disconnect': { ...disconnected, record: otherConnectionReference },
+};
 
-const timedOutWrite: WriteFailure = (operationId, identity) =>
-  outcomeUnknownAt(timedOutAnswer, operationId, identity, true);
+const withheldDisclosure = {
+  output: {
+    revision: 'disclosure-failure.v1',
+    kind: 'disclosure-failure',
+    code: 'DISCLOSURE_FAILED',
+    diagnosticReference: 'diagnostic-1',
+  },
+  explanation:
+    'The daemon withheld its answer. See why with: stendar diagnostics show diagnostic-1.',
+} as const;
+
+const unacceptableAnswers = [
+  {
+    fault: 'an answer that breaks its contract',
+    output: () => ({ kind: 'accepted', note: 'unexpected-value' }),
+    answer: unreadAnswer('MALFORMED_RESPONSE'),
+  },
+  {
+    fault: 'an answer about something else',
+    output: (write: string) => elsewhere[write],
+    answer: unreadAnswer('MALFORMED_RESPONSE'),
+  },
+  {
+    fault: 'an OUTPUT_INVALID rejection, sent after the change ran',
+    output: () => ({
+      revision: 'invocation-rejected.v1',
+      kind: 'invocation-rejected',
+      code: 'OUTPUT_INVALID',
+      retryable: false,
+      fieldIssues: [],
+      nextActions: [],
+    }),
+    answer: withheldAnswer('OUTPUT_INVALID'),
+  },
+  {
+    fault: 'a rejection with a code this version does not know',
+    output: () => ({
+      revision: 'invocation-rejected.v1',
+      kind: 'invocation-rejected',
+      code: 'A_CODE_OF_A_NEWER_DAEMON',
+      retryable: false,
+      fieldIssues: [],
+      nextActions: [],
+    }),
+    answer: withheldAnswer('A_CODE_OF_A_NEWER_DAEMON'),
+  },
+  {
+    fault: 'a disclosure failure, sent after the change ran',
+    output: () => withheldDisclosure.output,
+    answer: withheldAnswer('DISCLOSURE_FAILED'),
+    explanation: withheldDisclosure.explanation,
+  },
+] as const;
 
 describe.each(stateChangingConnectionsCommands)(
-  '$command whose two tries fail in different ways',
+  '$command when its answer cannot be accepted',
   ({ write, respond, runWith, ...row }) => {
-    it.each([
-      {
-        first: 'a 503 REQUEST_TIMEOUT',
-        second: 'a 429 refusal',
-        failures: [timedOutWrite, refusedBeforeHandler],
-      },
-      {
-        first: 'a 503 REQUEST_TIMEOUT',
-        second: 'a lost connection',
-        failures: [timedOutWrite, lostTransport],
-      },
-      {
-        first: 'a lost connection',
-        second: 'a 503 REQUEST_TIMEOUT',
-        failures: [lostTransport, timedOutWrite],
-      },
-      {
-        first: 'a 429 refusal',
-        second: 'a 503 REQUEST_TIMEOUT',
-        failures: [refusedBeforeHandler, timedOutWrite],
-      },
-    ])(
-      'reports $first then $second as outcome-unknown, because the change may still complete, and exits 6',
-      async ({ failures }) => {
-        const daemon = failingWrite(
-          write,
-          respond,
-          (attempt) => failures[attempt - 1] ?? lostTransport,
+    it.each(unacceptableAnswers)(
+      'reports $fault as outcome-unknown after one send, goes no further, and exits 6',
+      async ({ output, answer, ...told }) => {
+        const result = await runWith((operationId, input) =>
+          operationId === write ? output(write) : respond(operationId, input),
         );
 
-        const result = await runWith(daemon.responder);
-
-        expect(daemon.writeKeys).toHaveLength(2);
+        const { calls } = result.scene;
+        expect(operationsOf(calls).filter((operationId) => operationId === write)).toHaveLength(1);
+        expect(calls.at(-1)?.operationId).toBe(write);
         expectOutcomeUnknown(result, {
-          answer: timedOutAnswer,
+          dispatchedRequestId: lastSent(result.scene),
+          ...told,
+          answer,
           operationId: write,
-          idempotencyKey: daemon.writeKeys[0] ?? null,
+          idempotencyKey: identityOf(calls.at(-1)).idempotencyKey,
           next: row.next,
           recoverable: true,
           ...('requestId' in row ? { requestId: row.requestId } : {}),
         });
-      },
-    );
-
-    it.each([
-      {
-        first: 'a lost connection',
-        second: 'a 429 refusal',
-        failures: [lostTransport, refusedBeforeHandler],
-      },
-      {
-        first: 'a 429 refusal',
-        second: 'a lost connection',
-        failures: [refusedBeforeHandler, lostTransport],
-      },
-    ])(
-      'reports $first then $second as outcome-unknown with how to recover, because the lost try may have committed, and exits 6',
-      async ({ failures }) => {
-        const daemon = failingWrite(
-          write,
-          respond,
-          (attempt) => failures[attempt - 1] ?? lostTransport,
-        );
-
-        const result = await runWith(daemon.responder);
-
-        const idempotencyKey = daemon.writeKeys[0];
-        expect(daemon.writeKeys).toEqual([idempotencyKey, idempotencyKey]);
-        expectOutcomeUnknown(result, {
-          answer: connectionLostAnswer,
-          operationId: write,
-          idempotencyKey: idempotencyKey ?? null,
-          next: row.next,
-          recoverable: true,
-          ...('requestId' in row ? { requestId: row.requestId } : {}),
-        });
+        expect(result.stdout).not.toContain('unexpected-value');
       },
     );
   },
 );
+
+const otherwiseConnected = [
+  { part: 'workspace', change: { workspaceId: 'workspace-2' } },
+  { part: 'connector', change: { connectorId: 'another-connector' } },
+  { part: 'rail', change: { rail: 'verification_fixture' } },
+  { part: 'label', change: { label: 'a label nobody asked for' } },
+];
+
+const fulfillingCommands = [
+  {
+    command: 'connections add',
+    createdHere: true,
+    argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+  },
+  {
+    command: 'connections fulfill',
+    createdHere: false,
+    argv: ['connections', 'fulfill', requestId, '--key-name', keyName],
+  },
+];
+
+describe.each(fulfillingCommands)(
+  '$command when the answer does not fit the request it fulfills or contradicts itself',
+  ({ argv, createdHere }) => {
+    const fulfill = 'connections.enrollment-request.fulfill';
+    const connected = fulfilled();
+    const failed = failedFulfillment('credential_rejected');
+
+    it.each([
+      ...otherwiseConnected.flatMap(({ part, change }) => [
+        {
+          answer: `a connection with another ${part}`,
+          output: { ...connected, connection: { ...connected.connection, ...change } },
+        },
+        {
+          answer: `a failure with another ${part}`,
+          output: { ...failed, request: { ...failed.request, ...change } },
+        },
+      ]),
+      {
+        answer: 'a failure that names another reason than its request',
+        output: { ...failed, reason: 'credential_can_transfer' },
+      },
+      {
+        answer: 'a failure with a reason that its request does not record',
+        output: { ...failed, request: { ...failed.request, lastFailureReason: null } },
+      },
+      {
+        answer: 'a failure recorded for another request',
+        output: { ...failed, record: { ...failed.record, recordId: `cer_${'f'.repeat(32)}` } },
+      },
+    ])('reports $answer as outcome-unknown after one send, and exits 6', async ({ output }) => {
+      const { scene, ...result } = await runWithDescriptorKey(argv, enrollmentResponses(output));
+
+      const sent = scene.calls.filter(({ operationId }) => operationId === fulfill);
+      expect(sent).toHaveLength(1);
+      expectOutcomeUnknown(result, {
+        dispatchedRequestId: lastSent(scene),
+        answer: unreadAnswer('MALFORMED_RESPONSE'),
+        operationId: fulfill,
+        idempotencyKey: identityOf(sent[0]).idempotencyKey,
+        next: enrollmentRequest(requestId, createdHere),
+        recoverable: true,
+        ...(createdHere ? {} : { requestId }),
+      });
+    });
+  },
+);
+
+describe('stendar connections decline whose answer is lost', () => {
+  it.each([
+    ['offers no recovery', () => offering(['describe', 'invoke'])],
+    [
+      'does not say what it offers',
+      () => {
+        throw transportLostAfterWrite();
+      },
+    ],
+  ])('names no operation-recover when the daemon %s', async (_name, capabilities) => {
+    const scene = world(
+      () => {
+        throw transportLostAfterWrite();
+      },
+      undefined,
+      { capabilities },
+    );
+
+    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+    expectOutcomeUnknown(result, {
+      dispatchedRequestId: lastSent(scene),
+      answer: connectionLostAnswer,
+      operationId: 'connections.enrollment-request.decline',
+      idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+      next: checkWith('stendar connections requests'),
+      recoverable: false,
+      requestId,
+    });
+    expect(scene.calls).toHaveLength(1);
+  });
+});
+
+describe('stendar connections with a daemon of another version', () => {
+  const nextVersion = enrollmentRequestDeclineContract.contractVersion + 1;
+  const declineWith = async (respond: () => unknown) => {
+    const scene = world(respond, undefined, {
+      describe: () =>
+        describedOperation('connections.enrollment-request.decline', {
+          contractVersion: nextVersion,
+          contractDigest: 'e'.repeat(64),
+        }),
+    });
+    return { ...(await run({ argv: ['connections', 'decline', requestId], scene })), scene };
+  };
+
+  it('says which versions differ when it cannot read the answer to a change it sent once, and exits 6', async () => {
+    const result = await declineWith(() => ({ kind: 'declined-by-a-later-build' }));
+
+    expectOutcomeUnknown(result, {
+      dispatchedRequestId: lastSent(result.scene),
+      answer: unreadAnswer('VERSIONS_DIFFER'),
+      explanation: `The daemon has version ${String(nextVersion)} of connections.enrollment-request.decline and this program has version ${String(nextVersion - 1)}, so this program cannot read the answer. Use one Stendar build for both.`,
+      operationId: 'connections.enrollment-request.decline',
+      idempotencyKey: identityOf(result.scene.calls[0]).idempotencyKey,
+      next: checkWith('stendar connections requests'),
+      recoverable: true,
+      requestId,
+    });
+    expect(result.scene.calls).toHaveLength(1);
+  });
+
+  const bothVersions = `The daemon has version ${String(nextVersion)} of connections.enrollment-request.decline and this program has version ${String(nextVersion - 1)}. Use one Stendar build for both.`;
+
+  it.each([
+    {
+      name: 'the connection is lost',
+      respond: () => Promise.reject(transportLostAfterWrite()),
+      reported: connectionLostAnswer,
+      explanation: bothVersions,
+    },
+    ...postHandlerAnswers.map((answer) => ({
+      name: `the daemon answers ${answer.code}`,
+      respond: () =>
+        Promise.reject(new ClientProtocolError({ ...answer, origin: 'daemon', message: 'failed' })),
+      reported: answer,
+      explanation: bothVersions,
+    })),
+    {
+      name: 'the daemon withholds its answer',
+      respond: () => withheldDisclosure.output,
+      reported: withheldAnswer('DISCLOSURE_FAILED'),
+      explanation: `${withheldDisclosure.explanation} ${bothVersions}`,
+    },
+  ])(
+    'names both versions and keeps the request when $name after one send, and exits 6',
+    async ({ respond, reported, explanation }) => {
+      const result = await declineWith(respond);
+
+      expectOutcomeUnknown(result, {
+        dispatchedRequestId: lastSent(result.scene),
+        answer: reported,
+        explanation,
+        operationId: 'connections.enrollment-request.decline',
+        idempotencyKey: identityOf(result.scene.calls[0]).idempotencyKey,
+        next: checkWith('stendar connections requests'),
+        recoverable: true,
+        requestId,
+      });
+      expect(result.scene.calls).toHaveLength(1);
+    },
+  );
+
+  it.each(['MALFORMED_RESPONSE', 'VERSIONS_DIFFER'] as const)(
+    'names both versions when a read ends in %s, and exits 3',
+    async (code) => {
+      const scene = world(
+        () =>
+          code === 'VERSIONS_DIFFER'
+            ? { kind: 'requests-of-a-later-build' }
+            : Promise.reject(new ClientProtocolError({ status: 200, code, message: 'unreadable' })),
+        undefined,
+        {
+          describe: () =>
+            describedOperation('connections.enrollment-request.list', {
+              contractVersion: 99,
+              contractDigest: 'e'.repeat(64),
+            }),
+        },
+      );
+
+      const result = await run({ argv: ['connections', 'requests'], scene });
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({ kind: 'command-failed', code }, lastSent(scene)),
+      );
+      expect(result.stderr).toMatch(
+        /The daemon has version 99 of connections\.enrollment-request\.list and this program has version \d+.*Use one Stendar build for both\./u,
+      );
+      expect(scene.calls).toHaveLength(1);
+    },
+  );
+
+  it('accepts an answer that still fits this program and the request', async () => {
+    const result = await declineWith(() => ({ kind: 'rejected', reason: 'not_pending' }));
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'rejected', reason: 'not_pending' }, lastSent(result.scene)),
+    );
+    expect(result.scene.calls).toHaveLength(1);
+  });
+});
 
 describe('stendar connections decline through the decline operation', () => {
   const through = (dispatch: DeclineDispatch) =>
@@ -4089,7 +4225,7 @@ describe('stendar connections decline through the decline operation', () => {
 
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(
-        failureEnvelope({ kind: 'rejected', reason: 'not_pending' }),
+        failureEnvelope({ kind: 'rejected', reason: 'not_pending' }, lastSent(scene)),
       );
       expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
       expect(dispatch.declineSubmissions()).toEqual([
@@ -4105,7 +4241,7 @@ describe('stendar connections decline through the decline operation', () => {
   });
 
   for (const replayed of [false, true]) {
-    it(`reports a decline answer that names another request as malformed, exits 3, and prints neither request, replayed ${String(replayed)}`, async () => {
+    it(`reports a committed decline whose answer names another request as outcome-unknown, exits 6, and prints nothing of the other request, replayed ${String(replayed)}`, async () => {
       await withDeclineDispatch(async (dispatch) => {
         const asked = await dispatch.createRequest('asked');
         const other = await dispatch.createRequest('other');
@@ -4126,17 +4262,16 @@ describe('stendar connections decline through the decline operation', () => {
 
         const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
 
-        expect(result.exitCode).toBe(3);
-        expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+        expectUnread(result, scene, {
+          operationId: declineOperationId,
+          next: checkWith('stendar connections requests'),
+          requestId: asked.requestId,
+        });
         expect(dispatch.declineSubmissions()).toEqual(
           Array.from({ length: replayed ? 2 : 1 }, () => submittedBy(scene.calls[0])),
         );
-        expect(JSON.parse(result.stdout)).toEqual(
-          failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
-        );
-        expect(result.stderr).toBe('malformed runtime response\n');
         expect(result.stdout).not.toContain(other.requestId);
-        expect(result.stdout).not.toContain(asked.requestId);
+        expect(result.stderr).not.toContain(other.requestId);
         expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
         expect(await dispatch.persisted(other.requestId)).toEqual(other);
         expect(await dispatch.declineEvents()).toBe(1);
@@ -4145,7 +4280,7 @@ describe('stendar connections decline through the decline operation', () => {
     });
   }
 
-  it('keeps the disclosure failure when the operation program reports another request, and prints neither request', async () => {
+  it('reports a committed decline whose answer the daemon withheld as outcome-unknown, exits 6, and prints nothing of the other request', async () => {
     let other: { readonly requestId: string } | undefined;
     await withDeclineDispatch(
       async (dispatch) => {
@@ -4155,17 +4290,26 @@ describe('stendar connections decline through the decline operation', () => {
 
         const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
 
-        expect(result.exitCode).toBe(2);
+        expect(result.exitCode).toBe(6);
         expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
         expect(dispatch.declineSubmissions()).toEqual([submittedBy(scene.calls[0])]);
         expect(JSON.parse(result.stdout)).toEqual(
           failureEnvelope(
-            matching.objectContaining({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' }),
+            {
+              kind: 'outcome-unknown',
+              code: 'DISCLOSURE_FAILED',
+              operationId: declineOperationId,
+              idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+              requestId: asked.requestId,
+            },
+            lastSent(scene),
           ),
         );
-        expect(result.stderr).toMatch(/^Disclosure failed\. Run: stendar diagnostics show \S+\n$/u);
+        expect(result.stderr).toMatch(
+          /The daemon withheld its answer\. See why with: stendar diagnostics show \S+\. /u,
+        );
         expect(result.stdout).not.toContain(other.requestId);
-        expect(result.stdout).not.toContain(asked.requestId);
+        expect(result.stderr).not.toContain(other.requestId);
         expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
         expect(dispatch.requestUpdates()).toBe(1);
       },
@@ -4186,45 +4330,12 @@ describe('stendar connections decline through the decline operation', () => {
     );
   });
 
-  it('replays a decline whose answer was lost after the change committed with the same identity, prints declined, and exits 0 after one change', async () => {
-    await withDeclineDispatch(async (dispatch) => {
-      const asked = await dispatch.createRequest('asked');
-      let dropped = 0;
-      const dropFirst = async (operationId: string, values: Readonly<Record<string, unknown>>) => {
-        const answer = await dispatch.invoke(operationId, values);
-        if (dropped > 0) return answer;
-        dropped += 1;
-        throw connectionLostAt(operationId, values);
-      };
-      const scene = world(dropFirst);
-
-      const result = await run({ argv: ['connections', 'decline', asked.requestId], scene });
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stderr).toBe('');
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        kind: 'declined',
-        record: { recordId: asked.requestId },
-        request: { requestId: asked.requestId, state: 'declined', version: 2 },
-        replayed: true,
-      });
-      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
-      const [first, second] = scene.calls;
-      expect(second?.identity).toEqual(first?.identity);
-      expect(second?.input).toEqual(first?.input);
-      expect(dispatch.declineSubmissions()).toEqual([submittedBy(first), submittedBy(first)]);
-      expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
-      expect(await dispatch.declineEvents()).toBe(1);
-      expect(dispatch.requestUpdates()).toBe(1);
-    });
-  });
-
-  it('reports a decline lost twice after the change committed as outcome unknown with exit 6, not a refusal, and a replay with the same identity reads the committed decline without a second change', async () => {
+  it('reports a decline lost after the change committed as outcome unknown with exit 6, not a refusal, and a replay with the same identity reads the committed decline without a second change', async () => {
     await withDeclineDispatch(async (dispatch) => {
       const asked = await dispatch.createRequest('asked');
       const dropAll = async (operationId: string, values: Readonly<Record<string, unknown>>) => {
         await dispatch.invoke(operationId, values);
-        throw connectionLostAt(operationId, values);
+        throw transportLostAfterWrite();
       };
       const scene = world(dropAll);
 
@@ -4233,22 +4344,24 @@ describe('stendar connections decline through the decline operation', () => {
       expect(result.exitCode).toBe(6);
       const idempotencyKey = identityOf(scene.calls[0]).idempotencyKey;
       expect(JSON.parse(result.stdout)).toEqual(
-        failureEnvelope({
-          kind: 'outcome-unknown',
-          code: connectionLostAnswer.code,
-          operationId: declineOperationId,
-          idempotencyKey,
-          requestId: asked.requestId,
-        }),
+        failureEnvelope(
+          {
+            kind: 'outcome-unknown',
+            code: connectionLostAnswer.code,
+            operationId: declineOperationId,
+            idempotencyKey,
+            requestId: asked.requestId,
+          },
+          lastSent(scene),
+        ),
       );
       expect(result.stderr).toContain(
         lostAnswerStatement(connectionLostAnswer, declineOperationId),
       );
       expect(result.stdout).not.toContain('rejected');
-      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
-      expect(scene.calls[1]?.input).toEqual(scene.calls[0]?.input);
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
       const original = submittedBy(scene.calls[0]);
-      expect(dispatch.declineSubmissions()).toEqual([original, original]);
+      expect(dispatch.declineSubmissions()).toEqual([original]);
       expect((await dispatch.persisted(asked.requestId))?.state).toBe('declined');
       expect(await dispatch.declineEvents()).toBe(1);
       expect(dispatch.requestUpdates()).toBe(1);
@@ -4261,8 +4374,8 @@ describe('stendar connections decline through the decline operation', () => {
         request: { requestId: asked.requestId, state: 'declined', version: 2 },
         replayed: true,
       });
-      expect(operationsOf(scene.calls)).toEqual([declineOperationId, declineOperationId]);
-      expect(dispatch.declineSubmissions()).toEqual([original, original, original]);
+      expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
+      expect(dispatch.declineSubmissions()).toEqual([original, original]);
       expect(await dispatch.declineEvents()).toBe(1);
       expect(dispatch.requestUpdates()).toBe(1);
     });

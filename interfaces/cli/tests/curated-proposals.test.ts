@@ -24,6 +24,7 @@ import { LookupFailed } from '../src/integration/outcome-unknown.js';
 import { markerGate, type MarkerGate } from '../src/integration/login-passphrase.js';
 import { matching } from '../../../tests/matchers.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const actionId = `act_${'a'.repeat(32)}`;
 const otherActionId = `act_${'b'.repeat(32)}`;
@@ -159,6 +160,7 @@ const connection = (
   proofs: ProofCall[] = [],
   signatures: unknown[] = [],
 ): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {
@@ -1834,5 +1836,5 @@ outcomeUnknownCases(
     const result = await run(row.argv, connection(daemon.invoke));
     return { ...result, writeKeys: daemon.writeKeys };
   },
-  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+  { through: 'the-older-calls', firstRow: 'one-test-like-the-rest' },
 );

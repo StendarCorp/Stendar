@@ -2,7 +2,7 @@
   "name": "@stendar/client-protocol",
   "version": "0.0.0",
   "private": true,
-  "description": "Framing, response envelopes, and the pinned local IPC client for the Stendar daemon's client protocol.",
+  "description": "Framing, response envelopes, and the installation layout for the Stendar daemon's client protocol.",
   "license": "AGPL-3.0-only",
   "files": [
     "dist",

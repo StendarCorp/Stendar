@@ -1,83 +1,20 @@
 import {
-  MESSAGING_CONFLICT_NEXT_STEP,
-  MESSAGING_CONFLICT_REASONS,
   MESSAGING_DECISION_MODE_FLAGS,
   messagingPollIsRecent,
   type TelegramChannelView,
   type MessagingOperationPrograms,
-  type MessagingConflictReason,
 } from '@stendar/control/authority/messaging';
-import type {
-  DoctorCauseRow,
-  DoctorPartObservation,
-  DoctorPartSource,
-} from '@stendar/control/doctor';
+import type { DoctorPartObservation, DoctorPartSource } from '@stendar/control/doctor';
+import { doctorParts, messagingConflictCause } from '@stendar/control/doctor/parts';
 import { humanId } from '@stendar/control/identity';
 import { Effect } from 'effect';
-
-const messagingRow = (
-  cause: string,
-  needsAction: boolean,
-  step: DoctorCauseRow['step'],
-): DoctorCauseRow => ({
-  partKind: 'messaging_channel',
-  cause,
-  needsAction,
-  step,
-  agent: { kind: 'none' },
-});
-
-const stepNeedingLogin = (text: string): DoctorCauseRow['step'] => ({
-  text,
-  secret: true,
-  reverses: false,
-});
-
-const conflictStep = stepNeedingLogin(MESSAGING_CONFLICT_NEXT_STEP);
-
-const conflictCause = (reason: MessagingConflictReason): string => `messaging_conflict_${reason}`;
-
-const rows = [
-  messagingRow(
-    'messaging_awaiting_start',
-    false,
-    stepNeedingLogin(
-      'Open the link that `stendar messaging telegram connect` printed and tap Start, or run that command again.',
-    ),
-  ),
-  messagingRow(
-    'messaging_awaiting_confirmation',
-    false,
-    stepNeedingLogin(
-      'Run `stendar messaging telegram connect` again to confirm the Telegram account.',
-    ),
-  ),
-  messagingRow(
-    'messaging_active',
-    false,
-    stepNeedingLogin('Run `stendar messaging status` to see the decision mode.'),
-  ),
-  messagingRow(
-    'messaging_poll_stale',
-    true,
-    stepNeedingLogin("Check this machine's network, then run `stendar doctor` again."),
-  ),
-  messagingRow('messaging_clock_uncertain', false, {
-    text: 'The clock part gives the step.',
-    secret: false,
-    reverses: false,
-  }),
-  ...MESSAGING_CONFLICT_REASONS.map((reason) =>
-    messagingRow(conflictCause(reason), true, conflictStep),
-  ),
-];
 
 const activeCause = (
   channel: Extract<TelegramChannelView, { readonly state: 'active' }>,
   nowMilliseconds: number | null,
 ): string => {
   if (channel.conflict.kind === 'detected') {
-    return conflictCause(channel.conflict.reason);
+    return messagingConflictCause(channel.conflict.reason);
   }
   if (nowMilliseconds === null) return 'messaging_clock_uncertain';
   return messagingPollIsRecent({
@@ -128,14 +65,7 @@ const observationOf = (
 export const makeDoctorMessagingPart = (input: {
   readonly readMessagingChannels: MessagingOperationPrograms['read'];
 }): DoctorPartSource => ({
-  rows,
-  notShown: {
-    messaging_channel: {
-      text: 'Run `stendar messaging status` to see every messaging channel.',
-      secret: false,
-      reverses: false,
-    },
-  },
+  ...doctorParts.messaging,
   read: async (principal, _time, nowMilliseconds) => {
     if (principal.kind !== 'human-session') return [];
     const channels = await Effect.runPromise(

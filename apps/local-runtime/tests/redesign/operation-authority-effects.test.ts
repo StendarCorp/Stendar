@@ -6,9 +6,9 @@ import {
   ClientProtocolError,
   DescribeResultSchema,
   QueryRequestSchema,
-  type ClientProtocolClient,
   type DescribeResult,
 } from '@stendar/client-protocol';
+import type { ClientProtocolClient } from '@stendar/client-wire';
 import {
   connectionOperationScopeSources,
   requestOperationScopeSources,

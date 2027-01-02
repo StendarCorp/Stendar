@@ -34,6 +34,7 @@ import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/
 import { applyAcceptedStandingAuthorization } from '@stendar/control/authority/standing-authorizations/assembly';
 import type { EmergencyCapability, EmergencyScope } from '@stendar/control/authority/emergency';
 import { applyAcceptedEmergencyAuthority } from '@stendar/control/authority/emergency/assembly';
+import { agreeing } from './support/agreeing-answers.js';
 import {
   enrolledHuman,
   financialEpoch,
@@ -187,7 +188,7 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
       );
       if (published === undefined) throw new Error(`missing operation ${operationId}`);
       traceNumber += 1;
-      return Effect.runPromise(
+      const result = await Effect.runPromise(
         dispatcher.dispatch({
           principal,
           operation: OperationReferenceSchema.parse({
@@ -208,6 +209,7 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
           }),
         }),
       );
+      return agreeing(operationId, result);
     };
     const invoke = async (
       principal: VerifiedPrincipalContext,

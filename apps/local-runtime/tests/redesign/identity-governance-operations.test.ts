@@ -34,9 +34,9 @@ import {
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import {
   createClientProtocolAuthorizationHeader,
-  createClientProtocolClient,
   type ClientProtocolCredential,
 } from '@stendar/client-protocol';
+import { createClientProtocolClient } from '@stendar/client-wire';
 import {
   monotonicEpoch,
   type PassphraseDerivationResource,

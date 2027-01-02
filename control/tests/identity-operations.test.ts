@@ -15,8 +15,10 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { createIdentityCeremonyHandler } from '@stendar/control/identity/ceremony';
 import {
+  countsItsRecoveryCodes,
   createIdentityOperations,
   identityOperationScopeSources,
+  identitySelfReadContract,
   type IdentityOperationDependencies,
 } from '@stendar/control/identity/operations';
 import { credentialId, type CredentialOwner } from '@stendar/control/identity/credentials/assembly';
@@ -238,6 +240,10 @@ describe('identity operation contracts', () => {
       (operation) => operation.contract.operationId === 'identity.self.read',
     );
     if (read === undefined) throw new Error('missing identity self read');
+    for (const principal of [humanPrincipal, agentPrincipal]) {
+      const self = identitySelfReadContract.output.parse(await read.handler({}, principal));
+      expect(countsItsRecoveryCodes(self)).toBe(true);
+    }
     await expect(read.handler({}, humanPrincipal)).resolves.toMatchObject({
       kind: 'self',
       recoveryCodeSet: {

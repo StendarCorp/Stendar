@@ -7,6 +7,7 @@ import { markerGate } from '../src/integration/login-passphrase.js';
 import { holdUntilReleased } from './pty-driver.js';
 import { promptedBy, requestedByAgent } from './request-requester-fixture.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const kind = process.argv[2];
 if (kind !== 'decide' && kind !== 'enable-live') {
@@ -97,6 +98,7 @@ const daemonAnswers: Readonly<Record<string, unknown>> = {
 
 const operations: string[] = [];
 const connection: CuratedConnection = {
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke: async (operationId: string) => {
     operations.push(operationId);

@@ -1,15 +1,10 @@
 import type { ActiveRoute } from '@stendar/control/authority';
 import type { HumanSessionPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
-import type { DoctorPartSource, DoctorStep } from '@stendar/control/doctor';
+import type { DoctorPartSource } from '@stendar/control/doctor';
+import { doctorParts } from '@stendar/control/doctor/parts';
 import { humanId } from '@stendar/control/identity';
 import type { TrustedTimeObservation } from '@stendar/control/lifecycle';
 import { Effect } from 'effect';
-
-const listRequests: DoctorStep = {
-  text: 'Run `stendar requests list`.',
-  secret: false,
-  reverses: false,
-};
 
 export const makeDoctorAuthorityParts = (input: {
   readonly countWaitingForHuman: (
@@ -18,34 +13,7 @@ export const makeDoctorAuthorityParts = (input: {
   ) => Effect.Effect<number, unknown>;
   readonly readRoutes: () => Effect.Effect<readonly ActiveRoute[], unknown>;
 }): DoctorPartSource => ({
-  rows: [
-    {
-      partKind: 'approval_route',
-      cause: 'route_set',
-      needsAction: false,
-      step: null,
-      agent: { kind: 'none' },
-    },
-    {
-      partKind: 'approval_route',
-      cause: 'route_missing',
-      needsAction: true,
-      step: {
-        text: 'Run `stendar routes set global --primary self`.',
-        secret: true,
-        reverses: false,
-      },
-      agent: { kind: 'none' },
-    },
-    {
-      partKind: 'pending_requests',
-      cause: 'control_changes_waiting',
-      needsAction: false,
-      step: listRequests,
-      agent: { kind: 'none' },
-    },
-  ],
-  notShown: { approval_route: null, pending_requests: listRequests },
+  ...doctorParts.authority,
   read: async (principal, time) => {
     if (principal.kind !== 'human-session') return [];
     const viewer = humanId(principal.humanId);

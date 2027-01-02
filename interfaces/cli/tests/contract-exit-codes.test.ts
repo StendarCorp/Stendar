@@ -72,6 +72,8 @@ import {
 import type { OutcomeContract } from '../src/integration/curated-support.js';
 import { decisionSettingsContracts } from '../src/integration/decision-settings.js';
 import { runtimeRefusals, repliesOf } from './runtime-refusals.js';
+import { checkedClient, unusedClient } from './checked-client.js';
+import { connectionHumanView, enrollmentRequestRecord } from './enrollment-answers.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 const channelId = MessagingChannelIdSchema.parse(`mch_${'5'.repeat(32)}`);
@@ -90,6 +92,7 @@ const answering = (
 ): CuratedConnection => ({
   session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
   lastRequestId: () => undefined,
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   beginFreshChallenge: async () => ({
     kind: 'challenge',
@@ -296,24 +299,6 @@ const rows: readonly Row[] = [
     run: curated({ kind: 'standing-authorizations-list', limit: undefined, cursor: undefined }),
   },
   {
-    group: 'connections',
-    command: 'connections requests',
-    contract: enrollmentRequestListContract,
-    run: curated({ kind: 'connections-requests', limit: undefined, cursor: undefined }),
-  },
-  {
-    group: 'connections',
-    command: 'connections list',
-    contract: connectionListContract,
-    run: curated({ kind: 'connections-list', limit: undefined, cursor: undefined }),
-  },
-  {
-    group: 'connections',
-    command: 'connections show',
-    contract: connectionReadContract,
-    run: curated({ kind: 'connections-show', connectionId: 'cbn_1' }),
-  },
-  {
     group: 'credentials',
     command: 'credential revoke',
     contract: identityCredentialRevokeContract,
@@ -456,6 +441,46 @@ const declaredKinds = (contract: OutcomeContract) => {
   }
 };
 
+const connectionId = `con_${'c'.repeat(32)}`;
+
+const checkedRows = [
+  {
+    command: 'connections requests',
+    contract: enrollmentRequestListContract,
+    run: curated({ kind: 'connections-requests', limit: undefined, cursor: undefined }),
+    answers: {
+      listed: { items: [enrollmentRequestRecord(`cer_${'a'.repeat(32)}`)], nextCursor: null },
+      'invalid-request': {},
+    },
+  },
+  {
+    command: 'connections list',
+    contract: connectionListContract,
+    run: curated({ kind: 'connections-list', limit: undefined, cursor: undefined }),
+    answers: {
+      listed: { view: 'human', items: [connectionHumanView(connectionId, [])], nextCursor: null },
+      'invalid-request': {},
+    },
+  },
+  {
+    command: 'connections show',
+    contract: connectionReadContract,
+    run: curated({ kind: 'connections-show', connectionId }),
+    answers: {
+      visible: { view: 'human', connection: connectionHumanView(connectionId, []) },
+      unknown: {},
+    },
+  },
+];
+
+const answeringChecked = (operationId: string, answer: unknown): CuratedConnection => ({
+  ...answering(operationId, answer),
+  invoke: async () => {
+    throw new Error('this command asks only through the checked client');
+  },
+  ...checkedClient({ answer: () => answer }),
+});
+
 const exitFor = (outcome: string): number => (outcome === 'succeeded' ? 0 : 2);
 
 describe('a curated command exits 0 on each kind its operation contract calls succeeded and 2 on each it calls refused', () => {
@@ -489,6 +514,31 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       });
     }
   });
+
+  it.each(checkedRows)(
+    'stendar $command exits as its contract declares for each kind, and 3 on an answer that breaks the contract',
+    async ({ contract, run, answers }) => {
+      const declared = declaredKinds(contract).map(({ answer, outcome }) => ({
+        kind: 'kind' in answer ? answer.kind : undefined,
+        exitCode: exitFor(outcome),
+      }));
+      const observed = await Promise.all(
+        Object.entries(answers).map(async ([kind, fields]) => ({
+          kind,
+          exitCode: await run(answeringChecked(contract.operationId, { kind, ...fields })),
+        })),
+      );
+      const broken = await Promise.all(
+        [
+          ...Object.entries(answers).map(([kind, fields]) => ({ kind, ...fields, accepted: true })),
+          { detail: 'no kind' },
+        ].map((answer) => run(answeringChecked(contract.operationId, answer))),
+      );
+
+      expect(observed).toEqual(declared);
+      expect(new Set(broken)).toEqual(new Set([3]));
+    },
+  );
 
   it('decision settings classify each signed operation with the contract of that same operation', () => {
     const pairs = Object.entries(decisionSettingsContracts).map(([operation, contract]) => ({

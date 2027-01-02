@@ -10,12 +10,14 @@ import {
   ClientProtocolError,
   ClientProtocolTransportNotSent,
   ClientProtocolTransportUncertain,
-  createClientProtocolClient,
   OUTCOME_UNKNOWN_PROTOCOL_CODES,
   type ClientProtocolRequest,
-  type ClientProtocolTransportResponse,
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
+import {
+  createClientProtocolClient,
+  type ClientProtocolTransportResponse,
+} from '@stendar/client-wire';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
 import {
@@ -24,13 +26,21 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
-import { POST_HANDLER_INVOCATION_REJECTION_CODES } from '@stendar/control/contracts';
-import { makeOperationRegistry } from '@stendar/control/contracts/assembly';
+import {
+  canonicalJsonSha256,
+  POST_HANDLER_INVOCATION_REJECTION_CODES,
+} from '@stendar/control/contracts';
+import {
+  makeOperationRegistry,
+  publishedOperationReference,
+} from '@stendar/control/contracts/assembly';
 import { identitySelfReadContract } from '@stendar/control/identity/operations';
 import { resolveInstallationLayout } from '@stendar/control/lifecycle';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { runningBuild } from '@stendar/client-protocol/installation';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
+import { createOperationClient } from '@stendar/operation-client';
+import { clientOperations } from '@stendar/operation-client/operations';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -90,6 +100,7 @@ const INSTRUCTIONS = [
   'Follow the continuation timing.',
 ].join('\n');
 
+const ACTION_ID = `act_${'2'.repeat(32)}`;
 const digest = (character: string) => character.repeat(64);
 const trace = {
   revision: 'trace-correlation.v1',
@@ -97,14 +108,22 @@ const trace = {
   traceId: 'trace_01',
   requestId: 'request_01',
 } as const;
+const ownReferences = new Map<string, ReturnType<typeof publishedOperationReference>>(
+  clientOperations.map(({ contract }) => [
+    contract.operationId,
+    publishedOperationReference(contract),
+  ]),
+);
+const THIS_BUILD = 'a';
 const reference = (operationId: string, character: string) => ({
   revision: 'operation-reference.v1',
   kind: 'operation-reference',
   operationId,
-  contractVersion: 1,
+  contractVersion: ownReferences.get(operationId)?.contractVersion ?? 1,
   inputDigest: digest(character),
   outputDigest: digest(character),
   contractDigest: digest(character),
+  ...(character === THIS_BUILD ? ownReferences.get(operationId) : {}),
 });
 const neverRun = async (): Promise<never> => {
   throw new Error('the fake runtime runs no operation handler');
@@ -123,7 +142,10 @@ const registration = makeOperationRegistry(
     proposalCardAnswerContract,
   ].map((contract) => ({ contract, handler: neverRun })),
 );
-const READ_ARTIFACT = { lifecycle: { recovery: { kind: 'not-applicable' } } } as const;
+const READ_ARTIFACT = {
+  stateEffect: { kind: 'read' },
+  lifecycle: { recovery: { kind: 'not-applicable' } },
+} as const;
 const principal = {
   revision: 'safe-principal-summary.v1',
   kind: 'safe-principal-summary',
@@ -216,21 +238,56 @@ const readyDaemon =
     throw new Error(`unexpected request ${request.kind}`);
   };
 
+const TracedSchema = z.looseObject({ trace: z.looseObject({ requestId: z.string() }) });
+
+const requestIdOf = (request: ClientProtocolRequest): string | undefined => {
+  if (request.kind === 'invoke') return request.invocation.requestId;
+  return request.kind === 'query' ? request.query.requestId : undefined;
+};
+
+const answeredTo = (
+  request: ClientProtocolRequest,
+  response: ClientProtocolTransportResponse,
+): ClientProtocolTransportResponse => {
+  const requestId = requestIdOf(request);
+  const traced = TracedSchema.safeParse(response.body);
+  return requestId === undefined ||
+    !traced.success ||
+    traced.data.trace.requestId !== trace.requestId
+    ? response
+    : { ...response, body: { ...traced.data, trace: { ...traced.data.trace, requestId } } };
+};
+
+const clientOver =
+  (
+    respond: Responder,
+    opened: (input: Parameters<InstallationConnector>[0]) => void = () => {},
+  ): InstallationConnector =>
+  (input) => {
+    opened(input);
+    const { descriptions } = input;
+    return createOperationClient({
+      ...(descriptions === undefined ? {} : { descriptions }),
+      wireFor: () =>
+        createClientProtocolClient({
+          protocolMajor: CLIENT_PROTOCOL_MAJOR,
+          transport: { request: async (request) => answeredTo(request, await respond(request)) },
+        }),
+    });
+  };
+
 const recordingDaemon = (respond: Responder) => {
   const credentials: unknown[] = [];
   const requests: ClientProtocolRequest[] = [];
-  const connect: InstallationConnector = ({ credential }) => {
-    credentials.push(credential);
-    return createClientProtocolClient({
-      protocolMajor: CLIENT_PROTOCOL_MAJOR,
-      transport: {
-        request: async (request) => {
-          requests.push(request);
-          return respond(request);
-        },
-      },
-    });
-  };
+  const connect = clientOver(
+    async (request) => {
+      requests.push(request);
+      return respond(request);
+    },
+    ({ credentialFor }) => {
+      credentials.push(credentialFor({ method: 'any', body: {}, requestId: 'any' }));
+    },
+  );
   return { connect, credentials, requests };
 };
 
@@ -1099,18 +1156,15 @@ describe('stendar_capabilities', () => {
       const ready = readyServer();
       const signals: (AbortSignal | undefined)[] = [];
       const requested = Promise.withResolvers<void>();
-      const unanswered: InstallationConnector = ({ signal }) => {
-        signals.push(signal);
-        return createClientProtocolClient({
-          protocolMajor: CLIENT_PROTOCOL_MAJOR,
-          transport: {
-            request: () => {
-              requested.resolve();
-              return new Promise<never>(() => {});
-            },
-          },
-        });
-      };
+      const unanswered = clientOver(
+        () => {
+          requested.resolve();
+          return new Promise<never>(() => {});
+        },
+        ({ signal }) => {
+          signals.push(signal);
+        },
+      );
       const { client } = await connect({ ...ready.config, connect: unanswered }, clientOptions);
       await client.listTools();
       const cancel = new AbortController();
@@ -1233,9 +1287,60 @@ describe('stendar_capabilities', () => {
 const callQuery = (client: Client, input: Record<string, unknown>) =>
   client.callTool({ name: 'stendar_query', arguments: input });
 
+const PLAN_ID = `pln_${'1'.repeat(32)}`;
+const PLAN_DIGEST = digest('d');
+
+const actionDto = (overrides: Record<string, unknown> = {}) => ({
+  id: ACTION_ID,
+  version: 1,
+  planId: PLAN_ID,
+  planDigest: PLAN_DIGEST,
+  state: 'scheduled',
+  terminalCause: null,
+  pendingReason: null,
+  coverage: { kind: 'policy_allow', standingAuthorizationId: null },
+  approvalValidity: { kind: 'none' },
+  financialResult: null,
+  objectiveMet: null,
+  blocker: null,
+  attempts: [],
+  ...overrides,
+});
+
+const heldAction = (overrides: Record<string, unknown> = {}) =>
+  actionDto({
+    state: 'awaiting_approval',
+    coverage: { kind: 'human_approval', standingAuthorizationId: null },
+    blocker: {
+      code: 'EMERGENCY_STOP',
+      message: 'an emergency stop at global holds this action, so it will not start',
+      details: { restrictionId: `emr_${'4'.repeat(32)}`, scopeKey: 'global' },
+    },
+    ...overrides,
+  });
+
+const FILL_FACTS = {
+  actionId: ACTION_ID,
+  executionPosture: 'verification_fixture',
+  provenance: {
+    bindingId: 'binding_1',
+    sourceSequence: 7,
+    observedAt: '2026-10-07T16:44:30.000Z',
+  },
+  recordedAt: '2026-10-07T16:44:30.000Z',
+} as const;
+
+const fillItem = (character: string) => ({
+  id: `fil_${character.repeat(32)}`,
+  orderId: `ord_${character.repeat(32)}`,
+  quantity: '1',
+  price: '1.03',
+  ...FILL_FACTS,
+});
+
 const FILLS = {
   kind: 'listed',
-  fills: [{ id: 'fill_01', quantity: '1', fee: { asset: 'USD', amount: '0.01' } }],
+  items: [fillItem('1')],
   nextCursor: null,
 };
 
@@ -1278,8 +1383,8 @@ describe('stendar_query', () => {
     expect(queriesOf(ready.daemon.requests)).toEqual([
       {
         queryKind: 'books.fills.list',
-        contractVersion: 1,
-        contractDigest: digest('a'),
+        contractVersion: reference('books.fills.list', THIS_BUILD).contractVersion,
+        contractDigest: reference('books.fills.list', THIS_BUILD).contractDigest,
         arguments: { limit: 5 },
         requestId: matching.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,255}$/u),
       },
@@ -1300,7 +1405,7 @@ describe('stendar_query', () => {
     const firstPage = { ...FILLS, nextCursor: pageTwoCursor };
     const secondPage = {
       ...FILLS,
-      fills: [{ id: 'fill_02', quantity: '2', fee: { asset: 'USD', amount: '0.02' } }],
+      items: [fillItem('2')],
     };
     const ready = queryServer((request) => {
       if (request.kind !== 'query') return undefined;
@@ -1543,7 +1648,7 @@ describe('stendar_query', () => {
 const NOW = new Date('2026-10-24T12:00:00.000Z');
 const ACTION_WAIT = {
   recordType: 'action',
-  recordId: 'act_01',
+  recordId: ACTION_ID,
   lastObservedVersion: 3,
   durationMs: 60_000,
 } as const;
@@ -1551,7 +1656,7 @@ const actionRecord = {
   revision: 'durable-record-reference.v1',
   kind: 'durable-record-reference',
   recordType: 'action',
-  recordId: 'act_01',
+  recordId: ACTION_ID,
 } as const;
 const version = (value: number) => ({
   revision: 'record-version.v1',
@@ -1560,7 +1665,7 @@ const version = (value: number) => ({
 });
 const ACTION = {
   kind: 'visible',
-  action: { id: 'act_01', state: 'awaiting_approval', version: 3 },
+  action: actionDto({ state: 'awaiting_approval', version: 3 }),
 };
 
 const waitingDaemon =
@@ -1594,12 +1699,12 @@ describe('stendar_query wait', () => {
 
     await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
     await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: { ...ACTION_WAIT, durationMs: 250 },
     });
 
@@ -1630,7 +1735,7 @@ describe('stendar_query wait', () => {
 
       const result = await callQuery(client, {
         kind: 'action.read',
-        arguments: { actionId: 'act_01' },
+        arguments: { actionId: ACTION_ID },
         wait: { ...ACTION_WAIT, durationMs: 0 },
       });
 
@@ -1647,12 +1752,12 @@ describe('stendar_query wait', () => {
 
     await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
     await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
 
@@ -1668,7 +1773,7 @@ describe('stendar_query wait', () => {
 
     const result = await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
 
@@ -1678,14 +1783,14 @@ describe('stendar_query wait', () => {
       operation: 'action.read',
       outcome: 'succeeded',
       result: ACTION,
-      wait: { kind: 'record-unchanged', recordType: 'action', recordId: 'act_01', version: 3 },
+      wait: { kind: 'record-unchanged', recordType: 'action', recordId: ACTION_ID, version: 3 },
       continuation: {
         notBefore: '2026-10-24T12:00:00.400Z',
         suggestedWaitMs: 1000,
         maximumWaitMs: 1000,
         wait: {
           recordType: 'action',
-          recordId: 'act_01',
+          recordId: ACTION_ID,
           lastObservedVersion: 3,
           durationMs: 1000,
         },
@@ -1693,6 +1798,37 @@ describe('stendar_query wait', () => {
       next: null,
     });
   });
+
+  it.each([
+    ['another record', { record: { ...actionRecord, recordId: `act_${'9'.repeat(32)}` } }],
+    ['another type of record', { record: { ...actionRecord, recordType: 'control-change' } }],
+  ])(
+    'rejects an answer about %s, and reads and continues nothing from it',
+    async (_name, answered) => {
+      for (const observed of [
+        { kind: 'record-changed', version: version(4), value: null },
+        { kind: 'record-unchanged', version: version(3), continuationAfterMs: 0 },
+      ]) {
+        const ready = waitServer(() => ({ ...observed, ...answered }));
+        const { client } = await connect(ready.config);
+
+        const result = await callQuery(client, {
+          kind: 'action.read',
+          arguments: { actionId: ACTION_ID },
+          wait: ACTION_WAIT,
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          outcome: 'rejected',
+          error: { code: 'MALFORMED_RESPONSE' },
+          next: null,
+        });
+        expect(waitsOf(ready.daemon.requests)).toHaveLength(1);
+        expect(queriesOf(ready.daemon.requests)).toEqual([]);
+      }
+    },
+  );
 
   it('returns record-changed with the new version and a continuation from the new version at once', async () => {
     const ready = waitServer((request) => ({
@@ -1705,20 +1841,20 @@ describe('stendar_query wait', () => {
 
     const result = await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
 
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      wait: { kind: 'record-changed', recordType: 'action', recordId: 'act_01', version: 5 },
+      wait: { kind: 'record-changed', recordType: 'action', recordId: ACTION_ID, version: 5 },
       continuation: {
         notBefore: '2026-10-24T12:00:00.000Z',
         suggestedWaitMs: 1000,
         maximumWaitMs: 1000,
         wait: {
           recordType: 'action',
-          recordId: 'act_01',
+          recordId: ACTION_ID,
           lastObservedVersion: 5,
           durationMs: 1000,
         },
@@ -1747,7 +1883,7 @@ describe('stendar_query wait', () => {
 
     const result = await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
 
@@ -1864,7 +2000,7 @@ describe('stendar_query recover', () => {
       tool: 'stendar_query',
       operation: 'action.propose',
       outcome: 'succeeded',
-      result: { kind: 'record-recovered', recordType: 'action', recordId: 'act_01', version: 2 },
+      result: { kind: 'record-recovered', recordType: 'action', recordId: ACTION_ID, version: 2 },
       wait: null,
       continuation: {
         notBefore: NOW.toISOString(),
@@ -1872,7 +2008,7 @@ describe('stendar_query recover', () => {
         maximumWaitMs: 1000,
         wait: {
           recordType: 'action',
-          recordId: 'act_01',
+          recordId: ACTION_ID,
           lastObservedVersion: 2,
           durationMs: 1000,
         },
@@ -2018,24 +2154,18 @@ describe('stendar_query text', () => {
   it('projects a read result into text with scalar fields at the top level and one level down and code and reason fields at every depth', async () => {
     const nested = {
       kind: 'visible',
-      count: 2,
-      tags: ['a', 'b'],
-      action: {
-        id: 'act_01',
-        state: 'denied',
+      action: heldAction({
         version: 4,
-        coverage: { kind: 'policy', standingAuthorizationId: null },
         blocker: {
           code: 'EMERGENCY_STOP',
           message: 'stopped',
-          detail: { reason: 'self', note: 'n' },
+          details: {
+            reason: 'self',
+            note: 'n',
+            other: [{ code: 'STOPPED', note: 'n' }, { note: 'n' }],
+          },
         },
-        attempts: [{ kind: 'submit', code: 'VENUE_REJECTED' }, { kind: 'submit' }],
-      },
-      actions: [
-        { id: 'act_02', state: 'executing', terminal: { reason: 'r' }, plan: { digest: 'd' } },
-      ],
-      meta: {},
+      }),
     };
     const ready = queryServer((request) =>
       request.kind === 'query' ? normalized(nested) : undefined,
@@ -2044,7 +2174,7 @@ describe('stendar_query text', () => {
 
     const result = await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
     });
 
     expect(result.structuredContent).toMatchObject({ result: nested });
@@ -2056,17 +2186,21 @@ describe('stendar_query text', () => {
       outcome: 'succeeded',
       result: {
         kind: 'visible',
-        count: 2,
-        tags: ['a', 'b'],
         action: {
-          id: 'act_01',
-          state: 'denied',
+          id: ACTION_ID,
           version: 4,
-          blocker: { code: 'EMERGENCY_STOP', detail: { reason: 'self' } },
-          attempts: [{ code: 'VENUE_REJECTED' }],
+          planId: PLAN_ID,
+          planDigest: PLAN_DIGEST,
+          state: 'awaiting_approval',
+          terminalCause: null,
+          pendingReason: null,
+          financialResult: null,
+          objectiveMet: null,
+          blocker: {
+            code: 'EMERGENCY_STOP',
+            details: { reason: 'self', other: [{ code: 'STOPPED' }] },
+          },
         },
-        actions: [{ id: 'act_02', state: 'executing', terminal: { reason: 'r' } }],
-        meta: {},
       },
       wait: null,
       continuation: null,
@@ -2075,36 +2209,27 @@ describe('stendar_query text', () => {
   });
 
   it('keeps a field named code or reason whole in the text at any depth even when its value is an object', async () => {
+    const reason = { kind: 'venue', venueCode: 'REJECTED' };
     const deep = {
       kind: 'visible',
-      action: {
-        id: 'act_01',
-        terminal: { reason: { kind: 'venue', detail: { venueCode: 'REJECTED' } }, note: 'n' },
-      },
+      action: heldAction({
+        blocker: { code: 'EMERGENCY_STOP', message: 'stopped', details: { reason, note: 'n' } },
+      }),
     };
     const ready = queryServer((request) =>
       request.kind === 'query' ? normalized(deep) : undefined,
     );
     const { client } = await connect(ready.config);
 
-    const result = await callQuery(client, { kind: 'action.read' });
+    const result = await callQuery(client, {
+      kind: 'action.read',
+      arguments: { actionId: ACTION_ID },
+    });
 
     expect(JSON.parse(textOf(result))).toMatchObject({
-      result: {
-        kind: 'visible',
-        action: {
-          id: 'act_01',
-          terminal: { reason: { kind: 'venue', detail: { venueCode: 'REJECTED' } } },
-        },
-      },
+      result: { action: { blocker: { code: 'EMERGENCY_STOP', details: { reason } } } },
     });
-    expect(
-      z
-        .object({ result: z.object({ action: z.object({ terminal: z.unknown() }) }) })
-        .parse(JSON.parse(textOf(result))).result.action.terminal,
-    ).toEqual({
-      reason: { kind: 'venue', detail: { venueCode: 'REJECTED' } },
-    });
+    expect(textOf(result)).not.toContain('note');
   });
 
   it('keeps only the wait outcome and the continuation in the text of an unchanged wait while structuredContent keeps the result', async () => {
@@ -2113,7 +2238,7 @@ describe('stendar_query text', () => {
 
     const result = await callQuery(client, {
       kind: 'action.read',
-      arguments: { actionId: 'act_01' },
+      arguments: { actionId: ACTION_ID },
       wait: ACTION_WAIT,
     });
 
@@ -2122,14 +2247,14 @@ describe('stendar_query text', () => {
       tool: 'stendar_query',
       operation: 'action.read',
       outcome: 'succeeded',
-      wait: { kind: 'record-unchanged', recordType: 'action', recordId: 'act_01', version: 3 },
+      wait: { kind: 'record-unchanged', recordType: 'action', recordId: ACTION_ID, version: 3 },
       continuation: {
         notBefore: '2026-10-24T12:00:00.400Z',
         suggestedWaitMs: 1000,
         maximumWaitMs: 1000,
         wait: {
           recordType: 'action',
-          recordId: 'act_01',
+          recordId: ACTION_ID,
           lastObservedVersion: 3,
           durationMs: 1000,
         },
@@ -2776,9 +2901,6 @@ const PLAN_INPUT = {
   executionPosture: 'verification_fixture',
 } as const;
 
-const PLAN_ID = `pln_${'1'.repeat(32)}`;
-const PLAN_DIGEST = digest('d');
-
 const PLANNED = {
   kind: 'planned',
   planId: PLAN_ID,
@@ -2924,10 +3046,13 @@ describe('stendar_owner_association_accept', () => {
       tool: 'stendar_owner_association_accept',
       operation: 'identity.owner.association.offer.accept',
       outcome: 'lost',
-      error: { code: 'response_lost', retryable: true },
+      error: {
+        code: 'response_lost',
+        retryable: true,
+        requestId: sentRequestId(ready.daemon.requests),
+      },
       next: null,
     });
-    expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     const listed = await client.listTools();
     const description = listed.tools.find(
       (tool) => tool.name === 'stendar_owner_association_accept',
@@ -3006,7 +3131,8 @@ describe('stendar_exchange_plan', () => {
     const ready = invokedOperation('exchange.plan', () => normalized(stendarSet));
     const { client } = await connect(ready.config);
 
-    const text = textOf(await callPlan(client));
+    const { limitPrice: _limitPrice, ...market } = PLAN_INPUT;
+    const text = textOf(await callPlan(client, { ...market, orderType: 'market' }));
 
     expect(JSON.parse(text)).toMatchObject({
       result: {
@@ -3021,37 +3147,7 @@ describe('stendar_exchange_plan', () => {
   });
 });
 
-const ACTION_ID = `act_${'2'.repeat(32)}`;
 const IDEMPOTENCY_KEY = 'propose-key-01';
-
-const actionDto = (overrides: Record<string, unknown> = {}) => ({
-  id: ACTION_ID,
-  version: 1,
-  planId: PLAN_ID,
-  planDigest: PLAN_DIGEST,
-  state: 'scheduled',
-  terminalCause: null,
-  pendingReason: null,
-  coverage: { kind: 'policy_allow', standingAuthorizationId: null },
-  approvalValidity: { kind: 'none' },
-  financialResult: null,
-  objectiveMet: null,
-  blocker: null,
-  attempts: [],
-  ...overrides,
-});
-
-const heldAction = (overrides: Record<string, unknown> = {}) =>
-  actionDto({
-    state: 'awaiting_approval',
-    coverage: { kind: 'human_approval', standingAuthorizationId: null },
-    blocker: {
-      code: 'EMERGENCY_STOP',
-      message: 'an emergency stop at global holds this action, so it will not start',
-      details: { restrictionId: `emr_${'4'.repeat(32)}`, scopeKey: 'global' },
-    },
-    ...overrides,
-  });
 
 const acceptedProposal = (action: ReturnType<typeof actionDto>, replayed: boolean) => ({
   kind: 'accepted',
@@ -3307,7 +3403,7 @@ const CARD_MATERIAL = {
   expiresAt: '2026-10-26T07:00:00.000Z',
 } as const;
 
-const CARD_MATERIAL_DIGEST = digest('c');
+const CARD_MATERIAL_DIGEST = canonicalJsonSha256(CARD_MATERIAL);
 
 const awaitingCardAction = actionDto({
   state: 'awaiting_approval',
@@ -3326,14 +3422,18 @@ const cardServer = (
   options: {
     readonly approve?: 'offered' | 'above_cap';
     readonly answered?: unknown;
-    readonly answerResponse?: ClientProtocolTransportResponse;
+    readonly answerResponse?: () => ClientProtocolTransportResponse;
+    readonly unanswered?: (request: ClientProtocolRequest, earlier: readonly string[]) => boolean;
     readonly proposed?: ReturnType<typeof actionDto>;
     readonly read?: unknown;
     readonly now?: unknown;
   } = {},
-) =>
-  queryServer((request) => {
+) => {
+  const earlier: string[] = [];
+  return queryServer((request) => {
+    if (options.unanswered?.(request, earlier) === true) throw lostAfterWrite();
     if (request.kind !== 'invoke') return undefined;
+    earlier.push(request.invocation.operation.operationId);
     switch (request.invocation.operation.operationId) {
       case 'action.propose':
         return normalized(acceptedProposal(options.proposed ?? awaitingCardAction, false));
@@ -3354,7 +3454,7 @@ const cardServer = (
         });
       case 'authority.proposal-card.answer': {
         const answer = z.object({ answer: z.string() }).loose().parse(request.invocation.input);
-        if (options.answerResponse !== undefined) return options.answerResponse;
+        if (options.answerResponse !== undefined) return options.answerResponse();
         return normalized(
           options.answered ?? {
             kind: 'decided',
@@ -3367,6 +3467,7 @@ const cardServer = (
         return undefined;
     }
   });
+};
 
 type CardReply = {
   readonly action: 'accept' | 'decline' | 'cancel';
@@ -3674,26 +3775,12 @@ describe('stendar_plan_propose approval card', () => {
   });
 
   it('reports an unknown outcome, not an undecided card, when the answer is lost after it was sent', async () => {
-    const ready = cardServer();
-    const connect = ready.config.connect;
-    if (connect === undefined) throw new Error('expected a test connector');
-    const config: MCPServerConfig = {
-      ...ready.config,
-      connect: (input) => {
-        const client = connect(input);
-        return {
-          ...client,
-          invoke: async (invocation) => {
-            if (invocation.operation.operationId === 'authority.proposal-card.answer') {
-              await client.invoke(invocation);
-              throw lostAfterWrite();
-            }
-            return client.invoke(invocation);
-          },
-        };
+    const ready = cardServer({
+      answerResponse: () => {
+        throw lostAfterWrite();
       },
-    };
-    const { client } = await connectCardClient(config, {
+    });
+    const { client } = await connectCardClient(ready.config, {
       action: 'accept',
       content: { decision: 'approve' },
     });
@@ -3708,23 +3795,11 @@ describe('stendar_plan_propose approval card', () => {
   });
 
   it('reports a card answer as not sent, not an unknown outcome, when the lookup of its operation loses its answer before the answer is sent', async () => {
-    const ready = cardServer();
-    const connect = ready.config.connect;
-    if (connect === undefined) throw new Error('expected a test connector');
-    const config: MCPServerConfig = {
-      ...ready.config,
-      connect: (input) => {
-        const client = connect(input);
-        return {
-          ...client,
-          describe: async (operationId) => {
-            if (operationId === 'authority.proposal-card.answer') throw lostAfterWrite();
-            return client.describe(operationId);
-          },
-        };
-      },
-    };
-    const { client } = await connectCardClient(config, {
+    const ready = cardServer({
+      unanswered: (request) =>
+        request.kind === 'describe' && request.operationId === 'authority.proposal-card.answer',
+    });
+    const { client } = await connectCardClient(ready.config, {
       action: 'accept',
       content: { decision: 'approve' },
     });
@@ -3739,29 +3814,10 @@ describe('stendar_plan_propose approval card', () => {
   });
 
   it('returns the recorded proposal with its decide step, never a failure, when the runtime stops answering after the proposal and before the card is read', async () => {
-    const ready = cardServer();
-    const connect = ready.config.connect;
-    if (connect === undefined) throw new Error('expected a test connector');
-    let proposed = false;
-    const config: MCPServerConfig = {
-      ...ready.config,
-      connect: (input) => {
-        const client = connect(input);
-        return {
-          ...client,
-          invoke: async (invocation) => {
-            const answer = await client.invoke(invocation);
-            if (invocation.operation.operationId === 'action.propose') proposed = true;
-            return answer;
-          },
-          capabilities: async () => {
-            if (proposed) throw lostAfterWrite();
-            return client.capabilities();
-          },
-        };
-      },
-    };
-    const { client } = await connectCardClient(config, {
+    const ready = cardServer({
+      unanswered: (_request, earlier) => earlier.includes('action.propose'),
+    });
+    const { client } = await connectCardClient(ready.config, {
       action: 'accept',
       content: { decision: 'approve' },
     });
@@ -3779,15 +3835,16 @@ describe('stendar_plan_propose approval card', () => {
 
   it('reports a card answer the runtime refused before its handler as not sent', async () => {
     const ready = cardServer({
-      answerResponse: ok({
-        revision: 'invocation-rejected.v1',
-        kind: 'invocation-rejected',
-        code: 'MISSING_SCOPE',
-        retryable: false,
-        fieldIssues: [],
-        nextActions: [],
-        trace,
-      }),
+      answerResponse: () =>
+        ok({
+          revision: 'invocation-rejected.v1',
+          kind: 'invocation-rejected',
+          code: 'MISSING_SCOPE',
+          retryable: false,
+          fieldIssues: [],
+          nextActions: [],
+          trace,
+        }),
     });
     const { client } = await connectCardClient(ready.config, {
       action: 'accept',
@@ -4187,15 +4244,16 @@ describe('stendar_plan_propose approval card app', () => {
 
   it('lets the human answer again on the card page when the answer never reached the runtime', async () => {
     const ready = cardServer({
-      answerResponse: ok({
-        revision: 'invocation-rejected.v1',
-        kind: 'invocation-rejected',
-        code: 'MISSING_SCOPE',
-        retryable: false,
-        fieldIssues: [],
-        nextActions: [],
-        trace,
-      }),
+      answerResponse: () =>
+        ok({
+          revision: 'invocation-rejected.v1',
+          kind: 'invocation-rejected',
+          code: 'MISSING_SCOPE',
+          retryable: false,
+          fieldIssues: [],
+          nextActions: [],
+          trace,
+        }),
     });
     const { client } = await connectCardClient(
       ready.config,
@@ -5474,7 +5532,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     ).toEqual(['authority.emergency.stop']);
   });
 
-  it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
+  it('reports a stop of another scope than the agent asked for as lost, and names no resume command for it', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
       normalized(recordedStop({ scopeKey: 'workspace:default' })),
     );
@@ -5482,10 +5540,15 @@ describe('stendar_emergency_stop resume guidance', () => {
 
     const result = await callStop(client);
 
-    expect(result.structuredContent).toMatchObject({
-      outcome: 'succeeded',
-      next: resumeSteps('workspace:default'),
-    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual(
+      keyedLost(
+        'stendar_emergency_stop',
+        'authority.emergency.stop',
+        STOP_KEY,
+        sentRequestId(ready.daemon.requests),
+      ),
+    );
   });
 
   it('names the commands for a replayed stop that the runtime returns for the same idempotencyKey', async () => {
@@ -5555,16 +5618,19 @@ describe('stendar_emergency_stop resume guidance', () => {
     );
   });
 
-  it('returns both commands for a recorded scope key at the contract maximum length', async () => {
-    const scopeKey = `self:agent:${'a'.repeat(245)}`;
+  it('returns both commands for the longest scope a stop accepts', async () => {
+    const principalId = 'a'.repeat(128);
+    const scopeKey = `self:automation:${principalId}`;
     const ready = invokedOperation('authority.emergency.stop', () =>
       normalized(recordedStop({ scopeKey })),
     );
     const { client } = await connect(ready.config);
 
-    const result = await callStop(client);
+    const result = await callStop(client, {
+      idempotencyKey: STOP_KEY,
+      scope: { kind: 'self', principalKind: 'automation', principalId },
+    });
 
-    expect(scopeKey).toHaveLength(256);
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
@@ -5749,7 +5815,7 @@ const enrollmentDto = (overrides: Record<string, unknown> = {}) => ({
   fulfilledConnectionId: null,
   createdAt: '2026-11-12T17:00:00.000Z',
   expiresAt: '2026-11-12T18:00:00.000Z',
-  expiresAtMilliseconds: 1_794_502_800_000,
+  expiresAtMilliseconds: Date.parse('2026-11-12T18:00:00.000Z'),
   updatedAt: '2026-11-12T17:00:00.000Z',
   version: 1,
   ...overrides,
@@ -6160,6 +6226,16 @@ const NEW_KEY_SECOND_REQUEST =
 const NEW_KEY_SECOND_STOP =
   'A repeat under a new idempotencyKey starts a new call, which can record a second stop.';
 
+const LOST_WITH_OR_WITHOUT_A_CHECK = [
+  'If the answer is lost after the call was sent, the result is outcome lost.',
+  'When its next names a stendar_query check, run it.',
+  'When its next is null, nothing shows that a repeat is safe, so check its effect before another call.',
+];
+
+const LOST_STOP_WITH_A_CHECK = [
+  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
+];
+
 const stateChangingTools = [
   {
     tool: 'stendar_plan_propose',
@@ -6167,6 +6243,7 @@ const stateChangingTools = [
     key: IDEMPOTENCY_KEY,
     keyLimit: 128,
     input: PROPOSE_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_NEW_CALL,
     call: (client: Client) => callPropose(client),
@@ -6177,6 +6254,7 @@ const stateChangingTools = [
     key: CONTROL_KEY,
     keyLimit: 256,
     input: CONTROL_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_SECOND_REQUEST,
     call: (client: Client) => callControlRequest(client),
@@ -6187,6 +6265,7 @@ const stateChangingTools = [
     key: CONNECTION_KEY,
     keyLimit: 128,
     input: CONNECTION_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_SECOND_REQUEST,
     call: (client: Client) => callConnectionRequest(client),
@@ -6197,6 +6276,7 @@ const stateChangingTools = [
     key: CANCEL_KEY,
     keyLimit: 128,
     input: CANCEL_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_NEW_CALL,
     call: (client: Client) => callCancel(client),
@@ -6207,6 +6287,7 @@ const stateChangingTools = [
     key: STOP_KEY,
     keyLimit: 256,
     input: STOP_INPUT,
+    lost: LOST_STOP_WITH_A_CHECK,
     repeat: STOP_SAME_KEY_REPEAT,
     newKey: NEW_KEY_SECOND_STOP,
     call: (client: Client) => callStop(client),
@@ -6243,6 +6324,16 @@ const readsOf = (requests: readonly ClientProtocolRequest[]) =>
     return request.kind === 'query' ? [{ query: request.query.queryKind }] : [];
   });
 
+describe('the stendar_query description', () => {
+  it('offers recover only for a lost call whose result names that check', async () => {
+    const sentences = await descriptionSentences('stendar_query');
+
+    expect(sentences.filter((sentence) => sentence.startsWith('With recover'))).toEqual([
+      "With recover, it runs the check that a lost call's next names: pass that call's operation ID as kind and its idempotencyKey, and the result is record-recovered with the record to follow, or not-found-yet.",
+    ]);
+  });
+});
+
 describe('registered tools that take an idempotencyKey', () => {
   it('are exactly the state-changing tools whose lost answers these tests drive', async () => {
     const { client } = await connect(readyServer().config);
@@ -6267,17 +6358,29 @@ const descriptionSentences = async (tool: string) => {
 
 describe.each(stateChangingTools)(
   '$tool description of a keyed call',
-  ({ tool, repeat, newKey }) => {
+  ({ tool, lost, repeat, newKey }) => {
     it('asks the agent for a new idempotencyKey of its own for each new change', async () => {
       expect(await descriptionSentences(tool)).toContain(
         'Give each new change a new idempotencyKey of your own.',
       );
     });
 
-    it('says that a lost answer returns outcome lost with next naming the stendar_query check to run', async () => {
-      expect(await descriptionSentences(tool)).toContain(
-        'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
-      );
+    it('promises a stendar_query check after a lost answer only as far as its result always names one', async () => {
+      const sentences = await descriptionSentences(tool);
+
+      expect(
+        sentences.filter((sentence) =>
+          /\banswer is lost\b|\bits? next\b|next names the stendar_query/u.test(sentence),
+        ),
+      ).toEqual(lost);
+    });
+
+    it('names the limit of a lost answer without a check after all it says about a repeat', async () => {
+      const sentences = await descriptionSentences(tool);
+      const limit = sentences.findIndex((sentence) => sentence.startsWith('When its next is null'));
+      const lastRepeat = sentences.findLastIndex((sentence) => sentence.startsWith('A repeat'));
+
+      expect(limit === -1 ? lost.length === 1 : limit > lastRepeat).toBe(true);
     });
 
     it('says exactly what a repeat with the same arguments and the same idempotencyKey returns', async () => {
@@ -6351,7 +6454,7 @@ describe.each(stateChangingTools)(
 );
 
 describe.each(stateChangingTools)('$tool lost result type', ({ tool, operation, key }) => {
-  it('types the lost result in the output schema as retryable, with the guidance that its lost answers carry', async () => {
+  it('types the lost result in the output schema with the guidance that its lost answers carry', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -6362,11 +6465,73 @@ describe.each(stateChangingTools)('$tool lost result type', ({ tool, operation, 
     const lost = outputSchema.oneOf?.find(
       (variant) => variant.properties?.outcome?.const === 'lost',
     );
-    expect(lost?.properties?.error?.properties?.retryable?.const).toBe(true);
-    expect(lost?.properties?.next?.properties?.guidance?.const).toBe(
-      lostCheck(operation, key).guidance,
-    );
+    const next = lost?.properties?.next;
+    expect(nonNull(next)?.properties?.guidance?.const).toBe(lostCheck(operation, key).guidance);
+    const retryable = lost?.properties?.error?.properties?.retryable;
+    if (operation === 'authority.emergency.stop') {
+      expect(retryable?.const).toBe(true);
+      expect(next?.anyOf).toBeUndefined();
+    } else {
+      expect(retryable?.type).toBe('boolean');
+      expect(next?.anyOf).toContainEqual({ type: 'null' });
+    }
   });
+});
+
+const DescribedArtifactSchema = z.looseObject({ lifecycle: z.looseObject({}) });
+
+describe.each(
+  stateChangingTools.filter(({ operation }) => operation !== 'authority.emergency.stop'),
+)('$tool lost answer without a recovery', ({ tool, operation, key, call }) => {
+  const readsNoRecord = {
+    'the daemon keeps no record under the key': (request: ClientProtocolRequest) => {
+      if (request.kind !== 'describe' || request.operationId !== operation) return undefined;
+      const { lifecycle: published, ...artifact } = DescribedArtifactSchema.parse(
+        registration.describe(operation)?.artifact,
+      );
+      const lifecycle = { ...published, recovery: { kind: 'not-applicable' } };
+      return ok({
+        kind: 'operation-described',
+        contract: reference(operation, THIS_BUILD),
+        artifact: { ...artifact, lifecycle },
+      });
+    },
+    'the daemon offers no recovery': () => undefined,
+  };
+
+  it.each(['the daemon keeps no record under the key', 'the daemon offers no recovery'] as const)(
+    'promises no check and no safe repeat when %s',
+    async (name) => {
+      const ready = queryServer((request) => {
+        if (request.kind === 'invoke' && request.invocation.operation.operationId === operation) {
+          throw lostAfterWrite();
+        }
+        return readsNoRecord[name](request);
+      });
+      if (name === 'the daemon offers no recovery') {
+        ready.state.facilities = ALL_FACILITIES.filter((facility) => facility !== 'recover');
+      }
+      const { client } = await connect(ready.config);
+
+      const result = await call(client);
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual({
+        tool,
+        operation,
+        outcome: 'lost',
+        error: {
+          code: 'response_lost',
+          retryable: false,
+          requestId: sentRequestId(ready.daemon.requests),
+          idempotencyKey: key,
+          message:
+            'Stendar could not confirm that the daemon can look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.',
+        },
+        next: null,
+      });
+    },
+  );
 });
 
 describe.each(stateChangingTools)('$tool check after a lost answer', ({ operation, key, call }) => {
@@ -6376,7 +6541,8 @@ describe.each(stateChangingTools)('$tool check after a lost answer', ({ operatio
         throw lostAfterWrite();
       }
       if (request.kind === 'recover') return ok({ kind: 'record-unknown' });
-      if (request.kind === 'query') return normalized({ restrictions: [] });
+      if (request.kind === 'query')
+        return normalized({ kind: 'emergency', restrictions: [], grants: [], selfStop: null });
       return undefined;
     });
     const { client } = await connect(ready.config);
@@ -6559,10 +6725,13 @@ describe('stendar_owner_association_accept when the runtime rejects and the offe
         tool: 'stendar_owner_association_accept',
         operation: 'identity.owner.association.offer.accept',
         outcome: 'lost',
-        error: { code: 'response_lost', retryable: true },
+        error: {
+          code: 'response_lost',
+          retryable: true,
+          requestId: sentRequestId(ready.daemon.requests),
+        },
         next: null,
       });
-      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     },
   );
 });
@@ -6571,7 +6740,7 @@ describe('an approval card answer that the runtime rejects although it may have 
   it.each(rejectionsWithAChangeInDoubt)(
     'reports an unknown outcome, not an undecided card, and sends the answer once, when the runtime rejects with $code',
     async (rejection) => {
-      const ready = cardServer({ answerResponse: rejectionInDoubt(rejection) });
+      const ready = cardServer({ answerResponse: () => rejectionInDoubt(rejection) });
       const { client } = await connectCardClient(ready.config, {
         action: 'accept',
         content: { decision: 'approve' },
@@ -6595,7 +6764,7 @@ describe('an approval card answer that the runtime rejects although it may have 
     'says on the card page that the answer may have been recorded and takes no second answer, when the runtime rejects with $code',
     async (rejection) => {
       const { client } = await connectCardClient(
-        cardServer({ answerResponse: rejectionInDoubt(rejection) }).config,
+        cardServer({ answerResponse: () => rejectionInDoubt(rejection) }).config,
         { action: 'cancel' },
         MODERN,
         APPS_ONLY,
@@ -6616,13 +6785,13 @@ describe('an approval card answer that the runtime rejects although it may have 
   );
 });
 
-const PLAN_OUTCOME_UNKNOWN = {
+const planLost = (requests: readonly ClientProtocolRequest[]) => ({
   tool: 'stendar_exchange_plan',
   operation: 'exchange.plan',
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: false },
+  error: { code: 'response_lost', retryable: false, requestId: sentRequestId(requests) },
   next: null,
-} as const;
+});
 
 const protocolErrorAnswer =
   (status: number, code: ProtocolErrorCode) => (): ClientProtocolTransportResponse => ({
@@ -6688,8 +6857,8 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
       const result = await callPlan(client);
 
       expect(result.isError).toBe(true);
-      expect(result.structuredContent).toEqual(PLAN_OUTCOME_UNKNOWN);
-      expect(JSON.parse(textOf(result))).toEqual(PLAN_OUTCOME_UNKNOWN);
+      expect(result.structuredContent).toEqual(planLost(ready.daemon.requests));
+      expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
       expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     },
   );
@@ -6772,10 +6941,7 @@ const lostAnswerTools = [
     tool: 'stendar_exchange_plan',
     operation: 'exchange.plan',
     call: (client: Client) => callPlan(client),
-    lost: (requests: readonly ClientProtocolRequest[]) => {
-      expect(invocationsOf(requests)).toHaveLength(1);
-      return PLAN_OUTCOME_UNKNOWN;
-    },
+    lost: planLost,
   },
 ] as const;
 
@@ -6854,7 +7020,12 @@ describe.each(lostAnswerTools)(
       expect(textOf(result)).toBe('request could not be encoded');
       expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     });
+  },
+);
 
+describe.each(lostAnswerTools.filter(({ tool }) => tool !== 'stendar_emergency_stop'))(
+  '$tool without a readable description',
+  ({ tool, operation, call }) => {
     it('reports runtime_unreachable and invokes nothing when the describe read before the call loses its answer', async () => {
       const ready = queryServer((request) => {
         if (request.kind === 'describe') throw lostAfterWrite();
@@ -6876,6 +7047,26 @@ describe.each(lostAnswerTools)(
     });
   },
 );
+
+describe('stendar_emergency_stop without a readable description', () => {
+  it('still sends the stop once and returns its recorded answer', async () => {
+    const ready = queryServer((request) => {
+      if (request.kind === 'describe') throw lostAfterWrite();
+      return request.kind === 'invoke' ? normalized(recordedStop()) : undefined;
+    });
+    const { client } = await connect(ready.config);
+
+    const result = await callStop(client);
+
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'succeeded',
+      result: recordedStop(),
+      next: resumeSteps(SELF_SCOPE_KEY),
+    });
+    expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+  });
+});
 
 describe('read tools after a transport failure', () => {
   it('reports runtime_unreachable when the TLS record of the answer is corrupt', async () => {
@@ -6902,5 +7093,277 @@ describe('read tools after a transport failure', () => {
     expect(result.structuredContent).toEqual(
       blocked({ code: 'runtime_trust_invalid', retryable: false }, DOCTOR),
     );
+  });
+});
+
+const OTHER_ACTION_ID = `act_${'9'.repeat(32)}`;
+const OTHER_PLAN_ID = `pln_${'9'.repeat(32)}`;
+const VALID_ANSWERS = {
+  stendar_plan_propose: acceptedProposal(actionDto(), false),
+  stendar_control_request_create: acceptedRequest(requestDto()),
+  stendar_connection_request_create: acceptedEnrollment(enrollmentDto(), COINBASE_GUIDE, false),
+  stendar_action_cancel: stoppedCancellation(false),
+  stendar_emergency_stop: recordedStop(),
+  stendar_exchange_plan: PLANNED,
+} as const;
+const ANSWERS_ABOUT_ANOTHER_SUBJECT = {
+  stendar_plan_propose: acceptedProposal(actionDto({ planId: OTHER_PLAN_ID }), false),
+  stendar_control_request_create: acceptedRequest(
+    requestDto({
+      proposal: {
+        ...STANDING_PROPOSAL,
+        document: { ...STANDING_PROPOSAL.document, workspaceId: 'another' },
+      },
+    }),
+  ),
+  stendar_connection_request_create: acceptedEnrollment(
+    enrollmentDto({ label: 'Somebody else' }),
+    COINBASE_GUIDE,
+    false,
+  ),
+  stendar_action_cancel: {
+    ...stoppedCancellation(false),
+    action: { ...cancelledAction, id: OTHER_ACTION_ID },
+  },
+  stendar_emergency_stop: recordedStop({ scopeKey: 'self:agent:agent_02' }),
+  stendar_exchange_plan: { ...PLANNED, preview: { ...PLANNED.preview, side: 'sell' } },
+} as const;
+
+const fromAnotherBuild = (
+  operationId: string,
+  answer: unknown,
+  respond: () => ClientProtocolTransportResponse = () => normalized(answer),
+) =>
+  queryServer((request) => {
+    if (request.kind === 'describe' && request.operationId === operationId) {
+      return ok({
+        kind: 'operation-described',
+        contract: reference(operationId, 'b'),
+        artifact: registration.describe(operationId)?.artifact ?? READ_ARTIFACT,
+      });
+    }
+    return requestIdOf(request) === undefined ? undefined : respond();
+  });
+
+const definedDifferently = (operationId: string) =>
+  `The daemon and this program define version ${ownReferences.get(operationId)?.contractVersion} of ${operationId} differently`;
+const differentlyDefined = (operationId: string) =>
+  `${definedDifferently(operationId)}, so this program cannot read the answer. Use one Stendar build for both.`;
+const bothVersions = (operationId: string) =>
+  `${definedDifferently(operationId)}. Use one Stendar build for both.`;
+
+describe.each(lostAnswerTools)(
+  '$tool when the answer cannot be trusted',
+  ({ tool, operation, call, lost }) => {
+    it('accepts the answer about what was asked, so the refusals below come from the changed part', async () => {
+      const ready = invokedOperation(operation, () => normalized(VALID_ANSWERS[tool]));
+      const { client } = await connect(ready.config);
+
+      const result = await call(client);
+
+      expect(result.structuredContent).toMatchObject({ outcome: 'succeeded' });
+    });
+
+    it('sends the change once and reports it as lost when a well-formed answer is about another subject', async () => {
+      const ready = invokedOperation(operation, () =>
+        normalized(ANSWERS_ABOUT_ANOTHER_SUBJECT[tool]),
+      );
+      const { client } = await connect(ready.config);
+
+      const result = await call(client);
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual(lost(ready.daemon.requests));
+    });
+
+    it('sends the change once and says that the versions differ when a daemon from another build answers in a shape this build cannot read', async () => {
+      const ready = fromAnotherBuild(operation, { kind: 'from-another-build' });
+      const { client } = await connect(ready.config);
+
+      const result = await call(client);
+
+      const unknown = lost(ready.daemon.requests);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual({
+        ...unknown,
+        error: { ...unknown.error, message: differentlyDefined(operation) },
+      });
+      expect(textOf(result)).toContain('Use one Stendar build for both.');
+    });
+
+    it.each<readonly [string, () => ClientProtocolTransportResponse]>([
+      ['the connection is lost', failWith(lostAfterWrite())],
+      ['the envelope cannot be read', () => ok({ unexpected: true })],
+      ...rejectionsWithAChangeInDoubt.map(
+        (rejection) =>
+          [`the daemon answers ${rejection.code}`, () => rejectionInDoubt(rejection)] as const,
+      ),
+    ])(
+      'sends the change once and names both versions and the request when %s from a daemon of another build',
+      async (_case, respond) => {
+        const ready = fromAnotherBuild(operation, undefined, respond);
+        const { client } = await connect(ready.config);
+
+        const result = await call(client);
+
+        const unknown = lost(ready.daemon.requests);
+        expect(result.structuredContent).toEqual({
+          ...unknown,
+          error: { ...unknown.error, message: bothVersions(operation) },
+        });
+      },
+    );
+
+    it('accepts an answer this build can read from a daemon of another build', async () => {
+      const ready = fromAnotherBuild(operation, VALID_ANSWERS[tool]);
+      const { client } = await connect(ready.config);
+
+      const result = await call(client);
+
+      expect(result.structuredContent).toMatchObject({ outcome: 'succeeded' });
+    });
+  },
+);
+
+describe('stendar_query when the answer cannot be trusted', () => {
+  const askAction = (client: Client) =>
+    callQuery(client, { kind: 'action.read', arguments: { actionId: ACTION_ID } });
+  const unreadable = (error: Record<string, unknown>) => ({
+    tool: 'stendar_query',
+    operation: 'action.read',
+    outcome: 'rejected',
+    error: { retryable: false, fieldIssues: [], ...error },
+    next: null,
+  });
+
+  it.each([
+    ['is about another action', { kind: 'visible', action: actionDto({ id: OTHER_ACTION_ID }) }],
+    ['does not fit the contract', { kind: 'visible', action: { id: ACTION_ID } }],
+  ])('returns no result when the answer %s', async (_case, answer) => {
+    const ready = queryServer((request) =>
+      request.kind === 'query' ? normalized(answer) : undefined,
+    );
+    const { client } = await connect(ready.config);
+
+    const result = await askAction(client);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual(unreadable({ code: 'ANSWER_UNREADABLE' }));
+    expect(queriesOf(ready.daemon.requests)).toHaveLength(1);
+  });
+
+  it('says that the versions differ when a daemon from another build answers in a shape this build cannot read', async () => {
+    const ready = fromAnotherBuild('action.read', { kind: 'from-another-build' });
+    const { client } = await connect(ready.config);
+
+    const result = await askAction(client);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual(
+      unreadable({ code: 'VERSIONS_DIFFER', message: differentlyDefined('action.read') }),
+    );
+  });
+});
+
+describe('stendar_query when a daemon from another build sends an unreadable envelope', () => {
+  it('keeps the code and names both versions', async () => {
+    const ready = fromAnotherBuild('action.read', undefined, () => ok({ unexpected: true }));
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, {
+      kind: 'action.read',
+      arguments: { actionId: ACTION_ID },
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'rejected',
+      error: { code: 'MALFORMED_RESPONSE', message: bothVersions('action.read') },
+    });
+    expect(queriesOf(ready.daemon.requests)).toHaveLength(1);
+  });
+});
+
+const { quantity: _quantity, completion: _completion, ...PLAN_TERMS } = PLAN_INPUT;
+const LESS = { quantity: '9', completion: { kind: 'exact', quantity: '9' } };
+const { limitPrice: _limitPrice, ...MARKET_TERMS } = PLAN_INPUT;
+const BY_AMOUNT = { display: { requestedQuoteNotional: '10.5' } };
+const BY_STENDAR = {
+  orderType: 'market',
+  priceBoundSetBy: 'stendar',
+  priceBoundQuote: '1.03',
+  priceBoundMargin: '0.02',
+};
+
+describe('stendar_exchange_plan when the answer changes what the order costs', () => {
+  it.each([
+    {
+      order: 'a limit order by quantity',
+      input: PLAN_INPUT,
+      preview: {},
+      changed: { price: { priceBound: '1.06' }, source: BY_STENDAR, amount: LESS },
+    },
+    {
+      order: 'a limit order by amount',
+      input: { ...PLAN_TERMS, quoteNotional: '10.5' },
+      preview: BY_AMOUNT,
+      changed: {
+        price: { priceBound: '1.04' },
+        source: BY_STENDAR,
+        amount: { display: { requestedQuoteNotional: '10.4' } },
+      },
+    },
+    {
+      order: 'a market order with a worst price',
+      input: { ...MARKET_TERMS, orderType: 'market', worstPrice: '1.05' },
+      preview: { orderType: 'market' },
+      changed: { price: { priceBound: '1.06' }, source: BY_STENDAR, amount: LESS },
+    },
+    {
+      order: 'a market order without a worst price',
+      input: { ...MARKET_TERMS, orderType: 'market' },
+      preview: BY_STENDAR,
+      changed: {
+        source: { priceBoundSetBy: 'caller', priceBoundQuote: null, priceBoundMargin: null },
+        amount: LESS,
+      },
+    },
+  ])('reports $order as lost after one send', async ({ input, preview, changed }) => {
+    const planAnswering = async (change: object) => {
+      const ready = invokedOperation('exchange.plan', () =>
+        normalized({ ...PLANNED, preview: { ...PLANNED.preview, ...preview, ...change } }),
+      );
+      const { client } = await connect(ready.config);
+      return { ready, result: await callPlan(client, input) };
+    };
+
+    const asAsked = await planAnswering({});
+    expect(asAsked.result.structuredContent).toMatchObject({ outcome: 'succeeded' });
+    for (const change of Object.values<object>(changed)) {
+      const { ready, result } = await planAnswering(change);
+      expect(result.structuredContent).toEqual(planLost(ready.daemon.requests));
+    }
+  });
+});
+
+describe('the approval card when the answer cannot be trusted', () => {
+  it('reports an unknown outcome when the recorded decision is about another action', async () => {
+    const ready = cardServer({
+      answered: {
+        kind: 'decided',
+        outcome: 'approved_once',
+        action: { ...cardAction('scheduled'), actionId: OTHER_ACTION_ID },
+      },
+    });
+    const { client } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({ card: { kind: 'outcome_unknown' } });
+    expect(
+      operationIdsOf(ready.daemon.requests).filter((id) => id === 'authority.proposal-card.answer'),
+    ).toHaveLength(1);
   });
 });

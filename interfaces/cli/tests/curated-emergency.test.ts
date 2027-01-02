@@ -24,6 +24,7 @@ import {
 import { matching } from '../../../tests/matchers.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 import { requestedByAgent } from './request-requester-fixture.js';
+import { unusedClient } from './checked-client.js';
 
 const requestId = `ccr_${'e'.repeat(32)}`;
 const revisionDigest = 'e'.repeat(64);
@@ -42,6 +43,7 @@ const capture = () => {
 };
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {
@@ -1196,5 +1198,5 @@ outcomeUnknownCases(
     const result = await run(row.argv, connection(daemon.invoke));
     return { ...result, writeKeys: daemon.writeKeys };
   },
-  { attempts: 1, firstRow: 'one-test-like-the-rest' },
+  { through: 'the-older-calls', firstRow: 'one-test-like-the-rest' },
 );

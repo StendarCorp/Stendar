@@ -11,12 +11,8 @@ import {
   type McpServer,
   type ServerContext,
 } from '@modelcontextprotocol/server';
-import { actionProposeContract, actionReadContract } from '@stendar/control/actions/operations';
-import {
-  proposalCardActionSchema,
-  proposalCardAnswerContract,
-  proposalCardReadContract,
-} from '@stendar/control/authority/financial-operations';
+import { actionProposeContract } from '@stendar/control/actions/operations';
+import { proposalCardActionSchema } from '@stendar/control/authority/financial-operations';
 import {
   AgentAppHostSchema,
   CARD_ANSWER_REFUSALS,
@@ -28,8 +24,9 @@ import {
   type CardApproveOffer,
   type DecisionMaterial,
 } from '@stendar/control/authority/proposals';
-import type { OperationReference } from '@stendar/control/contracts/domain-envelopes';
 import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
+import type { OperationClient } from '@stendar/operation-client';
+import { operations } from '@stendar/operation-client/operations';
 import { z } from 'zod';
 
 import { APP_CARD_MIME_TYPE } from './approval-card-resource.js';
@@ -93,16 +90,6 @@ const CardStateSchema = z
   .strict();
 
 export type CardState = z.infer<typeof CardStateSchema>;
-
-export type CardInvocation =
-  | { readonly kind: 'answered'; readonly output: unknown }
-  | { readonly kind: 'not_sent' }
-  | { readonly kind: 'outcome_unknown' };
-
-export type CardRelay = (
-  contract: { readonly operationId: OperationReference['operationId'] },
-  input: unknown,
-) => Promise<CardInvocation>;
 
 export interface CardShown {
   readonly state: CardState;
@@ -288,20 +275,18 @@ export const isHeld = (proposal: Proposal): boolean =>
   proposal.kind === 'accepted' && proposal.action.blocker?.code === 'EMERGENCY_STOP';
 
 export const currentProposal = async (
-  relay: CardRelay,
+  client: OperationClient,
   proposal: Proposal,
 ): Promise<CurrentProposal> => {
   if (proposal.kind !== 'accepted') return { kind: 'unreadable' };
-  const read = await relay(actionReadContract, { actionId: proposal.action.id });
-  if (read.kind !== 'answered') return { kind: 'unreadable' };
-  const current = actionReadContract.output.safeParse(read.output);
-  return current.success && current.data.kind === 'visible'
-    ? { kind: 'read', proposal: { ...proposal, action: current.data.action } }
+  const read = await client.read(operations.actions.read, { actionId: proposal.action.id });
+  return read.kind === 'succeeded' && read.answer.output.kind === 'visible'
+    ? { kind: 'read', proposal: { ...proposal, action: read.answer.output.action } }
     : { kind: 'unreadable' };
 };
 
 export const readCard = async (request: {
-  readonly relay: CardRelay;
+  readonly client: OperationClient;
   readonly proposal: Proposal;
   readonly idempotencyKey: string;
   readonly host: AgentAppHost;
@@ -311,13 +296,13 @@ export const readCard = async (request: {
     return { kind: 'not-asking' };
   }
   const actionId = proposal.action.id;
-  const read = await request.relay(proposalCardReadContract, { actionId });
-  if (read.kind !== 'answered') return { kind: 'not-asking' };
-  const card = proposalCardReadContract.output.safeParse(read.output);
-  if (!card.success) return { kind: 'unreadable' };
-  if (card.data.kind === 'not_asking') return { kind: 'no-longer-asking' };
-  if (card.data.kind !== 'asking') return { kind: 'not-asking' };
-  const { planDigest, materialDigest, assignmentVersion, material, approve } = card.data.card;
+  const read = await request.client.read(operations.proposals.readCard, { actionId });
+  if (read.kind === 'unreadable' && read.fault.kind !== 'lost') return { kind: 'unreadable' };
+  if (read.kind !== 'succeeded' && read.kind !== 'refused') return { kind: 'not-asking' };
+  const { output } = read.answer;
+  if (output.kind === 'not_asking') return { kind: 'no-longer-asking' };
+  if (output.kind !== 'asking') return { kind: 'not-asking' };
+  const { planDigest, materialDigest, assignmentVersion, material, approve } = output.card;
   return {
     kind: 'ask',
     card: {
@@ -407,7 +392,7 @@ export const returnedCard = (context: ServerContext, idempotencyKey: string): Re
 };
 
 export const relayCardAnswer = async (request: {
-  readonly relay: CardRelay;
+  readonly client: OperationClient;
   readonly state: CardState;
   readonly choice: CardChoice;
 }): Promise<CardOutcome> => {
@@ -416,16 +401,16 @@ export const relayCardAnswer = async (request: {
   if (!offeredAnswers(state.offer).includes(choice.answer)) {
     return { kind: 'not_decided', reason: 'above_cap' };
   }
-  const answered = await request.relay(proposalCardAnswerContract, {
+  const answered = await request.client.change(operations.proposals.answerCard, {
     ...state.binding,
     answer: choice.answer,
     host: state.host,
   });
-  if (answered.kind === 'outcome_unknown') return { kind: 'outcome_unknown' };
-  if (answered.kind === 'not_sent') return { kind: 'not_decided', reason: 'not_sent' };
-  const parsed = proposalCardAnswerContract.output.safeParse(answered.output);
-  if (!parsed.success) return { kind: 'outcome_unknown' };
-  const result = parsed.data;
+  if (answered.kind === 'outcome-unknown') return { kind: 'outcome_unknown' };
+  if (answered.kind !== 'succeeded' && answered.kind !== 'refused') {
+    return { kind: 'not_decided', reason: 'not_sent' };
+  }
+  const result = answered.answer.output;
   switch (result.kind) {
     case 'decided':
       return { kind: 'decided', outcome: result.outcome, action: result.action };

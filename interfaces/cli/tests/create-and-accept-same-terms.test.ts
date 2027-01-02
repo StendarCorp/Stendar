@@ -17,6 +17,7 @@ import { standingRequestCommand } from '../src/integration/curated-standing-auth
 import { matching } from '../../../tests/matchers.js';
 import { requestedByAgent } from './request-requester-fixture.js';
 import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const requestId = `ccr_${'c'.repeat(32)}`;
 const otherRequestId = `ccr_${'e'.repeat(32)}`;
@@ -41,6 +42,7 @@ const grantDocument = {
 };
 
 const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => ({
+  client: unusedClient,
   capabilities: async () => ({ kind: 'capabilities' }),
   invoke,
   beginFreshChallenge: async () => {

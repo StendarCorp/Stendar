@@ -29,6 +29,7 @@ import {
   type DoctorPartSource,
   type DoctorReport,
 } from './index.js';
+import { doctorParts } from './parts.js';
 
 const fits = (value: unknown, maximumLength: number): boolean =>
   typeof value !== 'string' || (value.length > 0 && value.length <= maximumLength);
@@ -114,7 +115,7 @@ const reportSchema = (parts: ReturnType<typeof viewPartSchemas>) =>
       .strict(),
   ]);
 
-const doctorReadContract = <Output extends z.ZodType>(output: Output) => ({
+const contractReporting = <Output extends z.ZodType>(output: Output) => ({
   operationId: OperationIdSchema.parse(DOCTOR_READ_OPERATION),
   owner: 'control.doctor',
   contractVersion: 1,
@@ -144,6 +145,10 @@ const doctorReadContract = <Output extends z.ZodType>(output: Output) => ({
     stableInvocationRejectionCodes: [...DISPATCHER_INVOCATION_REJECTION_CODES],
   },
 });
+
+export const doctorReadContract = contractReporting(
+  reportSchema(viewPartSchemas(Object.values(doctorParts).flatMap(({ rows }) => rows))),
+);
 
 const agentSees = (row: DoctorCauseRow, principal: VerifiedPrincipalContext): boolean => {
   switch (row.agent.kind) {
@@ -361,7 +366,7 @@ export const makeDoctorReadOperation = (input: {
   checkNotShownDeclarations(input.sources);
   const visiblePart = viewPartSchemas(rows);
   return defineOperation({
-    contract: doctorReadContract(reportSchema(visiblePart)),
+    contract: contractReporting(reportSchema(visiblePart)),
     handler: async (_input, context): Promise<DoctorReport> => {
       const principal = VerifiedPrincipalContextSchema.parse(context);
       const view = principal.kind === 'human-session' ? 'human' : 'agent';

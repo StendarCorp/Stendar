@@ -53,6 +53,7 @@ import {
   ACTION_WITHDRAW_OPERATION,
   CANCELLATION_REQUEST_STATES,
   actionId,
+  isTerminalActionState,
   type ActionAttempt,
   type ActionListCursor,
   type ActionState,
@@ -372,6 +373,32 @@ const cancellationRecordsSchema = z
     replayed: z.boolean(),
   })
   .strict();
+
+interface StatedCancellation {
+  readonly kind: z.output<typeof cancellationRecordsSchema>['kind'];
+  readonly request: { readonly state: (typeof CANCELLATION_REQUEST_STATES)[number] };
+  readonly action: StatedEnd;
+}
+
+interface StatedEnd {
+  readonly state: (typeof ACTION_STATES)[number];
+  readonly terminalCause: (typeof ACTION_TERMINAL_CAUSES)[number] | null;
+}
+
+const cancelledBy = (
+  cause: 'cancellation_requested' | 'requester_withdrawn',
+  { state, terminalCause }: StatedEnd,
+): boolean => state === 'cancelled' && terminalCause === cause;
+
+export const statesOneCancellation = ({ kind, request, action }: StatedCancellation): boolean =>
+  (kind === 'stopped') === (request.state === 'stopped_before_attempt') &&
+  (kind !== 'stopped' || cancelledBy('cancellation_requested', action));
+
+export const statesOneWithdrawal = ({ action }: { readonly action: StatedEnd }): boolean =>
+  cancelledBy('requester_withdrawn', action);
+
+export const statesOneEnd = ({ action }: { readonly action: StatedEnd }): boolean =>
+  isTerminalActionState(action.state);
 
 export const actionCancelContract = {
   ...contractBase(

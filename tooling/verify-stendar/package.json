@@ -24,6 +24,7 @@
     "@modelcontextprotocol/client": "^2.3.0",
     "@stendar/cli": "workspace:*",
     "@stendar/client-protocol": "workspace:*",
+    "@stendar/client-wire": "workspace:*",
     "@stendar/control": "workspace:*",
     "@stendar/core": "workspace:*",
     "@stendar/paired-phone-protocol": "workspace:*",

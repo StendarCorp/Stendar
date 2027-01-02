@@ -30,6 +30,7 @@ import type { ExpectedPhonePage } from '../src/integration/release-stamp.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { lostAnswers, lostAnswerStatement, outcomeUnknownAt } from './outcome-unknown.js';
 import { withoutReplies } from './runtime-refusals.js';
+import { unusedClient } from './checked-client.js';
 
 const channelId = MessagingChannelIdSchema.parse(`mch_${'a'.repeat(32)}`);
 const pairingId = `rpr_${'b'.repeat(32)}`;
@@ -82,6 +83,7 @@ const relayWorld = (options: {
   const connection: CuratedConnection = {
     session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
     lastRequestId: () => `req_${'1'.repeat(32)}`,
+    client: unusedClient,
     capabilities: async () => ({ kind: 'capabilities' }),
     beginFreshChallenge: async (operation, materialVersions) => {
       challenges.push({ operation, materialVersions });

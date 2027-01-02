@@ -6,7 +6,7 @@ import {
   VerifiedPrincipalContextSchema,
   type NonHumanCredentialPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
-import { CREDENTIAL_ID_PATTERN } from '../../contracts/index.js';
+import { canonicalJsonSha256, CREDENTIAL_ID_PATTERN } from '../../contracts/index.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
@@ -136,12 +136,16 @@ const LIST_OUTPUT_BYTE_BUDGET = 240_000;
 const LIST_PAGE_LIMIT = 64;
 const LIST_CURSOR_WINDOW_MILLISECONDS = 10 * 60 * 1000;
 
-const contractFor = <Input, Output>(contract: {
+const contractFor = <
+  Input,
+  Output,
+  const Effect extends 'read' | 'mutation' | 'authority-change',
+>(contract: {
   readonly operationId: string;
   readonly description: string;
   readonly input: z.ZodType<Input>;
   readonly output: z.ZodType<Output>;
-  readonly stateEffect: 'read' | 'mutation' | 'authority-change';
+  readonly stateEffect: Effect;
   readonly authorityEffect: OperationContract['authorityEffect'];
   readonly access: ReturnType<typeof accessFor> | ReturnType<typeof agentAccessFor>;
   readonly outcomes: KindOutcomes<Output>;
@@ -286,6 +290,18 @@ export const ownerAssociationOfferPreviewContract = contractFor({
   access: accessFor('identity.owner.association.offer.previewed', true, 'none'),
   outcomes: { previewed: 'succeeded', rejected: 'refused' },
 });
+
+type OfferView = z.output<typeof AssociationOfferViewSchema>;
+
+export const digestsItsTerms = ({
+  terms,
+  termsDigest,
+}: Pick<OfferView, 'terms' | 'termsDigest'>): boolean => canonicalJsonSha256(terms) === termsDigest;
+
+export const offersTermsAs =
+  (state: OfferView['state']) =>
+  ({ offer }: { readonly offer: OfferView }): boolean =>
+    offer.state === state && digestsItsTerms(offer);
 
 export const ownerAssociationOfferCreateContract = contractFor({
   operationId: OWNER_ASSOCIATION_OFFER_CREATE_OPERATION,

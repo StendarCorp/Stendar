@@ -38,6 +38,7 @@ import {
   createExchangeOperations,
   exchangePlanContract,
   exchangeQuoteReadContract,
+  plansWithItsPreview,
   type ExchangeOperationsDependencies,
 } from '@stendar/feature-exchange/assembly';
 import { Effect } from 'effect';
@@ -230,8 +231,8 @@ const dispatcherFor = (
   });
   const operation = registry.snapshot.operations.find((entry) => entry.operationId === operationId);
   if (operation === undefined) throw new Error(`${operationId} is not registered`);
-  return (input: unknown, principal: VerifiedPrincipalContext = agentPrincipal) =>
-    Effect.runPromise(
+  return async (input: unknown, principal: VerifiedPrincipalContext = agentPrincipal) => {
+    const result = await Effect.runPromise(
       dispatcher.dispatch({
         input,
         principal,
@@ -252,6 +253,12 @@ const dispatcherFor = (
         }),
       }),
     );
+    if (result.kind === 'normalized-result' && operationId === 'exchange.plan') {
+      const plan = exchangePlanContract.output.parse(result.output);
+      expect(plan.kind !== 'planned' || plansWithItsPreview(plan)).toBe(true);
+    }
+    return result;
+  };
 };
 
 const controlCurrencyOnly: ValuationBasisReader = {

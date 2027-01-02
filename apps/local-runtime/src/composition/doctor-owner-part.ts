@@ -1,4 +1,5 @@
 import type { DoctorPartSource } from '@stendar/control/doctor';
+import { doctorParts } from '@stendar/control/doctor/parts';
 import type { Ownership } from '@stendar/control/identity/owner/assembly';
 import { Effect } from 'effect';
 
@@ -15,38 +16,7 @@ export type DoctorOwnership =
 export const makeDoctorOwnerPart = (input: {
   readonly readOwnership: () => Effect.Effect<DoctorOwnership, unknown>;
 }): DoctorPartSource => ({
-  rows: [
-    {
-      partKind: 'owner',
-      cause: 'owner_confirmed',
-      needsAction: false,
-      step: null,
-      agent: { kind: 'none' },
-    },
-    {
-      partKind: 'owner',
-      cause: 'owner_unresolved',
-      needsAction: true,
-      step: {
-        text: 'Run `stendar owner select --code-fd <fd>` with one of your recovery codes, or `--state-proof` with none.',
-        secret: true,
-        reverses: false,
-      },
-      agent: { kind: 'none' },
-    },
-    {
-      partKind: 'owner',
-      cause: 'owner_unreachable',
-      needsAction: true,
-      step: {
-        text: 'Run `stendar support-bundle <file>` and ask for support.',
-        secret: false,
-        reverses: false,
-      },
-      agent: { kind: 'none' },
-    },
-  ],
-  notShown: { owner: null },
+  ...doctorParts.owner,
   read: async (principal) => {
     if (principal.kind !== 'human-session') return [];
     const ownership = await Effect.runPromise(input.readOwnership());

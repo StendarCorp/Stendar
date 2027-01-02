@@ -391,14 +391,19 @@ export type ResultShapes<
         : never;
 };
 
-export const kindsWithShape = <Kind extends string, Shape extends string>(
-  shapes: Readonly<Record<Kind, Shape>>,
+type KindsShaped<Shapes extends Readonly<Record<string, string>>, Shape extends string> = {
+  [Kind in keyof Shapes & string]: Shapes[Kind] extends Shape ? Kind : never;
+}[keyof Shapes & string];
+
+export const kindsWithShape = <
+  Shapes extends Readonly<Record<string, string>>,
+  const Shape extends Shapes[keyof Shapes],
+>(
+  shapes: Shapes,
   shape: Shape,
-): readonly [Kind, ...Kind[]] => {
-  const named = (value: string): value is Kind => value in shapes;
-  const matching = Object.keys(shapes)
-    .filter(named)
-    .filter((kind) => shapes[kind] === shape);
+): readonly [KindsShaped<Shapes, Shape>, ...KindsShaped<Shapes, Shape>[]] => {
+  const hasShape = (kind: string): kind is KindsShaped<Shapes, Shape> => shapes[kind] === shape;
+  const matching = Object.keys(shapes).filter(hasShape);
   const first = matching.at(0);
   if (first === undefined) {
     throw new TypeError(`no result kind answers with the shape ${shape}`);

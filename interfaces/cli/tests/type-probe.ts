@@ -15,6 +15,7 @@ const packageConfig = (): ts.ParsedCommandLine => {
 export const probeProgram = (input: {
   readonly probes: ReadonlyMap<string, string>;
   readonly withPackageSources: boolean;
+  readonly otherSources?: readonly string[];
 }): ts.Program => {
   const parsed = packageConfig();
   const options = { ...parsed.options, noEmit: true };
@@ -30,7 +31,11 @@ export const probeProgram = (input: {
   };
   host.fileExists = (fileName) => input.probes.has(fileName) || fileExists(fileName);
   host.readFile = (fileName) => input.probes.get(fileName) ?? readFile(fileName);
-  const roots = [...(input.withPackageSources ? parsed.fileNames : []), ...input.probes.keys()];
+  const roots = [
+    ...(input.withPackageSources ? parsed.fileNames : []),
+    ...(input.otherSources ?? []),
+    ...input.probes.keys(),
+  ];
   return ts.createProgram(roots, options, host);
 };
 

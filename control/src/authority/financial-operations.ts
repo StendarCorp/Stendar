@@ -65,6 +65,7 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
+  emergencyScopeKey,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -84,6 +85,7 @@ import {
   type CardAnswerRefusal,
   type CardDecidedOutcome,
   DecisionMaterialSchema,
+  decisionMaterialDigest,
   PROPOSAL_DECISION_BEGIN_OPERATION,
   type AgentAppHost,
   type CardAnswer,
@@ -306,6 +308,39 @@ export const proposalDecisionBeginContract = {
   access: accessFor(PROPOSAL_DECISION_BEGIN_OPERATION, 'fresh-human-presence'),
   lifecycle: immediateLifecycle('not-applicable'),
 };
+
+export const beginsOneProposalDecision = ({
+  expiresAt,
+  prompt,
+  expected,
+}: {
+  readonly expiresAt: string;
+  readonly prompt: ProposalDecisionPrompt;
+  readonly expected: {
+    readonly actionVersion: number;
+    readonly planDigest: string;
+    readonly assignmentVersion: number;
+  };
+}): boolean =>
+  ProposalDecisionPromptSchema.safeParse(prompt).success &&
+  expiresAt === prompt.challengeExpiresAt &&
+  prompt.consequences === prompt.material.consequences &&
+  expected.actionVersion === prompt.requestVersion &&
+  expected.planDigest === prompt.revisionDigest &&
+  expected.assignmentVersion === prompt.route.assignmentVersion;
+
+export const digestsItsMaterial = ({
+  material,
+  materialDigest,
+}: {
+  readonly material: DecisionMaterial;
+  readonly materialDigest: string;
+}): boolean => decisionMaterialDigest(material) === materialDigest;
+
+export const statesOneProposalDecision = (answer: {
+  readonly outcome: ProposalDecisionOutcome;
+  readonly state: string;
+}): boolean => answer.outcome === 'approved_once' || answer.state === 'denied';
 
 const PROPOSAL_DECISION_APPROVE_OUTCOMES = [
   'approved_once',
@@ -648,6 +683,11 @@ export const emergencyResumeContract = {
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
+export const keysItsScope = (restriction: {
+  readonly scope: EmergencyScope;
+  readonly scopeKey: string;
+}): boolean => emergencyScopeKey(restriction.scope) === restriction.scopeKey;
+
 export const emergencyListContract = {
   ...contractBase(
     EMERGENCY_LIST_OPERATION,
@@ -874,6 +914,14 @@ export const standingAuthorizationListContract = {
   ]),
   lifecycle: pagedLifecycle,
 };
+
+export const statesOneRevocation = ({
+  kind,
+  status,
+}: {
+  readonly kind: 'revoked' | 'already_revoked' | 'version_conflict';
+  readonly status: 'active' | 'revoked';
+}): boolean => (kind === 'version_conflict') === (status === 'active');
 
 export const standingAuthorizationRevokeContract = {
   ...contractBase(
