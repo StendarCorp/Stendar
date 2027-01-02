@@ -14,16 +14,39 @@ const stendarSecretPrefix = `(?:${Object.values(STENDAR_SECRET_PREFIXES).join('|
 const recoveryCodeCharacter = `[${RECOVERY_CODE_ALPHABET}]`;
 const groupedRecoveryCode = `${recoveryCodeCharacter}{4}(?:-${recoveryCodeCharacter}{4}){4}`;
 
+const SECRET_TOKEN_CHARACTER_CLASS = '[A-Za-z0-9_-]';
+const SECRET_TOKEN_PREFIXES = {
+  stendarSecret: { source: `${wordStart}${stendarSecretPrefix}`, minimum: 8 },
+  telegramBotToken: { source: `${tokenStart}[0-9]{5,16}:`, minimum: 30 },
+} as const;
+
+const PRIVATE_KEY_FENCE = '-----';
+const PRIVATE_KEY_LABEL_CLASS = '[A-Z0-9 ]';
+const PRIVATE_KEY_SUFFIX = 'PRIVATE KEY';
+const PRIVATE_KEY_OPTIONAL_BLOCK = ' BLOCK';
+const PRIVATE_KEY_SUFFIX_SOURCE = `${PRIVATE_KEY_SUFFIX}(?:${PRIVATE_KEY_OPTIONAL_BLOCK})?`;
+
+const privateKeyBoundary = (direction: 'BEGIN' | 'END'): string =>
+  `${PRIVATE_KEY_FENCE}${direction} ${PRIVATE_KEY_LABEL_CLASS}*${PRIVATE_KEY_SUFFIX_SOURCE}${PRIVATE_KEY_FENCE}`;
+
+const tokenSource = ({
+  source,
+  minimum,
+}: {
+  readonly source: string;
+  readonly minimum: number;
+}): string =>
+  `${source}${SECRET_TOKEN_CHARACTER_CLASS}{${minimum}}${SECRET_TOKEN_CHARACTER_CLASS}*`;
+
 export const SECRET_FORMS = {
-  privateKey:
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*$)/i,
-  stendarSecret: new RegExp(
-    `${wordStart}${stendarSecretPrefix}[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*`,
+  privateKey: new RegExp(
+    String.raw`${privateKeyBoundary('BEGIN')}(?:[\s\S]*?${privateKeyBoundary('END')}|[\s\S]*$)`,
     'i',
   ),
+  stendarSecret: new RegExp(tokenSource(SECRET_TOKEN_PREFIXES.stendarSecret), 'i'),
   recoveryCode: new RegExp(`${wordStart}${groupedRecoveryCode}\\b`, 'i'),
   compactRecoveryCode: new RegExp(`${wordStart}${recoveryCodeCharacter}{20}\\b`, 'i'),
-  telegramBotToken: new RegExp(`${tokenStart}[0-9]{5,16}:[A-Za-z0-9_-]{30}[A-Za-z0-9_-]*`, 'u'),
+  telegramBotToken: new RegExp(tokenSource(SECRET_TOKEN_PREFIXES.telegramBotToken), 'u'),
 } as const satisfies Readonly<Record<string, RegExp>>;
 
 export type SecretFormName = keyof typeof SECRET_FORMS;
