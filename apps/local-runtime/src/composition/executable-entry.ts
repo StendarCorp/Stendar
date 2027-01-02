@@ -13,7 +13,7 @@ import {
   UNCLASSIFIED_LOG_ERROR,
   type LogErrorTag,
 } from '@stendar/control/resources';
-import { runUntilTermination } from '@stendar/control/resources/termination';
+import { endAtOnce, runUntilTermination } from '@stendar/control/resources/termination';
 import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import { SqliteFileRefused } from '../adapters/owner-restricted-sqlite.js';
@@ -151,9 +151,9 @@ export const logDaemonFailure = (logger: RuntimeLogger, cause: unknown): void =>
   });
 };
 
-const exitAfterReporting = (logger: RuntimeLogger, cause: unknown): never => {
+const exitAfterReporting = (logger: RuntimeLogger, cause: unknown): void => {
   logDaemonFailure(logger, cause);
-  process.exit(1);
+  endAtOnce(1);
 };
 
 export const reportUncaughtFailures = (logger: RuntimeLogger): void => {
@@ -220,9 +220,13 @@ export const runDaemonProcess = (
     descriptor: process.stderr.fd,
   });
   reportUncaughtFailures(logger);
-  return runUntilTermination((signal) =>
-    runExecutableEntry({ signal, clock: input.clock, daemon: input.daemon }),
-  ).catch((cause: unknown) => exitAfterReporting(logger, cause));
+  return runUntilTermination(
+    (signal) => runExecutableEntry({ signal, clock: input.clock, daemon: input.daemon }),
+    { end: endAtOnce },
+  ).catch((cause: unknown) => {
+    exitAfterReporting(logger, cause);
+    return new Promise<never>(() => undefined);
+  });
 };
 
 if (
