@@ -14,6 +14,7 @@ import type {
 import { digest, lifecycle } from './owned-human-harness.js';
 import { publishedOperation } from '../../../apps/local-runtime/tests/fixtures/redesign/published-operations.js';
 import { matching } from '../../../tests/matchers.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const operationId = 'fixture.account.operation';
 const identity = {
@@ -204,6 +205,7 @@ const lostDisconnect = async () => {
       challenge: 'AAAA',
     }),
     decisionSignature: () => 'signed',
+    reply: withoutReplies,
     sessionProof: () => {
       throw new Error('a disconnect builds no session proof');
     },

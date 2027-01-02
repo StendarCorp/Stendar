@@ -256,6 +256,20 @@
       }
     },
     {
+      "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "outcome-policy/stored-only-from-the-transaction": [
+          "error",
+          {
+            "owners": [
+              "apps/local-runtime/src/adapters/sqlite-product-database.ts",
+              "control/src/resources/index.ts"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["ai/mcp/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "outcome-policy/uncertain-only-after-send": [

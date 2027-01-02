@@ -1413,6 +1413,44 @@ describe('a paired phone session', () => {
     },
   );
 
+  it.each([
+    { name: 'did not record it', stopped: { kind: 'nothing_recorded' }, code: 'nothing-recorded' },
+    { name: 'has the relay off', stopped: { kind: 'relay_disabled' }, code: 'nothing-recorded' },
+    { name: 'no longer knows the phone', stopped: { kind: 'not_found' }, code: 'not-found' },
+    { name: 'took it before a resume', stopped: { kind: 'stale' }, code: 'stale' },
+    {
+      name: 'cannot say whether it recorded it',
+      stopped: new StorageTransactionError({ kind: 'operation-failed' }),
+      code: 'unavailable',
+    },
+  ] as const)(
+    'answers a stop with the code $code when Stendar $name',
+    async ({ stopped, code }) => {
+      const { send, answerAt, supervised } = await establish({
+        contacts: [],
+        proposal: {
+          stopFromPhone: () =>
+            stopped instanceof StorageTransactionError
+              ? Effect.fail(stopped)
+              : Effect.succeed(stopped),
+        },
+      });
+
+      await send({
+        version: 1,
+        type: 'emergency-stop',
+        requestId: 'r1',
+        stopId: PhoneStopIdSchema.parse('A'.repeat(43)),
+      });
+
+      expect(await answerAt(1)).toEqual({
+        kind: 'message',
+        message: { version: 1, type: 'error', requestId: 'r1', code },
+      });
+      await Effect.runPromise(Fiber.interrupt(supervised));
+    },
+  );
+
   it('closes the connection of a session that sends more requests in a minute than it may', async () => {
     const { connection, request, warnings, supervised } = await establish({ contacts: [] });
 

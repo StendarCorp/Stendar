@@ -4343,6 +4343,9 @@ describe('stendar_plan_propose approval card app', () => {
 const LOST_CHECK_OPENING =
   'The call was sent and its answer was lost, so it may have taken effect. Check it with stendar_query and these arguments before anything else.';
 
+const LOST_STOP_OPENING =
+  'The call was sent, and Stendar does not know whether it recorded this stop, so it may be in force. Check with stendar_query and these arguments. If that fails too, a human runs `stendar daemon stop`, then `stendar daemon start`, and you check again. If the stop is not listed, send the stop again. Approved work can start before that.';
+
 const keyedTool = (operation: string) => {
   const row = stateChangingTools.find((candidate) => candidate.operation === operation);
   if (row === undefined) throw new Error(`no state-changing tool row for ${operation}`);
@@ -4351,8 +4354,10 @@ const keyedTool = (operation: string) => {
 
 const lostCheck = (operation: string, idempotencyKey: string) => {
   const { repeat, newKey } = keyedTool(operation);
-  const guidance = [LOST_CHECK_OPENING, ...repeat, newKey].join(' ');
-  return operation === 'authority.emergency.stop'
+  const isStop = operation === 'authority.emergency.stop';
+  const opening = isStop ? LOST_STOP_OPENING : LOST_CHECK_OPENING;
+  const guidance = [opening, ...repeat, newKey].join(' ');
+  return isStop
     ? { arguments: { kind: 'authority.emergency.list', arguments: {} }, guidance }
     : { arguments: { kind: operation, recover: { idempotencyKey } }, guidance };
 };
@@ -4780,7 +4785,8 @@ describe('operation tool output schemas', () => {
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
       ['stopped', 'stopped'],
-      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
+      ['forbidden', 'needs_new_stop', 'nothing_recorded', 'rejected', 'unknown'],
+      ['object', 'null'],
     ],
     [
       'stendar_owner_association_accept',
@@ -4790,8 +4796,8 @@ describe('operation tool output schemas', () => {
       ['rejected'],
     ],
   ])(
-    'types the %s envelope by outcome with its tool and operation, success kinds only under succeeded, and refusal kinds with a null next step under refused',
-    async (name, operation, outcomes, succeededKinds, refusedKinds) => {
+    'types the %s envelope by outcome with its tool and operation, success kinds only under succeeded, and refusal kinds under refused with a null next step, or for a stop a check',
+    async (name, operation, outcomes, succeededKinds, refusedKinds, refusedNext = ['null']) => {
       const { client } = await connect(readyServer().config);
 
       const { tools } = await client.listTools();
@@ -4828,7 +4834,8 @@ describe('operation tool output schemas', () => {
       }
       expect(resultKinds('succeeded')).toEqual(succeededKinds);
       expect(resultKinds('refused')).toEqual(refusedKinds);
-      expect(variant('refused')?.properties?.next?.type).toBe('null');
+      const next = variant('refused')?.properties?.next;
+      expect((next?.anyOf ?? [next]).map((option) => option?.type)).toEqual(refusedNext);
     },
   );
 });
@@ -5662,7 +5669,20 @@ const REFUSED_ANSWERS = [
     ...STOP_CALL,
     { kind: 'needs_new_stop', scopeKey: 'global' },
   ],
+  [
+    'a stop that could not be recorded',
+    ...STOP_CALL,
+    { kind: 'nothing_recorded', scopeKey: 'global' },
+  ],
 ] as const;
+
+const NOTHING_RECORDED_CHECK = {
+  kind: 'check',
+  tool: 'stendar_query',
+  arguments: { kind: 'authority.emergency.list', arguments: {} },
+  guidance:
+    'Stendar could not record this stop, so this call stopped nothing. A stop that was already in force still holds, and an earlier call with the same idempotencyKey can have recorded one. Check with stendar_query and these arguments. Try again with the same arguments and the same idempotencyKey. If it keeps failing, a human runs `stendar daemon stop` to keep everything from starting, and cancels open orders at the exchange.',
+} as const;
 
 describe('operation tool refusals', () => {
   it.each([
@@ -5682,7 +5702,7 @@ describe('operation tool refusals', () => {
   });
 
   it.each(REFUSED_ANSWERS)(
-    'returns the runtime answer for %s from %s, which records nothing, as an isError refused result with the full answer and no next step',
+    'returns the runtime answer for %s from %s, which records nothing, as an isError refused result with the full answer, and a next step only where something can still be in force',
     async (_case, name, operation, input, output) => {
       const ready = invokedOperation(operation, () => normalized(output));
       const { client } = await connect(ready.config);
@@ -5695,7 +5715,7 @@ describe('operation tool refusals', () => {
         operation,
         outcome: 'refused',
         result: output,
-        next: null,
+        next: output.kind === 'nothing_recorded' ? NOTHING_RECORDED_CHECK : null,
       });
     },
   );
@@ -6482,25 +6502,31 @@ const postHandlerRejectionRows = rowForEveryCode(
   'post-handler rejection',
 );
 
+const rejectionsWithAChangeInDoubt = [
+  ...postHandlerRejectionRows,
+  { code: 'A_CODE_OF_A_NEWER_DAEMON', message: 'a reason this version does not know' },
+];
+
+const rejectionInDoubt = ({ code, message }: { readonly code: string; readonly message: string }) =>
+  ok({
+    revision: 'invocation-rejected.v1',
+    kind: 'invocation-rejected',
+    code,
+    retryable: false,
+    fieldIssues: [
+      { revision: 'field-issue.v1', kind: 'field-issue', path: ['output'], code, message },
+    ],
+    nextActions: [],
+    trace,
+  });
+
 describe.each(stateChangingTools)(
-  '$tool when the runtime rejects its output after the handler ran',
+  '$tool when the runtime rejects and the change may have been made',
   ({ tool, operation, key, call }) => {
-    it.each(postHandlerRejectionRows)(
-      'reports a lost answer that is retryable with the same idempotencyKey, with the sent request ID, never a rejection, when the runtime rejects the output with $code',
+    it.each(rejectionsWithAChangeInDoubt)(
+      'reports a lost answer that is retryable with the same idempotencyKey, with the sent request ID, never a rejection, when the runtime rejects with $code',
       async ({ code, message }) => {
-        const ready = invokedOperation(operation, () =>
-          ok({
-            revision: 'invocation-rejected.v1',
-            kind: 'invocation-rejected',
-            code,
-            retryable: false,
-            fieldIssues: [
-              { revision: 'field-issue.v1', kind: 'field-issue', path: ['output'], code, message },
-            ],
-            nextActions: [],
-            trace,
-          }),
-        );
+        const ready = invokedOperation(operation, () => rejectionInDoubt({ code, message }));
         const { client } = await connect(ready.config);
 
         const result = await call(client);
@@ -6513,6 +6539,82 @@ describe.each(stateChangingTools)(
     );
   },
 );
+
+describe('stendar_owner_association_accept when the runtime rejects and the offer may have been accepted', () => {
+  it.each(rejectionsWithAChangeInDoubt)(
+    'reports a lost answer that is retryable, never a rejection, and never retries itself, when the runtime rejects with $code',
+    async (rejection) => {
+      const ready = invokedOperation('identity.owner.association.offer.accept', () =>
+        rejectionInDoubt(rejection),
+      );
+      const { client } = await connect(ready.config);
+
+      const result = await client.callTool({
+        name: 'stendar_owner_association_accept',
+        arguments: OFFER_ACCEPT_INPUT,
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual({
+        tool: 'stendar_owner_association_accept',
+        operation: 'identity.owner.association.offer.accept',
+        outcome: 'lost',
+        error: { code: 'response_lost', retryable: true },
+        next: null,
+      });
+      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    },
+  );
+});
+
+describe('an approval card answer that the runtime rejects although it may have been recorded', () => {
+  it.each(rejectionsWithAChangeInDoubt)(
+    'reports an unknown outcome, not an undecided card, and sends the answer once, when the runtime rejects with $code',
+    async (rejection) => {
+      const ready = cardServer({ answerResponse: rejectionInDoubt(rejection) });
+      const { client } = await connectCardClient(ready.config, {
+        action: 'accept',
+        content: { decision: 'approve' },
+      });
+
+      const result = await callPropose(client);
+
+      expect(result.structuredContent).toMatchObject({
+        next: DECIDE_STEP,
+        card: { kind: 'outcome_unknown' },
+      });
+      expect(
+        operationIdsOf(ready.daemon.requests).filter(
+          (operationId) => operationId === 'authority.proposal-card.answer',
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(rejectionsWithAChangeInDoubt)(
+    'says on the card page that the answer may have been recorded and takes no second answer, when the runtime rejects with $code',
+    async (rejection) => {
+      const { client } = await connectCardClient(
+        cardServer({ answerResponse: rejectionInDoubt(rejection) }).config,
+        { action: 'cancel' },
+        MODERN,
+        APPS_ONLY,
+      );
+      const page = openCardPage(client, await callPropose(client));
+      await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+      page.button('approve').click();
+
+      await vi.waitFor(() =>
+        expect(page.statusText()).toContain(
+          'Stendar could not confirm your answer, so it may have been recorded.',
+        ),
+      );
+      expect(page.button('approve').disabled).toBe(true);
+      expect(page.button('reject').disabled).toBe(true);
+    },
+  );
+});
 
 const PLAN_OUTCOME_UNKNOWN = {
   tool: 'stendar_exchange_plan',
@@ -6570,28 +6672,11 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
           trace,
         }),
     ],
-    ...postHandlerRejectionRows.map(
-      ({ code, message }) =>
+    ...rejectionsWithAChangeInDoubt.map(
+      (rejection) =>
         [
-          `the runtime rejects the plan output with ${code}`,
-          () =>
-            ok({
-              revision: 'invocation-rejected.v1',
-              kind: 'invocation-rejected',
-              code,
-              retryable: false,
-              fieldIssues: [
-                {
-                  revision: 'field-issue.v1',
-                  kind: 'field-issue',
-                  path: ['output'],
-                  code,
-                  message,
-                },
-              ],
-              nextActions: [],
-              trace,
-            }),
+          `the runtime rejects the plan with ${rejection.code}`,
+          () => rejectionInDoubt(rejection),
         ] as const,
     ),
   ])(

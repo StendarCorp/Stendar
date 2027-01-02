@@ -338,6 +338,24 @@ export const integrationCommandOptions = {
   readonly CommandOption[]
 >;
 
+export const requiredCommandOptions = {
+  invoke: ['input', 'contractVersion', 'inputDigest', 'outputDigest', 'contractDigest'],
+  query: ['contractVersion', 'contractDigest'],
+} as const satisfies {
+  readonly [Command in
+    | 'invoke'
+    | 'query']: readonly (typeof integrationCommandOptions)[Command][number]['key'][];
+};
+
+export const hasRequiredOptions = <
+  Options extends Readonly<Partial<Record<Key, string | undefined>>>,
+  Key extends IntegrationOptionKey,
+>(
+  options: Options,
+  required: readonly Key[],
+): options is Options & Readonly<Record<Key, string>> =>
+  required.every((key) => options[key] !== undefined);
+
 const isIntegrationCommand = (command: string): command is keyof typeof integrationCommandOptions =>
   Object.hasOwn(integrationCommandOptions, command);
 

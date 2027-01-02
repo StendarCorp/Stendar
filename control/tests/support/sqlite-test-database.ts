@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect, Semaphore, type Scope } from 'effect';
 import {
   StorageTransactionError,
+  statingWhatIsStored,
   storageTransactionError,
   StoredRow,
   StoredRows,
@@ -93,17 +95,28 @@ const makeDatabase = (
   const writeAccess = new Map<TransactionContext, SqliteTestWriteAccess>();
   const transaction =
     (mode: 'read' | 'write') =>
-    <A, E, R>(operation: (context: TransactionContext) => Effect.Effect<A, E, R>) =>
-      permit.withPermit(
+    <A, E, R>(operation: (context: TransactionContext) => Effect.Effect<A, E, R>) => {
+      const start = mode === 'read' ? null : `transaction_start_${randomBytes(16).toString('hex')}`;
+      const storedBeforeRollback = () => {
+        if (start === null) return 'nothing';
+        try {
+          database.exec(`ROLLBACK TO ${start}`);
+          return 'nothing';
+        } catch {
+          return 'unknown';
+        }
+      };
+      return permit.withPermit(
         Effect.acquireUseRelease(
           storageStep(() => {
             database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+            if (start !== null) database.exec(`SAVEPOINT ${start}`);
             const context = issueContext();
             const access = accessTo(database);
             readAccess.set(context, access);
             if (mode === 'write') writeAccess.set(context, access);
             return context;
-          }),
+          }).pipe(Effect.mapError(statingWhatIsStored('nothing'))),
           (context) =>
             Effect.flatMap(
               storageFailures(
@@ -113,6 +126,8 @@ const makeDatabase = (
                   }
                   return operation(context);
                 }),
+              ).pipe(
+                Effect.mapError((failure) => statingWhatIsStored(storedBeforeRollback())(failure)),
               ),
               (value) =>
                 storageStep(() => {
@@ -132,6 +147,7 @@ const makeDatabase = (
             }),
         ),
       );
+    };
   const accessFor = <Access>(
     accesses: ReadonlyMap<TransactionContext, Access>,
     context: TransactionContext,

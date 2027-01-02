@@ -1627,6 +1627,42 @@ describe('stopping from a paired phone', () => {
     expect(result.events[0]).toMatchObject({ authority_source: 'paired_phone' });
   });
 
+  it.each([
+    {
+      name: 'the stop cannot be written',
+      fault:
+        "CREATE TRIGGER failing_record BEFORE INSERT ON stendar_audit_records BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
+    },
+    {
+      name: 'the phone cannot be read',
+      fault: 'ALTER TABLE stendar_authority_messaging_channels RENAME TO unavailable_channels',
+    },
+  ])('says that it did not record a stop when $name, and stops nothing', async ({ fault }) => {
+    const result = await withHarness(async (harness) => {
+      const action = await harness.propose('nothing-recorded');
+      await harness.financial.execute(fault);
+
+      return {
+        stopped: await run(
+          harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+        ),
+        events: await harness.financial.query(
+          'SELECT id FROM stendar_authority_emergency_restrictions',
+        ),
+        actions: await harness.financial.query(
+          'SELECT state FROM stendar_actions_records WHERE id = ?',
+          [action.record.id],
+        ),
+      };
+    });
+
+    expect(result).toEqual({
+      stopped: { kind: 'nothing_recorded' },
+      events: [],
+      actions: [{ state: 'awaiting_approval' }],
+    });
+  });
+
   it('refuses a stop while the relay is off', async () => {
     const result = await withHarness(async (harness) => {
       await run(harness.phones.disableRelay({ humanId: enrolledHuman }));

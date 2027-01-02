@@ -148,8 +148,10 @@ const releasedResourcesExports = [
   'defectOnRejection',
   'derivationProfileNamed',
   'monotonicEpoch',
+  'nothingIsStored',
   'passphraseDerivationProfiles',
   'runtimeInstanceId',
+  'statingWhatIsStored',
   'storageTransactionError',
 ];
 const providerTransportAndSecretEffectExports = [

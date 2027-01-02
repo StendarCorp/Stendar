@@ -14,7 +14,7 @@ import {
   type SourceCode,
 } from './plugin-api.ts';
 import { conditionalRepeatAdvice } from './rerun-advice.ts';
-import { binding, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
+import { binding, memberName, nameOrValue, staticString, unwrapped } from './scope-binding.ts';
 
 const transportCodes: ReadonlySet<string> = new Set([
   'EADDRNOTAVAIL',
@@ -79,6 +79,19 @@ function importedModulePath(from: string, filename: string): string | undefined 
   const file = importedSourceFile(from, filename);
   return file === undefined ? undefined : repositoryPath(file);
 }
+
+const specified = (specifiers: readonly Node[]): readonly Imported[] =>
+  specifiers.flatMap((specifier): readonly Imported[] => {
+    if ('importKind' in specifier && specifier.importKind === 'type') return [];
+    if ('exportKind' in specifier && specifier.exportKind === 'type') return [];
+    if (specifier.type === 'ImportNamespaceSpecifier')
+      return [{ node: specifier, name: undefined }];
+    if (specifier.type === 'ImportSpecifier')
+      return [{ node: specifier, name: String(nameOrValue(specifier.imported)) }];
+    if (specifier.type === 'ExportSpecifier')
+      return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
+    return [];
+  });
 
 const typePositions: ReadonlySet<string> = new Set([
   'TSTypeReference',
@@ -222,9 +235,11 @@ function insideSettledAttempt(node: Node, context: Context): boolean {
   return false;
 }
 
+const sendingMethods: ReadonlySet<string | null | undefined> = new Set(['invoke', 'reply']);
+
 function namesInvoke(key: Node, computed: boolean, sourceCode: SourceCode): boolean {
-  if (!computed) return key.type === 'Identifier' && key.name === 'invoke';
-  return staticString(key, sourceCode) === 'invoke';
+  if (!computed) return key.type === 'Identifier' && sendingMethods.has(key.name);
+  return sendingMethods.has(staticString(key, sourceCode));
 }
 
 const forwardingMethods: ReadonlySet<string> = new Set(['apply', 'bind', 'call']);
@@ -303,6 +318,54 @@ const plugin: Plugin = {
         };
       },
     },
+    'stored-only-from-the-transaction': {
+      meta: {
+        type: 'problem',
+        schema: ownerModulesSchema,
+        messages: {
+          claim:
+            'Found a statement about what a failed transaction stored outside the database adapter. Only the code that ran the transaction can prove that nothing was stored. Pass its StorageTransactionError on unchanged and read it with nothingIsStored.',
+        },
+      },
+      create(context) {
+        if (ownedByConfiguredModule(context)) return {};
+        const claim = 'statingWhatIsStored';
+        const check = (source: Node | null | undefined, imported: readonly Imported[]) => {
+          const from = staticString(source ?? null, context.sourceCode);
+          const wholeModuleClaims =
+            typeof from === 'string' &&
+            (from === '@stendar/control/resources' ||
+              importedModulePath(from, context.filename) === 'control/src/resources/index.ts');
+          for (const { node, name } of imported)
+            if (name === undefined ? wholeModuleClaims : name === claim)
+              context.report({ node, messageId: 'claim' });
+        };
+        return {
+          ImportDeclaration(node) {
+            if (node.importKind !== 'type') check(node.source, specified(node.specifiers));
+          },
+          ExportNamedDeclaration(node) {
+            if (node.exportKind !== 'type' && node.source)
+              check(node.source, specified(node.specifiers));
+          },
+          ExportAllDeclaration(node) {
+            if (node.exportKind !== 'type') check(node.source, [{ node, name: undefined }]);
+          },
+          ImportExpression(node) {
+            check(node.source, [{ node, name: undefined }]);
+          },
+          MemberExpression(node) {
+            if (memberName(node, context.sourceCode) === claim)
+              context.report({ node, messageId: 'claim' });
+          },
+          ObjectPattern(node) {
+            for (const property of node.properties)
+              if (property.type === 'Property' && nameOrValue(property.key) === claim)
+                context.report({ node: property, messageId: 'claim' });
+          },
+        };
+      },
+    },
     'uncertain-only-after-send': {
       meta: {
         type: 'problem',
@@ -344,18 +407,6 @@ const plugin: Plugin = {
             else if (owned.has(name)) report(node, `an import of ${name} from ${String(from)}`);
           }
         };
-        const specified = (specifiers: readonly Node[]): readonly Imported[] =>
-          specifiers.flatMap((specifier): readonly Imported[] => {
-            if ('importKind' in specifier && specifier.importKind === 'type') return [];
-            if ('exportKind' in specifier && specifier.exportKind === 'type') return [];
-            if (specifier.type === 'ImportNamespaceSpecifier')
-              return [{ node: specifier, name: undefined }];
-            if (specifier.type === 'ImportSpecifier')
-              return [{ node: specifier, name: String(nameOrValue(specifier.imported)) }];
-            if (specifier.type === 'ExportSpecifier')
-              return [{ node: specifier, name: String(nameOrValue(specifier.local)) }];
-            return [];
-          });
         const importedOutcomeUnknown = (node: Node): boolean => {
           if (node.type !== 'Identifier') return false;
           const definition = binding(node, sourceCode)?.defs[0];

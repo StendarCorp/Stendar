@@ -125,6 +125,7 @@ const humanCli = (
     beginFreshChallenge: unused,
     decisionSignature: unused,
     sessionProof: unused,
+    reply: unused,
     invoke: async (operationId, input = {}) => {
       calls += 1;
       const requestId = `${requestPrefix}-${String(calls)}`;

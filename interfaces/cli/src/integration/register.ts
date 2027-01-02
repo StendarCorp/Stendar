@@ -28,9 +28,11 @@ import {
   integrationOptionDefinitions,
   claimCallerDescriptors,
   discardUnreadTerminalBytes,
+  hasRequiredOptions,
   processSecretInput,
   processStdinIsTerminal,
   rejectsSecretChannel,
+  requiredCommandOptions,
 } from './secret-input.js';
 
 interface DiagnosticCommand extends Command {
@@ -470,14 +472,7 @@ export const registerIntegrationCommands = (
     (args) => {
       const operation = textArgument(args[0]);
       const options = commandOptions(args[1]);
-      if (
-        operation === undefined ||
-        options.input === undefined ||
-        options.contractVersion === undefined ||
-        options.inputDigest === undefined ||
-        options.outputDigest === undefined ||
-        options.contractDigest === undefined
-      ) {
+      if (operation === undefined || !hasRequiredOptions(options, requiredCommandOptions.invoke)) {
         return {
           message: 'Invoke requires an operation, input, contract version, and the three digests.',
         };
@@ -510,11 +505,7 @@ export const registerIntegrationCommands = (
     (args) => {
       const kind = textArgument(args[0]);
       const options = commandOptions(args[1]);
-      if (
-        kind === undefined ||
-        options.contractVersion === undefined ||
-        options.contractDigest === undefined
-      ) {
+      if (kind === undefined || !hasRequiredOptions(options, requiredCommandOptions.query)) {
         return { message: 'Query requires a kind, contract version, and contract digest.' };
       }
       return prepare(

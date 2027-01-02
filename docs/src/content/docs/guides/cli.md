@@ -291,7 +291,7 @@ The offline check covers the records in your workspace's export. To check the fu
 
 ## Look up a disclosure failure
 
-When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show <reference>` on stderr and exit `2`. The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
+When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show <reference>` on stderr and exit `2`. For `authority.emergency.stop`, `stendar invoke` exits `6` instead and says that the stop may be in force. See [If a stop fails](/guides/financial-controls/#if-a-stop-fails). The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
 
 - `stendar diagnostics show <reference>`
 - `stendar diagnostics clear`
@@ -478,6 +478,7 @@ Check the change with the command's own list or show command that stderr names, 
 
 Some commands name their own check or carry an ID:
 
+- `stendar emergency stop` says that Stendar does not know whether it recorded the stop, so it may be in force. If `stendar emergency list` does not show the stop, send the stop again. A second stop leaves the first one in force. If someone resumed trading in the meantime, it stops trading again. When Stendar could not record the stop, the command says so and exits `2`. See [If a stop fails](/guides/financial-controls/#if-a-stop-fails).
 - When the lost answer belongs to a change that creates a request, as in `stendar policy request`, stderr names `stendar requests list`. Accept or reject the request it shows there with `stendar requests decide`. A list without the request does not show that the change failed, because Stendar cannot yet show that a lost request never arrived.
 - `stendar exchange propose` names `stendar actions list` the same way, and `stendar connections add coinbase` names `stendar connections requests`. A plan makes at most one action, so for `stendar exchange propose` stderr warns instead against storing a new plan for the same trade while the proposal may still complete.
 - `stendar requests decide`, `stendar connections fulfill` and `stendar connections decline` carry the request ID they acted on in `requestId`, and stderr names it.

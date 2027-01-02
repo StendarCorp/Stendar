@@ -10,6 +10,7 @@ import {
 } from '../src/integration/curated-messaging.ts';
 import type { IntegrationRuntime } from '../src/integration/execute.ts';
 import { harnessLoaded, holdUntilReleased } from './pty-driver.ts';
+import { withoutReplies } from './runtime-refusals.js';
 
 harnessLoaded();
 
@@ -98,6 +99,7 @@ const connection: MessagingConnection = {
   }),
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, _payload, requestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

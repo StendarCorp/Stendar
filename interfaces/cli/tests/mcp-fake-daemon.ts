@@ -3,6 +3,7 @@ import { record, text, type CuratedConnection } from '../src/integration/curated
 import type { WriteFailure } from './outcome-unknown.js';
 import { CONTROL_CHANGE_SAME_TERMS_OPERATION } from '@stendar/control/authority/control-changes';
 import { requestedByAgent } from './request-requester-fixture.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 export const pastOutputBound = { kind: 'invocation-rejected', code: 'OUTPUT_TOO_LARGE' };
 
@@ -232,6 +233,7 @@ export const fakeDaemon = (
       beginFreshChallenge: async () => ({ kind: 'unused' }),
       decisionSignature: () => 'decision-signature',
       lastRequestId: () => options.lastRequestId,
+      reply: withoutReplies,
       sessionProof: () => ({}),
       session: { humanId: 'human-1', sessionId: 'session-1', runtimeInstanceId: 'runtime-1' },
     },

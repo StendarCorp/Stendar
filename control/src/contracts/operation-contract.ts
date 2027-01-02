@@ -24,7 +24,7 @@ export const CapabilityFamilySchema = z
   .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
   .max(64);
 
-export const DISPATCHER_INVOCATION_REJECTION_CODES = [
+const DISPATCHER_REJECTION_CODES_WITHOUT_A_CHANGE = [
   'INPUT_INVALID',
   'INPUT_TOO_LARGE',
   'MISSING_SCOPE',
@@ -32,22 +32,35 @@ export const DISPATCHER_INVOCATION_REJECTION_CODES = [
   'OPERATION_UNAVAILABLE',
   'OPERATION_UNKNOWN',
   'OPERATION_VERSION_STALE',
-  'OUTPUT_INVALID',
-  'OUTPUT_TOO_LARGE',
 ] as const;
 
 export const POST_HANDLER_INVOCATION_REJECTION_CODES = [
   'OUTPUT_INVALID',
   'OUTPUT_TOO_LARGE',
-] as const satisfies readonly (typeof DISPATCHER_INVOCATION_REJECTION_CODES)[number][];
+] as const;
 export type PostHandlerInvocationRejectionCode =
   (typeof POST_HANDLER_INVOCATION_REJECTION_CODES)[number];
-const postHandlerInvocationRejectionCodes: ReadonlySet<string> = new Set(
-  POST_HANDLER_INVOCATION_REJECTION_CODES,
-);
-export const isPostHandlerInvocationRejectionCode = (
-  code: string,
-): code is PostHandlerInvocationRejectionCode => postHandlerInvocationRejectionCodes.has(code);
+
+export const DISPATCHER_INVOCATION_REJECTION_CODES = [
+  ...DISPATCHER_REJECTION_CODES_WITHOUT_A_CHANGE,
+  ...POST_HANDLER_INVOCATION_REJECTION_CODES,
+] as const;
+export type DispatcherInvocationRejectionCode =
+  (typeof DISPATCHER_INVOCATION_REJECTION_CODES)[number];
+
+export const LISTENER_INVOCATION_REJECTION_CODES = [
+  'DURABLE_IDENTITY_REQUIRED',
+  'OPERATION_CONTRACT_MISMATCH',
+  'OPERATION_UNAVAILABLE',
+] as const;
+export type ListenerInvocationRejectionCode = (typeof LISTENER_INVOCATION_REJECTION_CODES)[number];
+
+const rejectionCodesWithoutAChange: ReadonlySet<string> = new Set([
+  ...DISPATCHER_REJECTION_CODES_WITHOUT_A_CHANGE,
+  ...LISTENER_INVOCATION_REJECTION_CODES,
+]);
+export const rejectionChangedNothing = (code: string): boolean =>
+  rejectionCodesWithoutAChange.has(code);
 
 export const OperationCompatibilitySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('exact') }).strict(),

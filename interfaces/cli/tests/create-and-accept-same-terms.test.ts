@@ -16,7 +16,7 @@ import { isGrantKind } from '../src/integration/curated-same-terms.js';
 import { standingRequestCommand } from '../src/integration/curated-standing-authorizations.js';
 import { matching } from '../../../tests/matchers.js';
 import { requestedByAgent } from './request-requester-fixture.js';
-import { runtimeRefusals } from './runtime-refusals.js';
+import { runtimeRefusals, withoutReplies } from './runtime-refusals.js';
 
 const requestId = `ccr_${'c'.repeat(32)}`;
 const otherRequestId = `ccr_${'e'.repeat(32)}`;
@@ -48,6 +48,7 @@ const connection = (invoke: CuratedConnection['invoke']): CuratedConnection => (
   },
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

@@ -22,6 +22,7 @@
       "tests/integration/docs-start-over.test.ts",
       "tests/integration/docs-telegram-answers.test.ts",
       "tests/integration/doctor-cause-rows.test.ts",
+      "tests/integration/emergency-stop-answers.test.ts",
       "tests/integration/log-redaction-secret-shapes.test.ts",
       "tests/integration/mcp-setup-default-scopes.test.ts",
       "tests/integration/operation-id-published.test.ts",

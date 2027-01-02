@@ -148,6 +148,11 @@ describe('integration: operation invokes settle through one state-change type', 
       'export const run = async (client: { invoke: (input: unknown) => Promise<unknown> }) => await client.invoke({});',
     ],
     [
+      'a raw invoke that keeps the reply',
+      'interfaces/cli/src/integration',
+      'export const run = (connection: { reply: (input: unknown) => Promise<unknown> }) => connection.reply({});',
+    ],
+    [
       'a computed invoke',
       'interfaces/cli/src/integration',
       "export const run = (client: { invoke: (input: unknown) => Promise<unknown> }) => client['invoke']({});",
@@ -527,6 +532,74 @@ describe('integration: only a change the MCP server began sending is classified 
     const result = lintFixture(
       "import { settleStateChange } from '@stendar/client-protocol'; export const settle = settleStateChange;",
     );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: only the database code states what a failed transaction stored', () => {
+  const claimRule = 'outcome-policy(stored-only-from-the-transaction)';
+
+  it.each([
+    [
+      'the helper in control',
+      'control/src',
+      "import { statingWhatIsStored } from '@stendar/control/resources'; export const claim = statingWhatIsStored('nothing');",
+    ],
+    [
+      'the helper under another name in the local runtime',
+      'apps/local-runtime/src',
+      "import { statingWhatIsStored as claim } from '@stendar/control/resources'; export { claim };",
+    ],
+    [
+      'the helper passed on by another module',
+      'control/src',
+      "export { statingWhatIsStored as claim } from '@stendar/control/resources';",
+    ],
+    [
+      'the helper read from the whole module',
+      'apps/local-runtime/src',
+      "import * as resources from '@stendar/control/resources'; export const claim = resources.statingWhatIsStored('nothing');",
+    ],
+    [
+      'the whole module by its path in control',
+      'control/src/coordination',
+      "import * as resources from '../../resources/index.js'; export const claim = resources.statingWhatIsStored('nothing');",
+    ],
+    ['the whole module passed on', 'control/src', "export * from '@stendar/control/resources';"],
+    [
+      'the whole module imported while running',
+      'control/src',
+      "export const resources = async () => import('@stendar/control/resources');",
+    ],
+    [
+      'the helper read from a module that is only known while running',
+      'control/src',
+      "export const claim = async (url: string) => (await import(url)).statingWhatIsStored('nothing');",
+    ],
+    [
+      'the helper taken out of a module that is only known while running',
+      'apps/local-runtime/src',
+      'export const claim = async (url: string) => { const { statingWhatIsStored: say } = await import(url); return say; };',
+    ],
+  ])('rejects %s', (_name, root, source) => {
+    const result = lintFixture(source, root);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain(claimRule);
+  });
+
+  it('accepts an error that states nothing, and a reader of the statement', () => {
+    const result = lintFixture(
+      "import { nothingIsStored, StorageTransactionError } from '@stendar/control/resources'; export const nothing = nothingIsStored(new StorageTransactionError({ kind: 'operation-failed' }));",
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('leaves the statement to the modules that own the transaction', () => {
+    const result = lintFiles([
+      'apps/local-runtime/src/adapters/sqlite-product-database.ts',
+      'control/src/resources/index.ts',
+    ]);
     expect(result.status, result.output).toBe(0);
   });
 });

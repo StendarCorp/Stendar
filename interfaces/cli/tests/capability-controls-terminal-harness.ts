@@ -6,6 +6,7 @@ import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-i
 import { markerGate } from '../src/integration/login-passphrase.js';
 import { holdUntilReleased } from './pty-driver.js';
 import { promptedBy, requestedByAgent } from './request-requester-fixture.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const kind = process.argv[2];
 if (kind !== 'decide' && kind !== 'enable-live') {
@@ -107,6 +108,7 @@ const connection: CuratedConnection = {
   },
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

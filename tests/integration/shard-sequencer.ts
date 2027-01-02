@@ -19,6 +19,7 @@ const estimatedSeconds = new Map<string, number>([
   ['coinbase-exchange-flow', 35],
   ['connection-lifecycle-built-process', 35],
   ['exchange-lifecycle-races', 30],
+  ['emergency-stop-answers', 35],
   ['oxc-tooling', 35],
   ['parse-policy', 30],
   ['compare-review-plans', 30],

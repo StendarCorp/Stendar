@@ -1,5 +1,5 @@
-import { Cause, Effect, Exit } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Cause, Effect, Exit, Result } from 'effect';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { ActionRow } from '@stendar/control/actions/assembly';
 import { listActiveRestrictions } from '@stendar/control/authority/emergency/assembly';
@@ -18,6 +18,7 @@ import {
   makeEmergencyStop,
   type EmergencyStop,
 } from '@stendar/control/coordination/emergency-stop';
+import { nothingIsStored, StorageTransactionError } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialStart,
@@ -187,6 +188,9 @@ const usingOnly = (
   };
 };
 
+const failingRecord = (ending: 'ABORT' | 'ROLLBACK') =>
+  `CREATE TRIGGER failing_record BEFORE INSERT ON stendar_audit_records BEGIN SELECT RAISE(${ending}, 'injected storage fault'); END`;
+
 afterEach(removeFinancialDatabases);
 
 describe('recording an emergency stop', () => {
@@ -263,6 +267,70 @@ describe('recording an emergency stop', () => {
       });
     });
   });
+
+  it.each(routes)(
+    'answers that nothing is recorded and changes nothing when $name and the write fails',
+    async ({ send, scopeKey }) => {
+      await withWaitingWork(2, async (harness, waiting) => {
+        await harness.execute(failingRecord('ABORT'));
+        const stops = makeEmergencyStop(dependencies(harness));
+
+        expect(await Effect.runPromise(send(stops, 'stop-key-1'))).toStrictEqual({
+          kind: 'nothing_recorded',
+          scopeKey,
+        });
+        expect(await recordedStops(harness)).toStrictEqual([]);
+        expect(await auditedStops(harness)).toStrictEqual([]);
+        expect([...(await statesOf(harness)).values()]).toStrictEqual(
+          waiting.map(({ record }) => record.state),
+        );
+
+        await harness.execute('DROP TRIGGER failing_record');
+        expect(await Effect.runPromise(send(stops, 'stop-key-1'))).toMatchObject({
+          kind: 'stopped',
+          replayed: false,
+        });
+        expect(await activeScopes(harness)).toStrictEqual([scopeKey]);
+      });
+    },
+  );
+
+  it.each([
+    { name: 'the same scope', scope: selfScope('agent-1'), active: 'self:agent:agent-1' },
+    { name: 'a wider scope', scope: globalScope, active: 'global' },
+  ])(
+    'leaves an earlier stop at $name in force when a later stop is not recorded',
+    async ({ scope, active }) => {
+      await withWaitingWork(0, async (harness) => {
+        await stop(harness, stopInput(human, scope, 'earlier-stop'));
+        const earlier = await recordedStops(harness);
+        await harness.execute(failingRecord('ABORT'));
+
+        expect(
+          await stop(harness, stopInput(agent, selfScope('agent-1'), 'later-stop')),
+        ).toStrictEqual({ kind: 'nothing_recorded', scopeKey: 'self:agent:agent-1' });
+        expect(await recordedStops(harness)).toStrictEqual(earlier);
+        expect(await activeScopes(harness)).toStrictEqual([active]);
+      });
+    },
+  );
+
+  it.each(routes)(
+    'does not claim that nothing is recorded when $name and the database ended the write itself',
+    async ({ send }) => {
+      await withWaitingWork(1, async (harness) => {
+        await harness.execute(failingRecord('ROLLBACK'));
+
+        const answer = await Effect.runPromise(
+          Effect.result(send(makeEmergencyStop(dependencies(harness)), 'stop-key-1')),
+        );
+
+        assert(Result.isFailure(answer));
+        expect(answer.failure).toBeInstanceOf(StorageTransactionError);
+        expect(nothingIsStored(answer.failure)).toBe(false);
+      });
+    },
+  );
 
   it('names no action and calls its list incomplete when the waiting work cannot be listed, and the next stop names all of it', async () => {
     await withWaitingWork(2, async (harness, waiting) => {

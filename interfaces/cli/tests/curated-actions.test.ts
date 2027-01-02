@@ -11,6 +11,7 @@ import { actionListContract } from '@stendar/control/actions/operations';
 import { registerActionsCommands } from '../src/integration/curated-actions.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 
@@ -55,6 +56,7 @@ const connection = (
   }),
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: () => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',

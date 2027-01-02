@@ -1009,7 +1009,40 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.stops()).toBe(0);
   }, 60_000);
 
-  it('says that Stendar did not answer the stop when it stays silent', async (context) => {
+  it.for([
+    {
+      name: 'did not record it',
+      code: 'nothing-recorded',
+      said: 'Stendar could not record this stop, so it stopped nothing. A stop that was already in force still holds.',
+    },
+    {
+      name: 'cannot say whether it recorded it',
+      code: 'unavailable',
+      said: 'This phone does not know whether Stendar recorded this stop, so it may be in force. Send the stop again, or check at the terminal with stendar emergency list.',
+    },
+  ] as const)(
+    'says so and offers the stop again when Stendar $name',
+    { timeout: 60_000 },
+    async ({ code, said }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await pairPage(harness);
+      harness.stendar.refuse('emergency-stop', code);
+
+      await harness.page.click('#ask-stop');
+      await harness.page.click('#stop');
+      await harness.page.waitForText(said);
+
+      expect(await harness.page.text()).not.toContain('refused the stop');
+      expect(await buttonLabels(harness.page)).toContain('Try again');
+    },
+  );
+
+  it('says that Stendar refused the stop when it did', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -1038,7 +1071,9 @@ describe('the phone page in headless Chrome', () => {
 
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
-    await harness.page.waitForText('Stendar did not answer the stop. Try again.');
+    await harness.page.waitForText(
+      'This phone does not know whether Stendar recorded this stop, so it may be in force.',
+    );
     await harness.stendar.comeOnline();
     await harness.page.waitForText('Connected');
     await harness.page.click('#ask-stop');

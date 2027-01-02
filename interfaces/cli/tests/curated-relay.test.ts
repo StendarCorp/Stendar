@@ -29,6 +29,7 @@ import type { PageFileRead } from '../src/integration/phone-page-check.js';
 import type { ExpectedPhonePage } from '../src/integration/release-stamp.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { lostAnswers, lostAnswerStatement, outcomeUnknownAt } from './outcome-unknown.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const channelId = MessagingChannelIdSchema.parse(`mch_${'a'.repeat(32)}`);
 const pairingId = `rpr_${'b'.repeat(32)}`;
@@ -88,6 +89,7 @@ const relayWorld = (options: {
       return { kind: 'challenge', challengeId: 'challenge-1', challenge: 'AAAA' };
     },
     decisionSignature: (input) => `signed-${input.challengeId}-${input.operation}`,
+    reply: withoutReplies,
     sessionProof: () => {
       throw new Error('relay commands build no session proof');
     },

@@ -3,6 +3,7 @@ import type { Command } from 'commander';
 import ts from 'typescript';
 
 import { markdownCode, sourceLines } from '../../../scripts/security/markdown.ts';
+import { integrationOptions, requiredCommandOptions } from '../src/integration/secret-input.js';
 
 export interface AdvisedText {
   readonly text: string;
@@ -264,6 +265,16 @@ const flagProblems = (
   return problems;
 };
 
+const missingOptions = (owner: Command, { toRun, words }: AdvisedCommand): readonly string[] => {
+  const name = owner.name();
+  const isComplete = name === 'query' ? words.length > 1 : toRun;
+  if (!isComplete || !(name === 'query' || name === 'invoke')) return [];
+  return requiredCommandOptions[name]
+    .map((key) => integrationOptions[key])
+    .filter((flag) => !words.some((token) => token.split('=')[0] === flag))
+    .map((flag) => `stendar ${name} needs ${flag}`);
+};
+
 const behindPlaceholder = (
   path: readonly Command[],
   advised: AdvisedCommand,
@@ -329,6 +340,7 @@ export const advisedCommandChecker = (createCli: () => Command): AdvisedCommandC
       if (retired && advised.toRun) problems.push(`${pathText(path)} is retired`);
     }
     problems.push(...flagProblems([...path].reverse(), pathText(path), advised.words.slice(index)));
+    problems.push(...missingOptions(path.at(-1) ?? program, advised));
     if (advised.kind === 'code' && advised.toRun && problems.length === 0) {
       const result = await parseWith(createCli, advised.words);
       if (result.kind === 'rejected') {

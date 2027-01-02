@@ -71,7 +71,7 @@ import {
 } from '../src/integration/curated-relay.js';
 import type { OutcomeContract } from '../src/integration/curated-support.js';
 import { decisionSettingsContracts } from '../src/integration/decision-settings.js';
-import { runtimeRefusals } from './runtime-refusals.js';
+import { runtimeRefusals, repliesOf } from './runtime-refusals.js';
 
 const actionId = `act_${'7'.repeat(32)}`;
 const channelId = MessagingChannelIdSchema.parse(`mch_${'5'.repeat(32)}`);
@@ -97,6 +97,10 @@ const answering = (
     challenge: 'Y2hhbGxlbmdl',
   }),
   decisionSignature: () => 'decision-signature',
+  reply: repliesOf(async (invoked) => {
+    if (invoked === operationId) return answer;
+    throw new Error(`unexpected operation ${invoked}`);
+  }),
   sessionProof: () => {
     throw new Error('these commands build no session proof');
   },
@@ -135,11 +139,17 @@ const relay =
       }),
     );
 
+const restriction = { restrictionId: `emr_${'2'.repeat(32)}`, scopeKey: 'global' };
+const setting = { principalKind: 'agent', principalId: 'agent-1', enabled: true, version: 4 };
+const mismatch = { reason: 'idempotency-mismatch' };
+
 interface Row {
+  readonly facts?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly group: string;
   readonly command: string;
   readonly contract: OutcomeContract;
   readonly before?: Readonly<Record<string, unknown>>;
+  readonly unclear?: number;
   readonly run: (connection: CuratedConnection) => Promise<number>;
 }
 
@@ -222,12 +232,25 @@ const rows: readonly Row[] = [
     command: 'emergency stop',
     contract: emergencyStopContract,
     run: curated({ kind: 'emergency-stop', scope: { kind: 'global' } }),
+    unclear: 6,
+    facts: {
+      stopped: {
+        ...restriction,
+        cancelledActionIds: [],
+        coversUnlistedActions: false,
+        replayed: false,
+      },
+      needs_new_stop: { scopeKey: 'global' },
+      nothing_recorded: { scopeKey: 'global' },
+      rejected: mismatch,
+    },
   },
   {
     group: 'emergency',
     command: 'emergency resume',
     contract: emergencyResumeContract,
     run: curated({ kind: 'emergency-resume', scope: { kind: 'global' } }),
+    facts: { resumed: restriction, rejected: mismatch },
   },
   {
     group: 'emergency',
@@ -239,6 +262,7 @@ const rows: readonly Row[] = [
       scope: { kind: 'global' },
       holderHumanId: undefined,
     }),
+    facts: { revoked: { revokedCount: 1 } },
   },
   {
     group: 'emergency',
@@ -251,6 +275,7 @@ const rows: readonly Row[] = [
       enabled: true,
       expectedVersion: 3,
     }),
+    facts: { set: { setting }, version_conflict: { setting } },
   },
   {
     group: 'policy',
@@ -439,18 +464,21 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       const declared = declaredKinds(row.contract);
       expect(declared.length).toBeGreaterThan(0);
       for (const { answer, outcome } of declared) {
-        const exitCode = await row.run(answering(row.contract.operationId, answer, row.before));
+        const whole = { ...answer, ...('kind' in answer ? row.facts?.[answer.kind] : {}) };
+        const exitCode = await row.run(answering(row.contract.operationId, whole, row.before));
         expect({ answer, exitCode }).toEqual({ answer, exitCode: exitFor(outcome) });
       }
     });
   }
 
   it('an answer whose kind the contract calls refused exits 2 even when it also says accepted', async () => {
-    const refusals = rows.flatMap((row) =>
-      declaredKinds(row.contract)
-        .filter(({ outcome }) => outcome === 'refused')
-        .map(({ answer }) => ({ row, answer: { ...answer, accepted: true } })),
-    );
+    const refusals = rows
+      .filter((row) => row.facts === undefined)
+      .flatMap((row) =>
+        declaredKinds(row.contract)
+          .filter(({ outcome }) => outcome === 'refused')
+          .map(({ answer }) => ({ row, answer: { ...answer, accepted: true } })),
+      );
     expect(refusals.length).toBeGreaterThan(0);
     for (const { row, answer } of refusals) {
       const exitCode = await row.run(answering(row.contract.operationId, answer, row.before));
@@ -476,7 +504,7 @@ describe('a curated command exits 0 on each kind its operation contract calls su
     );
   });
 
-  it('an answer without the kind or accepted flag its contract classifies by exits 3', async () => {
+  it('an answer without the kind or accepted flag its contract classifies by exits 3, and 6 for a stop, which may be in force', async () => {
     const lacking = rows.filter(
       (row) =>
         row.contract.resultOutcomes.kind === 'by-result-kind' ||
@@ -487,11 +515,14 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       const exitCode = await row.run(
         answering(row.contract.operationId, { detail: 'no kind or flag' }, row.before),
       );
-      expect({ command: row.command, exitCode }).toEqual({ command: row.command, exitCode: 3 });
+      expect({ command: row.command, exitCode }).toEqual({
+        command: row.command,
+        exitCode: row.unclear ?? 3,
+      });
     }
   });
 
-  it('each runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag', async () => {
+  it('each runtime refusal exits 2 on every row, including audit read, whose contract classifies by the accepted flag, except a disclosure failure of a stop, which exits 6', async () => {
     const commands = [
       ...rows,
       {
@@ -509,7 +540,7 @@ describe('a curated command exits 0 on each kind its operation contract calls su
         expect({ command: row.command, refusal, exitCode }).toEqual({
           command: row.command,
           refusal,
-          exitCode: 2,
+          exitCode: refusal === 'a disclosure failure' && 'unclear' in row ? row.unclear : 2,
         });
       }
     }

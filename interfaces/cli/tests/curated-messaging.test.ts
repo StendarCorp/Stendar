@@ -50,6 +50,7 @@ import {
   type MessagingConsentStep,
 } from '../src/integration/curated-messaging.js';
 import { matching } from '../../../tests/matchers.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 const channelId = `mch_${'c'.repeat(32)}`;
 const startCode = 'AbCdEfGhIjKlMnOpQrStUv';
@@ -288,6 +289,7 @@ const messagingWorld = (options: {
       return { kind: 'challenge', challengeId: 'challenge-1', challenge: 'AAAA' };
     },
     decisionSignature: (input) => `signed-${input.challengeId}-${input.operation}`,
+    reply: withoutReplies,
     sessionProof: () => {
       throw new Error('messaging connect never builds a session proof');
     },

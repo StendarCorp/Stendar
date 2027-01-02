@@ -9,10 +9,11 @@ import {
   outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   ISSUANCE_SECRET_SINGLE_REVEAL_PROFILE,
+  LISTENER_INVOCATION_REJECTION_CODES,
   POST_HANDLER_INVOCATION_REJECTION_CODES,
   defineOperation,
   requireGrantEvidence,
-  isPostHandlerInvocationRejectionCode,
+  rejectionChangedNothing,
   type OperationContract,
   type OperationDefinition,
 } from '@stendar/control/contracts';
@@ -664,7 +665,7 @@ describe('trusted-principal dispatcher seam', () => {
       const result = await dispatch(candidate, input, `pre-handler-${code}`);
 
       expect(result).toMatchObject({ kind: 'invocation-rejected', code });
-      expect(isPostHandlerInvocationRejectionCode(code)).toBe(false);
+      expect(rejectionChangedNothing(code)).toBe(true);
     }
     expect(invocations()).toBe(0);
   });
@@ -677,10 +678,20 @@ describe('trusted-principal dispatcher seam', () => {
       const result = await dispatch(operation, input, `post-handler-${code}`);
 
       expect(result).toMatchObject({ kind: 'invocation-rejected', code });
-      expect(isPostHandlerInvocationRejectionCode(code)).toBe(true);
+      expect(rejectionChangedNothing(code)).toBe(false);
       expect(invocations()).toBe(1);
     },
   );
+
+  it('says that a rejection changed nothing only for a code it knows, never for an unknown one', () => {
+    expect(
+      [
+        ...DISPATCHER_INVOCATION_REJECTION_CODES,
+        ...LISTENER_INVOCATION_REJECTION_CODES,
+        'A_CODE_OF_A_NEWER_DAEMON',
+      ].filter((code) => !rejectionChangedNothing(code)),
+    ).toEqual(['OUTPUT_INVALID', 'OUTPUT_TOO_LARGE', 'A_CODE_OF_A_NEWER_DAEMON']);
+  });
 
   it('lists in POST_HANDLER_INVOCATION_REJECTION_CODES exactly the rejection codes the dispatcher answers after its handler ran', () => {
     expect([...POST_HANDLER_INVOCATION_REJECTION_CODES].sort()).toEqual(

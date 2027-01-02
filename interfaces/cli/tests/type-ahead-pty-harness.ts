@@ -17,6 +17,7 @@ import {
   widenQuietWindowWhenAsked,
 } from './pty-driver.ts';
 import { requestedByAgent, requestedByHuman } from './request-requester-fixture.js';
+import { withoutReplies } from './runtime-refusals.js';
 
 harnessLoaded();
 
@@ -199,6 +200,7 @@ const connection: CuratedConnection = {
   },
   decisionSignature: () => 'decision-signature',
   lastRequestId: () => undefined,
+  reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',
     sessionId: 'session-1',
