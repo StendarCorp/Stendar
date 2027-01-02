@@ -25,19 +25,21 @@ interface Received {
   readonly headers: IncomingHttpHeaders;
 }
 
+const address = '127.0.0.1';
 const directory = mkdtempSync(join(tmpdir(), 'web-request-'));
 const servers: Server[] = [];
 let known: Identity;
 let unknown: Identity;
+let elsewhere: Identity;
 
-const identity = (name: string): Identity => {
+const identity = (name: string, host: string): Identity => {
   const certificate = join(directory, `${name}.crt`);
   const key = join(directory, `${name}.key`);
   execFileSync(
     'openssl',
     [
       ...['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes'],
-      ...['-days', '2', '-subj', `/CN=${name}`, '-addext', 'subjectAltName=DNS:localhost'],
+      ...['-days', '2', '-subj', `/CN=${name}`, '-addext', `subjectAltName=${host}`],
       ...['-keyout', key, '-out', certificate],
     ],
     { stdio: 'ignore' },
@@ -46,8 +48,9 @@ const identity = (name: string): Identity => {
 };
 
 beforeAll(() => {
-  known = identity('known');
-  unknown = identity('unknown');
+  known = identity('known', `IP:${address}`);
+  unknown = identity('unknown', `IP:${address}`);
+  elsewhere = identity('elsewhere', 'DNS:elsewhere.test');
 });
 
 afterEach(async () => {
@@ -73,10 +76,10 @@ const serve = async (answer: RequestListener, served: Identity | 'http' = known)
   const server = served === 'http' ? createHttpServer(listener) : createServer(served, listener);
   servers.push(server);
   await new Promise<void>((resolve) => {
-    server.listen(0, 'localhost', resolve);
+    server.listen(0, address, resolve);
   });
   const { port } = server.address() as AddressInfo;
-  return { received, origin: `${served === 'http' ? 'http' : 'https'}://localhost:${port}` };
+  return { received, origin: `${served === 'http' ? 'http' : 'https'}://${address}:${port}` };
 };
 
 const ask = (url: string, options: Partial<Parameters<typeof webRequest>[1]> = {}) =>
@@ -138,9 +141,9 @@ describe('web request', () => {
   it('sends nothing to a server whose certificate names another host', async () => {
     const { origin, received } = await serve((_request, response) => {
       response.end('{}');
-    });
+    }, elsewhere);
 
-    await expect(ask(origin.replace('localhost', '127.0.0.1'))).rejects.toMatchObject(
+    await expect(ask(origin, { trustRoots: [elsewhere.cert] })).rejects.toMatchObject(
       failure('ERR_TLS_CERT_ALTNAME_INVALID'),
     );
     expect(received).toEqual([]);
