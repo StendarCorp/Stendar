@@ -1,3 +1,4 @@
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import {
   verify,
   type KeyObject,
 } from 'node:crypto';
-import { Cause, Effect, Exit, Schema } from 'effect';
+import { Cause, Effect, Exit, Fiber, Schema } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   configuredProtectedSecretCustody,
@@ -52,6 +53,7 @@ interface Backend {
   readonly custody: ProtectedSecretCustodyAdapter;
   readonly read: (account: string) => Promise<string | null>;
   readonly write: (account: string, value: string) => Promise<void>;
+  readonly nextWriteBegins: () => Promise<void>;
 }
 
 interface KeychainCall {
@@ -104,12 +106,21 @@ const encryptedFileBackend = async (): Promise<Backend> => {
       key.fill(0);
       fs.writeFileSync(filePath, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
     },
+    nextWriteBegins: async () => {
+      let files: readonly string[] = [];
+      while (files.length < 2) files = await fs.promises.readdir(path.dirname(filePath));
+    },
   };
 };
 
 const recordingKeychain = (options: { readonly deletePassword: boolean }) => {
   const values = new Map<string, string>();
   const calls: KeychainCall[] = [];
+  const writes = new EventEmitter();
+  const beginWrite = async (): Promise<void> => {
+    writes.emit('begin');
+    await fs.promises.stat(os.tmpdir());
+  };
   const keychain = {
     getPassword: async (service: string, account: string) => {
       calls.push({ kind: 'get', account });
@@ -117,17 +128,20 @@ const recordingKeychain = (options: { readonly deletePassword: boolean }) => {
     },
     setPassword: async (service: string, account: string, value: string) => {
       calls.push({ kind: 'set', account });
+      await beginWrite();
       values.set(`${service}\0${account}`, value);
     },
   };
   return {
     values,
     calls,
+    writes,
     module: options.deletePassword
       ? {
           ...keychain,
           deletePassword: async (service: string, account: string) => {
             calls.push({ kind: 'delete', account });
+            await beginWrite();
             return values.delete(`${service}\0${account}`);
           },
         }
@@ -164,6 +178,9 @@ const keychainBackend = async (
     read: async (account) => keychain.values.get(`${keychainService}\0${account}`) ?? null,
     write: async (account, value) => {
       keychain.values.set(`${keychainService}\0${account}`, value);
+    },
+    nextWriteBegins: async () => {
+      await once(keychain.writes, 'begin');
     },
     keychainCalls: () => [...keychain.calls],
   };
@@ -1233,4 +1250,30 @@ describe('relay custody', () => {
       );
     },
   );
+});
+
+describe.each(backends)('an interrupted change of a handle over $name', ({ open }) => {
+  it('has written the index entry of an import when the interruption returns', async () => {
+    const backend = await open();
+    await importKeys(backend.custody, [handle('a')]);
+    const begun = backend.nextWriteBegins();
+    const importing = Effect.runFork(importBearer(backend.custody, handle('b'), bearerValue()));
+    await begun;
+
+    await Effect.runPromise(Fiber.interrupt(importing));
+
+    expect(await backend.read(indexAccount)).toContain(handle('b'));
+  });
+
+  it('has removed a handle when the interruption returns', async () => {
+    const backend = await open();
+    await importKeys(backend.custody, [handle('a')]);
+    const begun = backend.nextWriteBegins();
+    const removing = Effect.runFork(deleteKey(backend.custody, handle('a')));
+    await begun;
+
+    await Effect.runPromise(Fiber.interrupt(removing));
+
+    expect(await backend.read(entryAccount(handle('a')))).toBeNull();
+  });
 });
