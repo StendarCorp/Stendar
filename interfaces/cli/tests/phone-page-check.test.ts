@@ -1,24 +1,31 @@
 import { once } from 'node:events';
-import { createServer, type RequestListener, type Server } from 'node:http';
+import { createServer as createHttpServer, type RequestListener, type Server } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { afterEach, describe, expect, it } from 'vitest';
+import { webRequest } from '@stendar/control/resources/web-request';
 import { PHONE_PAGE_FILE_BYTE_LIMIT, fetchPageFile } from '../src/integration/phone-page-check.js';
+import { tlsIdentity, type TlsIdentity } from '../../../tests/tls-identity.js';
 
 const servers: Server[] = [];
 
 const serve = async (
   handle: RequestListener,
+  identity?: TlsIdentity,
 ): Promise<{ readonly origin: string; readonly requests: string[] }> => {
   const requests: string[] = [];
-  const server = createServer((request, response) => {
+  const listener: RequestListener = (request, response) => {
     requests.push(request.url ?? '');
     handle(request, response);
-  });
+  };
+  const server =
+    identity === undefined ? createHttpServer(listener) : createHttpsServer(identity, listener);
   servers.push(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('no loopback port');
-  return { origin: `http://127.0.0.1:${address.port}`, requests };
+  const scheme = identity === undefined ? 'http' : 'https';
+  return { origin: `${scheme}://127.0.0.1:${address.port}`, requests };
 };
 
 afterEach(async () => {
@@ -56,6 +63,24 @@ describe('reading one phone page file from the relay', () => {
     const read = await fetchPageFile(new URL('/page.js', origin));
 
     expect({ kind: read.kind, requests }).toEqual({ kind: 'failed', requests: ['/page.js'] });
+  });
+
+  it('asks a relay whose certificate is not trusted for nothing', async () => {
+    const identity = tlsIdentity('IP:127.0.0.1');
+    const { origin, requests } = await serve((_request, response) => {
+      response.end('export {};');
+    }, identity);
+    const url = new URL('/page.js', origin);
+
+    expect(await fetchPageFile(url)).toEqual({ kind: 'failed', reason: 'TypeError' });
+    expect(requests).toEqual([]);
+
+    const trusting = await webRequest(url, {
+      maximumBytes: PHONE_PAGE_FILE_BYTE_LIMIT,
+      signal: AbortSignal.timeout(10_000),
+      trustRoots: [identity.cert],
+    });
+    expect(await trusting.text()).toBe('export {};');
   });
 
   it('reports the status of a file the relay does not serve', async () => {

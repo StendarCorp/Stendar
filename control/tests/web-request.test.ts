@@ -1,5 +1,3 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import {
   createServer as createHttpServer,
   type IncomingHttpHeaders,
@@ -8,49 +6,28 @@ import {
 } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { matching } from '../../tests/matchers.js';
+import { tlsIdentity, type TlsIdentity } from '../../tests/tls-identity.js';
 import { webRequest, WebResponseTooLarge } from '../src/resources/web-request.js';
 
-interface Identity {
-  readonly cert: string;
-  readonly key: string;
-}
-
 interface Received {
+  readonly method: string | undefined;
   readonly path: string | undefined;
   readonly headers: IncomingHttpHeaders;
 }
 
 const address = '127.0.0.1';
-const directory = mkdtempSync(join(tmpdir(), 'web-request-'));
 const servers: Server[] = [];
-let known: Identity;
-let unknown: Identity;
-let elsewhere: Identity;
-
-const identity = (name: string, host: string): Identity => {
-  const certificate = join(directory, `${name}.crt`);
-  const key = join(directory, `${name}.key`);
-  execFileSync(
-    'openssl',
-    [
-      ...['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes'],
-      ...['-days', '2', '-subj', `/CN=${name}`, '-addext', `subjectAltName=${host}`],
-      ...['-keyout', key, '-out', certificate],
-    ],
-    { stdio: 'ignore' },
-  );
-  return { cert: readFileSync(certificate, 'utf8'), key: readFileSync(key, 'utf8') };
-};
+let known: TlsIdentity;
+let unknown: TlsIdentity;
+let elsewhere: TlsIdentity;
 
 beforeAll(() => {
-  known = identity('known', `IP:${address}`);
-  unknown = identity('unknown', `IP:${address}`);
-  elsewhere = identity('elsewhere', 'DNS:elsewhere.test');
+  known = tlsIdentity(`IP:${address}`);
+  unknown = tlsIdentity(`IP:${address}`);
+  elsewhere = tlsIdentity('DNS:elsewhere.test');
 });
 
 afterEach(async () => {
@@ -65,12 +42,10 @@ afterEach(async () => {
   );
 });
 
-afterAll(() => rmSync(directory, { recursive: true, force: true }));
-
-const serve = async (answer: RequestListener, served: Identity | 'http' = known) => {
+const serve = async (answer: RequestListener, served: TlsIdentity | 'http' = known) => {
   const received: Received[] = [];
   const listener: RequestListener = (request, response) => {
-    received.push({ path: request.url, headers: request.headers });
+    received.push({ method: request.method, path: request.url, headers: request.headers });
     answer(request, response);
   };
   const server = served === 'http' ? createHttpServer(listener) : createServer(served, listener);
@@ -97,7 +72,7 @@ const redirectRefused = {
 };
 
 describe('web request', () => {
-  it('returns the status, headers and body of the answer and sends the given headers', async () => {
+  it('returns the status, headers and body of the answer and sends a GET with the given headers', async () => {
     const { origin, received } = await serve((_request, response) => {
       response.writeHead(203, { 'content-type': 'application/json' }).end('{"keys":[1]}');
     });
@@ -110,7 +85,11 @@ describe('web request', () => {
     expect(response.headers.get('content-type')).toBe('application/json');
     await expect(response.json()).resolves.toEqual({ keys: [1] });
     expect(received).toMatchObject([
-      { path: '/keys?team=a', headers: { accept: 'application/json', 'user-agent': 'node' } },
+      {
+        method: 'GET',
+        path: '/keys?team=a',
+        headers: { accept: 'application/json', 'user-agent': 'node' },
+      },
     ]);
   });
 
@@ -182,7 +161,10 @@ describe('web request', () => {
     const response = await ask(first.origin, { redirects: 2, headers });
     await expect(response.text()).resolves.toBe('contents');
     expect(first.received[0]?.headers.authorization).toBe('fixture');
-    expect(last.received.map(({ path }) => path)).toEqual(['/moved', '/file']);
+    expect(last.received.map(({ method, path }) => [method, path])).toEqual([
+      ['GET', '/moved'],
+      ['GET', '/file'],
+    ]);
     expect(last.received.map((entry) => entry.headers.authorization)).toEqual([
       undefined,
       undefined,
