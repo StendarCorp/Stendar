@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { webRequest, type WebRequest } from '../../control/src/resources/web-request.ts';
 import { fieldOf } from '../ci/unknown-fields.ts';
 
 const manifestPath = 'scripts/security/workflow-actions.json';
@@ -18,7 +19,7 @@ type Pin = {
 type Target = { readonly type: 'tag' | 'commit'; readonly sha: string };
 type GitHub = {
   readonly token: string;
-  readonly fetchResponse: typeof fetch;
+  readonly fetchResponse: WebRequest;
   readonly signal: AbortSignal;
 };
 type Lookup =
@@ -119,13 +120,12 @@ async function readGitObject(
   let response: Response;
   try {
     response = await github.fetchResponse(`https://api.github.com/repos/${repo}/git/${path}`, {
-      method: 'GET',
+      maximumBytes: 1024 * 1024,
       headers: {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${github.token}`,
         'x-github-api-version': '2026-03-10',
       },
-      redirect: 'error',
       signal: github.signal,
     });
   } catch {
@@ -215,14 +215,14 @@ export async function checkWorkflowActionTags({
   base = '',
   head = '',
   token,
-  fetchResponse = fetch,
+  fetchResponse = webRequest,
 }: {
   readonly cwd: string;
   readonly event: string;
   readonly base?: string | undefined;
   readonly head?: string | undefined;
   readonly token?: string | undefined;
-  readonly fetchResponse?: typeof fetch;
+  readonly fetchResponse?: WebRequest;
 }): Promise<
   | { readonly kind: 'skipped' }
   | { readonly kind: 'checked'; readonly count: number; readonly failures: readonly string[] }

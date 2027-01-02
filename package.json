@@ -99,6 +99,7 @@
       "gcc",
       "java",
       "mount",
+      "openssl",
       "pwsh",
       "script"
     ],

@@ -969,6 +969,7 @@
         "control/tests/state-file.test.ts",
         "control/tests/termination.test.ts",
         "control/tests/wait.test.ts",
+        "control/tests/web-request.test.ts",
         "control/tests/support/protected-secret-file-store.ts"
       ],
       "custody": true

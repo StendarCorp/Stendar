@@ -156,6 +156,7 @@ export const PRODUCED_ERROR_NAMES = [
   'VenueConfigurationInvalid',
   'VenueStoreError',
   'VerificationTransportNotAllowed',
+  'WebResponseTooLarge',
 ] as const;
 
 export const PRODUCED_ERROR_CODES = [

@@ -449,6 +449,10 @@
     "./resources/wait": {
       "types": "./dist/resources/wait.d.ts",
       "import": "./dist/resources/wait.js"
+    },
+    "./resources/web-request": {
+      "types": "./dist/resources/web-request.d.ts",
+      "import": "./dist/resources/web-request.js"
     }
   },
   "scripts": {

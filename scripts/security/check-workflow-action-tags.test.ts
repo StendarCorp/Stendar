@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { WebRequest } from '../../control/src/resources/web-request.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import { checkWorkflowActionTags } from './check-workflow-action-tags.ts';
@@ -27,13 +28,12 @@ function versionRef(object: unknown) {
 
 function upstream(replies: Readonly<Record<string, () => Response>>) {
   const requests: string[] = [];
-  const fetchResponse: typeof fetch = async (input, init) => {
-    const request = new Request(input, init);
-    expect(request.method).toBe('GET');
-    expect(request.redirect).toBe('error');
-    expect(request.headers.get('authorization')).toBe(`Bearer ${token}`);
-    requests.push(request.url);
-    const reply = replies[request.url];
+  const fetchResponse: WebRequest = async (input, { headers, redirects }) => {
+    const { href } = new URL(input);
+    expect(redirects ?? 0).toBe(0);
+    expect(headers?.authorization).toBe(`Bearer ${token}`);
+    requests.push(href);
+    const reply = replies[href];
     if (!reply) throw new Error('Unexpected URL');
     return reply();
   };

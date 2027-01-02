@@ -61,3 +61,12 @@ export const ruleOwners = (rule: string): (typeof reasonedOwners)['Type'] =>
 
 export const ruleGuards = (rule: string): (typeof reasonedOwners)['Type'] =>
   listedModules(rule, 'guards');
+
+const ruleConnectionList = Schema.Struct({
+  connections: Schema.Array(
+    Schema.Struct({ path: Schema.String, declaration: Schema.String, reason: Schema.String }),
+  ),
+});
+
+export const ruleConnections = (rule: string) =>
+  ruleSettings(rule, ruleConnectionList).flatMap(({ connections }) => connections);
