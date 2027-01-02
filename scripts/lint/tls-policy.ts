@@ -1,6 +1,8 @@
-import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
+import { listedOwner, reasonedOwners, repositoryPath } from './owner-modules.ts';
 import {
   firstOption,
+  isJsonObject,
+  type Context,
   type Node,
   type NodeOf,
   type Plugin,
@@ -43,6 +45,47 @@ const messages = {
   otherClient:
     'Found {{what}}. Send a web request with webRequest from @stendar/control/resources/web-request, which verifies the certificate of the server, refuses redirects unless the caller allows them, and bounds the size and time of the answer. Open a socket with WebSocket from ws and rejectUnauthorized: true. A suppression comment is not the fix.',
 };
+
+const connections = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      declaration: { type: 'string', minLength: 1 },
+      reason: { type: 'string', minLength: 1 },
+    },
+    required: ['path', 'declaration', 'reason'],
+    additionalProperties: false,
+  },
+  uniqueItems: true,
+} as const;
+
+type Call = NodeOf<'CallExpression'>;
+
+function outerDeclaration(node: Node): string | undefined {
+  let name: string | undefined;
+  for (let current: Node | null | undefined = node; current; current = current.parent)
+    if (
+      (current.type === 'VariableDeclarator' || current.type === 'FunctionDeclaration') &&
+      current.id?.type === 'Identifier'
+    )
+      name = current.id.name;
+  return name;
+}
+
+function listedConnection(context: Context): (call: Call) => boolean {
+  const listed = firstOption(context)?.connections;
+  const path = repositoryPath(context.filename);
+  const entry = (Array.isArray(listed) ? listed : [])
+    .filter(isJsonObject)
+    .find((connection) => connection.path === path);
+  let known: Call | undefined;
+  return (call) => {
+    if (entry !== undefined && outerDeclaration(call) === entry.declaration) known ??= call;
+    return known === call;
+  };
+}
 
 type ModuleUse = (node: Node, name: unknown, how: string) => void;
 
@@ -131,19 +174,50 @@ function allowedCheckName(node: Node): boolean {
   return name === checkSetting && value?.type === 'Literal' && value.value === true;
 }
 
+function callWithoutCheck(name: Node): Call | undefined {
+  const property = name.parent;
+  if (property?.type !== 'Property' || property.key !== name || property.computed) return undefined;
+  const value = unwrapped(property.value);
+  const options = property.parent;
+  const call = options?.parent;
+  return value?.type === 'Literal' &&
+    value.value === false &&
+    call?.type === 'CallExpression' &&
+    call.arguments.some((argument) => argument === options)
+    ? call
+    : undefined;
+}
+
 const plugin: Plugin = {
   meta: { name: 'tls-policy' },
   rules: {
     'verified-connections': {
-      meta: { type: 'problem', schema: [reasonedOwnerSchema], messages },
+      meta: {
+        type: 'problem',
+        schema: [
+          {
+            type: 'object',
+            properties: { owners: reasonedOwners, connections },
+            additionalProperties: false,
+          },
+        ],
+        messages,
+      },
       create(context) {
-        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
+        const namesSettings = listedOwner(firstOption(context)?.owners, context.filename);
+        const listed = listedConnection(context);
         const sourceCode = context.sourceCode;
         const clients = new Map<Variable, string>();
+        const clientOf = (node: Node | null | undefined) => {
+          const variable = node?.type === 'Identifier' ? binding(node, sourceCode) : undefined;
+          return variable === undefined ? undefined : clients.get(variable);
+        };
         const report = (node: Node, what: string) =>
           context.report({ node, messageId: 'unverified', data: { what } });
         const reportName = (node: Node, name: unknown) => {
-          if (checkNames.has(name) && !allowedCheckName(node))
+          if (namesSettings || !checkNames.has(name) || allowedCheckName(node)) return;
+          const call = name === checkSetting ? callWithoutCheck(node) : undefined;
+          if (call === undefined || clientOf(unwrapped(call.callee)) === undefined || !listed(call))
             report(
               node,
               `the name ${String(name)} in a place where it is not rejectUnauthorized: true`,
@@ -188,8 +262,7 @@ const plugin: Plugin = {
           'Identifier:exit'(node) {
             reportName(node, node.name);
             if (!valueReference(node)) return;
-            const variable = binding(node, sourceCode);
-            const client = variable === undefined ? undefined : clients.get(variable);
+            const client = clientOf(node);
             if (client !== undefined && !verifiedUse(node, sourceCode))
               report(node, `a use of ${client} without rejectUnauthorized: true`);
           },
@@ -197,9 +270,13 @@ const plugin: Plugin = {
       },
     },
     'one-web-request-owner': {
-      meta: { type: 'problem', schema: [reasonedOwnerSchema], messages },
+      meta: {
+        type: 'problem',
+        schema: [{ type: 'object', properties: { connections }, additionalProperties: false }],
+        messages,
+      },
       create(context) {
-        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
+        const listed = listedConnection(context);
         const sourceCode = context.sourceCode;
         const report = (node: Node, what: string) =>
           context.report({ node, messageId: 'otherClient', data: { what } });
@@ -215,7 +292,9 @@ const plugin: Plugin = {
             reportModule(node, node.source?.value, 'a re-export');
           },
           Identifier(node) {
-            if (valueReference(node) && globalIdentifier(node, globalClients, sourceCode))
+            if (!valueReference(node) || !globalIdentifier(node, globalClients, sourceCode)) return;
+            const call = node.parent;
+            if (call?.type !== 'CallExpression' || call.callee !== node || !listed(call))
               report(node, `the global ${node.name}`);
           },
           MemberExpression(node) {

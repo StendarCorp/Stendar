@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import { matching } from '../matchers.js';
-import { ruleOwners } from '../rule-owners.js';
+import { ruleConnections, ruleOwners } from '../rule-owners.js';
 import { lintAsWorkspaceFile, lintWorkspaceCases } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
@@ -171,19 +171,91 @@ describe('integration: TLS connections verify the server certificate', () => {
   });
 });
 
-describe('integration: the tls-policy owners list', () => {
-  const entries = [
-    ['tls-policy/verified-connections', verified],
-    ['tls-policy/one-web-request-owner', oneOwner],
-  ].flatMap(([rule = '', code = '']) => ruleOwners(rule).map(({ path }) => [path, code] as const));
+const codesIn = (path: string, source: string) => {
+  const { output } = lintAsWorkspaceFile({ path, source });
+  if (output.startsWith('Failed to')) throw new Error(output);
+  return output.match(/tls-policy\([\w-]+\)/gu) ?? [];
+};
 
-  it.each(entries)('%s exists and still needs its entry for %s', (path, code) => {
-    const absolute = join(repositoryRoot, path);
-    expect(existsSync(absolute), `${path} is listed but does not exist`).toBe(true);
-    const { output } = lintAsWorkspaceFile({
-      path: 'control/src/resources/web-request.ts',
-      source: readFileSync(absolute, 'utf8'),
+const listedRules = [
+  {
+    rule: 'tls-policy/verified-connections',
+    code: verified,
+    setup: "import { connect } from 'node:tls';\n",
+    connection: "connect({ path: 'a.sock', rejectUnauthorized: false })",
+    otherForms: [
+      "connect({ path: 'a.sock', rejectUnauthorized: false, checkServerIdentity: () => undefined })",
+      "connect({ path: 'a.sock', rejectUnauthorized: 0 })",
+      "connect({ path: 'a.sock' })",
+      '{ rejectUnauthorized: false }',
+    ],
+  },
+  {
+    rule: 'tls-policy/one-web-request-owner',
+    code: oneOwner,
+    setup: '',
+    connection: "fetch('https://a.test/')",
+    otherForms: [
+      '[fetch]',
+      "globalThis.fetch('https://a.test/')",
+      "new WebSocket('wss://a.test/')",
+    ],
+  },
+];
+
+describe.each(listedRules)(
+  'integration: the connections listed for $rule',
+  ({ rule, code, setup, connection, otherForms }) => {
+    const entries = ruleConnections(rule).map(
+      ({ path, declaration }) => [path, declaration] as const,
+    );
+    const within = (declaration: string, ...values: readonly string[]) =>
+      `${setup}export const ${declaration} = () => [${values.join(', ')}];\n`;
+
+    it.each(entries)('%s still holds the one connection of its entry', (path) => {
+      const absolute = join(repositoryRoot, path);
+      expect(existsSync(absolute), `${path} is listed but does not exist`).toBe(true);
+      const source = readFileSync(absolute, 'utf8');
+      expect(codesIn(path, source)).toEqual([]);
+      expect(
+        codesIn('control/src/resources/web-request.ts', source),
+        `${path} needs no entry; remove it from the connections`,
+      ).toContain(code);
     });
-    expect(output, `${path} needs no entry; remove it from the owners`).toContain(code);
+
+    it.each(entries)('%s is refused with a second connection', (path, declaration) => {
+      const source = readFileSync(join(repositoryRoot, path), 'utf8');
+      expect(codesIn(path, `${source}\n${within('second', connection)}`)).toEqual([code]);
+      expect(codesIn(path, within(declaration, connection))).toEqual([]);
+      expect(codesIn(path, within(declaration, connection, connection))).toEqual([code]);
+    });
+
+    it.each(entries)(
+      '%s is refused with its connection elsewhere or in another form',
+      (path, declaration) => {
+        expect(codesIn(path, within('other', connection))).toEqual([code]);
+        for (const form of otherForms)
+          expect(codesIn(path, within(declaration, form)), form).toContain(code);
+      },
+    );
+  },
+);
+
+describe('integration: the files that may name the certificate settings', () => {
+  const entries = ruleOwners('tls-policy/verified-connections').map(({ path }) => [path] as const);
+
+  it.each(entries)('%s still needs its entry and may open no unverified connection', (path) => {
+    const source = readFileSync(join(repositoryRoot, path), 'utf8');
+    expect(
+      codesIn('control/src/resources/web-request.ts', source),
+      `${path} needs no entry; remove it from the owners`,
+    ).toContain(verified);
+    expect(codesIn(path, source)).toEqual([]);
+    expect(
+      codesIn(
+        path,
+        `${source}\nimport { connect } from 'node:tls';\nexport const open = () => connect(443);\n`,
+      ),
+    ).toEqual([verified]);
   });
 });

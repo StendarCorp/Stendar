@@ -699,15 +699,19 @@
         "tls-policy/verified-connections": [
           "error",
           {
-            "owners": [
+            "connections": [
               {
                 "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
-                "reason": "connects to its own listener on this machine and compares the public key of the installation"
+                "declaration": "selfTestPeerAccounts",
+                "reason": "connects to its own listener on this machine to test it, and sends no request"
               },
               {
                 "path": "harness/client-protocol/src/index.ts",
+                "declaration": "createPinnedLocalIpcClientProtocolTransport",
                 "reason": "connects to the daemon on this machine and compares the public key of the installation"
-              },
+              }
+            ],
+            "owners": [
               {
                 "path": "scripts/lint/tls-policy.ts",
                 "reason": "is this rule, which names the settings it looks for"
@@ -729,9 +733,10 @@
         "tls-policy/one-web-request-owner": [
           "error",
           {
-            "owners": [
+            "connections": [
               {
                 "path": "formal/tools.ts",
+                "declaration": "cachedJar",
                 "reason": "downloads the model checker, which it accepts only with its pinned digest, and runs from a copy of the formal folder alone"
               }
             ]
