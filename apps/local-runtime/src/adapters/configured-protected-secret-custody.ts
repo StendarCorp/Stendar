@@ -206,6 +206,11 @@ const parseSecretValues = (plaintext: string): Record<string, string> => {
 
 const scopedReference = (scope: string, secretRef: string): string => `${scope}/${secretRef}`;
 
+const finishedWrite = <Result>(
+  write: () => Promise<Result>,
+): Effect.Effect<Result, ResourceUnavailable> =>
+  Effect.uninterruptible(Effect.tryPromise({ try: write, catch: custodyFailure }));
+
 const keychainStore = (
   keytar: Keytar,
   service: string,
@@ -217,10 +222,7 @@ const keychainStore = (
       catch: custodyFailure,
     }),
   set: (secretRef, value) =>
-    Effect.tryPromise({
-      try: () => keytar.setPassword(service, scopedReference(scope, secretRef), value),
-      catch: custodyFailure,
-    }),
+    finishedWrite(() => keytar.setPassword(service, scopedReference(scope, secretRef), value)),
   remove: (secretRef) => {
     if (typeof keytar.deletePassword !== 'function') {
       return Effect.fail(
@@ -228,10 +230,7 @@ const keychainStore = (
       );
     }
     const deletePassword = keytar.deletePassword.bind(keytar);
-    return Effect.tryPromise({
-      try: () => deletePassword(service, scopedReference(scope, secretRef)),
-      catch: custodyFailure,
-    });
+    return finishedWrite(() => deletePassword(service, scopedReference(scope, secretRef)));
   },
 });
 
@@ -381,29 +380,23 @@ const encryptedStore = (
       ),
     set: (secretRef, value) =>
       filePermit.withPermit(
-        Effect.tryPromise({
-          try: async () => {
-            const key = await custodyKey();
-            const values = await readSecretValues(filePath, key);
-            values[scopedReference(scope, secretRef)] = value;
-            await writeSecretValues(filePath, key, values);
-          },
-          catch: custodyFailure,
+        finishedWrite(async () => {
+          const key = await custodyKey();
+          const values = await readSecretValues(filePath, key);
+          values[scopedReference(scope, secretRef)] = value;
+          await writeSecretValues(filePath, key, values);
         }),
       ),
     remove: (secretRef) =>
       filePermit.withPermit(
-        Effect.tryPromise({
-          try: async () => {
-            const key = await custodyKey();
-            const values = await readSecretValues(filePath, key);
-            const reference = scopedReference(scope, secretRef);
-            if (!Object.hasOwn(values, reference)) return false;
-            delete values[reference];
-            await writeSecretValues(filePath, key, values);
-            return true;
-          },
-          catch: custodyFailure,
+        finishedWrite(async () => {
+          const key = await custodyKey();
+          const values = await readSecretValues(filePath, key);
+          const reference = scopedReference(scope, secretRef);
+          if (!Object.hasOwn(values, reference)) return false;
+          delete values[reference];
+          await writeSecretValues(filePath, key, values);
+          return true;
         }),
       ),
   };
