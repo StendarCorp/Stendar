@@ -127,6 +127,7 @@ export {
   createFulfillmentOperations,
   enrollmentRequestFulfillContract,
   fulfillmentOperationScopeSources,
+  fulfillsRequestedConnection,
 } from './operations/fulfillment.js';
 export {
   connectionDisconnectContract,

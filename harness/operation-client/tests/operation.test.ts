@@ -24,8 +24,11 @@ describe('an operation', () => {
   it('turns an answer away when its check fails to run', () => {
     const cause = new Error('the check failed');
     const operation = clientOperation(contract, {
-      principals: () => {
-        throw cause;
+      principals: {
+        asked: {},
+        itself: () => {
+          throw cause;
+        },
       },
     });
 
@@ -38,7 +41,9 @@ describe('an operation', () => {
 
 describe('what a caller asks for', () => {
   const operation = clientOperation(actionProposeContract, {
-    accepted: 'asks-about-no-subject',
+    accepted: {
+      asked: { planId: 'not-repeated', planDigest: 'not-repeated', explanation: 'not-repeated' },
+    },
     rejected: 'names-no-subject',
   });
   const plan = { planId: `pln_${'1'.repeat(32)}`, planDigest: 'd'.repeat(64) };

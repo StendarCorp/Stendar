@@ -5,7 +5,13 @@ import {
 } from '@stendar/client-protocol';
 import { releaseAnswer } from './answered.js';
 import type { AcceptedAnswer, AnyContract, OutputOf } from './operation.js';
-import type { AnswerFault, ReadResult, StoppedBeforeSend } from './result.js';
+import type {
+  AnswerFault,
+  ReadResult,
+  StoppedBeforeSend,
+  UnacceptedAnswer,
+  VersionMismatch,
+} from './result.js';
 
 export type Delivery =
   | { readonly kind: 'answered'; readonly answer: InvocationResult }
@@ -18,14 +24,14 @@ export type Exchange =
       readonly operationId: string;
       readonly requestId: string;
       readonly idempotencyKey?: string;
-      readonly misfit?: AnswerFault;
+      readonly recoverable: boolean;
+      readonly mismatch?: VersionMismatch;
       readonly delivery: Delivery;
     };
 
-interface Faulty {
+interface Faulty extends UnacceptedAnswer {
   readonly kind: 'faulty';
   readonly requestId: string;
-  readonly fault: AnswerFault;
 }
 
 export type Settled<Contract extends AnyContract> =
@@ -45,8 +51,13 @@ export const settle = <Contract extends AnyContract>(
   accept: (answer: unknown) => AcceptedAnswer<OutputOf<Contract>>,
 ): Settled<Contract> => {
   if (exchange.kind === 'stopped') return exchange.result;
-  const { operationId, requestId, delivery, misfit } = exchange;
-  const faulty = (fault: AnswerFault): Faulty => ({ kind: 'faulty', requestId, fault });
+  const { operationId, requestId, delivery, mismatch } = exchange;
+  const faulty = (fault: AnswerFault): Faulty => ({
+    kind: 'faulty',
+    requestId,
+    fault,
+    ...(mismatch === undefined ? {} : { mismatch }),
+  });
   if (delivery.kind === 'failed') {
     const { cause } = delivery;
     const dispatch = classifyClientProtocolFailure(cause);
@@ -72,5 +83,5 @@ export const settle = <Contract extends AnyContract>(
         requestId,
         answer: releaseAnswer<Contract>({ operationId, requestId, output: accepted.output }),
       }
-    : faulty(misfit ?? accepted);
+    : faulty(accepted);
 };

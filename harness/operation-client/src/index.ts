@@ -2,6 +2,7 @@ export { isAnswered } from './answered.js';
 export {
   createOperationClient,
   type CallIdentity,
+  type ChangeOptions,
   type ChangeOutcome,
   type Description,
   type ObservedWait,
@@ -29,6 +30,8 @@ export type {
   ReadResult,
   SentChange,
   StoppedBeforeSend,
+  UnacceptedAnswer,
   VersionGap,
+  VersionMismatch,
 } from './result.js';
 export { mismatchOf } from './versions.js';

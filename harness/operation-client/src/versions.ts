@@ -1,7 +1,7 @@
 import { publishedOperationReference } from '@stendar/control/contracts/assembly';
 import type { OperationReference } from '@stendar/control/contracts/domain-envelopes';
 import type { AnyClientOperation, AnyContract } from './operation.js';
-import type { AnswerFault, VersionGap } from './result.js';
+import type { UnacceptedAnswer, VersionGap, VersionMismatch } from './result.js';
 
 const references = new WeakMap<AnyContract, OperationReference>();
 
@@ -40,10 +40,10 @@ export const versionGap = (daemonVersion: number, client: OperationReference): V
         : 'client',
 });
 
-export const misfitOf = (
+export const mismatchWith = (
   operation: AnyClientOperation | undefined,
   sent: Pick<ReferenceClaim, 'contractVersion' | 'contractDigest'>,
-): AnswerFault | undefined => {
+): VersionMismatch | undefined => {
   if (operation === undefined) return { kind: 'operation-unknown-to-client' };
   const own = referenceOf(operation.contract);
   return sameReference(own, { ...own, ...sent })
@@ -51,13 +51,25 @@ export const misfitOf = (
     : { kind: 'versions-differ', gap: versionGap(sent.contractVersion, own) };
 };
 
-export const mismatchOf = (operationId: string, fault: AnswerFault): string | undefined => {
-  if (fault.kind === 'operation-unknown-to-client') {
-    return `This program does not know ${operationId}, so it cannot read the answer. The daemon comes from another Stendar build.`;
+const causedBy = ({ kind }: UnacceptedAnswer['fault']): boolean =>
+  kind === 'breaks-contract' || kind === 'answers-something-else';
+
+const differenceIn = (operationId: string, mismatch: VersionMismatch): string => {
+  if (mismatch.kind === 'operation-unknown-to-client') {
+    return `This program does not know ${operationId}`;
   }
-  if (fault.kind !== 'versions-differ') return undefined;
-  const { daemonVersion, clientVersion, older } = fault.gap;
+  const { daemonVersion, clientVersion, older } = mismatch.gap;
   return older === 'undetermined'
-    ? `The daemon and this program define version ${clientVersion} of ${operationId} differently, so this program cannot read the answer. Use one Stendar build for both.`
-    : `The daemon has version ${daemonVersion} of ${operationId} and this program has version ${clientVersion}, so this program cannot read the answer. Use one Stendar build for both.`;
+    ? `The daemon and this program define version ${clientVersion} of ${operationId} differently`
+    : `The daemon has version ${daemonVersion} of ${operationId} and this program has version ${clientVersion}`;
+};
+
+export const mismatchOf = (
+  operationId: string,
+  { fault, mismatch }: Partial<UnacceptedAnswer>,
+): string | undefined => {
+  if (mismatch === undefined) return undefined;
+  const consequence =
+    fault === undefined || causedBy(fault) ? ', so this program cannot read the answer' : '';
+  return `${differenceIn(operationId, mismatch)}${consequence}. Use one Stendar build for both.`;
 };

@@ -17,7 +17,7 @@ export const governanceOperations = {
 } as const;
 
 export const lifecycleOperations = {
-  readStatus: clientOperation(lifecycleStatusContract, 'asks-about-no-subject'),
+  readStatus: clientOperation(lifecycleStatusContract, { answer: 'asks-about-no-subject' }),
   readWalletCustody: clientOperation(walletCustodyContract, unavailable),
   readWorkflowRun: clientOperation(workflowRunContract, unavailable),
 } as const;

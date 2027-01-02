@@ -91,6 +91,7 @@ export interface World {
   readonly respond: Respond;
   readonly waited?: Body;
   readonly catalogRevision?: () => string;
+  readonly facilities?: readonly string[];
   readonly ports?: Partial<OperationClientPorts>;
 }
 
@@ -122,13 +123,13 @@ const queried = ({ requestId, arguments: input }: QueryRequest): Sent => ({
   input,
 });
 
-const capabilitiesOf = (catalogRevision: string): Body => ({
+const capabilitiesOf = (catalogRevision: string, facilities: readonly string[]): Body => ({
   kind: 'capabilities',
   selectedMajor: 1,
   runtimeInstanceId: 'runtime_1',
   catalogRevision,
   limits: { requestBytes: 1, responseBytes: 1, maximumWaitMs: 1 },
-  facilities: [],
+  facilities,
   ceremonyMethods: [],
   operations: [],
 });
@@ -138,6 +139,7 @@ export const world = ({
   respond,
   waited,
   catalogRevision = () => 'catalog_1',
+  facilities = ['describe', 'invoke', 'query', 'recover', 'wait'],
   ports = {},
 }: World) => {
   const sent: Sent[] = [];
@@ -149,7 +151,7 @@ export const world = ({
       looked.push(request.operationId);
       return described(request.operationId);
     }
-    if (request.kind === 'capabilities') return capabilitiesOf(catalogRevision());
+    if (request.kind === 'capabilities') return capabilitiesOf(catalogRevision(), facilities);
     if (request.kind === 'wait' && waited !== undefined) return waited;
     if (request.kind !== 'invoke' && request.kind !== 'query') {
       throw new TypeError(`unexpected ${request.kind}`);

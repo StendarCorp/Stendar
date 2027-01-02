@@ -103,12 +103,15 @@ export const connectionHumanView = (
 export const connectionFulfilled = (
   connectionId: string,
   warnings: readonly string[],
-  riskNotice = false,
+  {
+    riskNotice = false,
+    settlementAsset,
+  }: { readonly riskNotice?: boolean; readonly settlementAsset?: 'USD' | 'USDC' } = {},
 ) => ({
   kind: 'accepted',
   record: recordOf('connection', connectionId),
   version: versionOf(1),
-  connection: connectionHumanView(connectionId, warnings),
+  connection: connectionHumanView(connectionId, warnings, settlementAsset),
   replayed: false,
   riskNotice,
 });

@@ -7,24 +7,26 @@ import {
   booksOrdersListContract,
 } from '@stendar/control/books/operations';
 import { clientOperation } from '../operation.js';
+import { page } from './reasons.js';
 
-const page = {
-  listed: 'asks-about-no-subject',
-  'invalid-request': 'asks-about-no-subject',
-} as const;
+const pages = { listed: { asked: page }, 'invalid-request': 'names-no-subject' } as const;
 
 export const booksOperations = {
-  listAcquisitions: clientOperation(booksAcquisitionsListContract, page),
+  listAcquisitions: clientOperation(booksAcquisitionsListContract, pages),
   listBalances: clientOperation(booksBalancesListContract, {
-    listed: (asked, { items }) =>
-      items.every(
-        ({ provenance }) =>
-          asked.bindingId === undefined || provenance.bindingId === asked.bindingId,
-      ),
+    listed: {
+      asked: {
+        ...page,
+        bindingId: (bindingId, { items }) =>
+          items.every(
+            ({ provenance }) => bindingId === undefined || provenance.bindingId === bindingId,
+          ),
+      },
+    },
     'invalid-request': 'names-no-subject',
   }),
-  listFees: clientOperation(booksFeesListContract, page),
-  listFills: clientOperation(booksFillsListContract, page),
-  listObservations: clientOperation(booksObservationsListContract, page),
-  listOrders: clientOperation(booksOrdersListContract, page),
+  listFees: clientOperation(booksFeesListContract, pages),
+  listFills: clientOperation(booksFillsListContract, pages),
+  listObservations: clientOperation(booksObservationsListContract, pages),
+  listOrders: clientOperation(booksOrdersListContract, pages),
 } as const;

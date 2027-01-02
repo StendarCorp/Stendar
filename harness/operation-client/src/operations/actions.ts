@@ -10,19 +10,33 @@ import {
 } from '@stendar/control/actions/operations';
 import { clientOperation } from '../operation.js';
 import { isOneOf } from './comparisons.js';
+import { page } from './reasons.js';
 
-const aboutAction = (
-  asked: { readonly actionId: string },
-  { action }: { readonly action: { readonly id: string } },
-): boolean => action.id === asked.actionId;
+const aboutAction = {
+  asked: {
+    actionId: (actionId: string, { action }: { readonly action: { readonly id: string } }) =>
+      action.id === actionId,
+  },
+};
+
+const currentHold = { asked: { expectedVersion: 'guards-the-change' } } as const;
+
+const holdIs = (held: boolean) => ({
+  ...currentHold,
+  itself: ({ hold }: { readonly hold: { readonly held: boolean } }) => hold.held === held,
+});
 
 export const actionOperations = {
   propose: clientOperation(actionProposeContract, {
-    accepted: (asked, { record, version, action }) =>
-      action.planId === asked.planId &&
-      action.planDigest === asked.planDigest &&
-      record.recordId === action.id &&
-      version.value === action.version,
+    accepted: {
+      asked: {
+        planId: (planId, { action }) => action.planId === planId,
+        planDigest: (planDigest, { action }) => action.planDigest === planDigest,
+        explanation: 'not-repeated',
+      },
+      itself: ({ record, version, action }) =>
+        record.recordId === action.id && version.value === action.version,
+    },
     rejected: 'names-no-subject',
   }),
   read: clientOperation(actionReadContract, {
@@ -30,12 +44,17 @@ export const actionOperations = {
     unknown: 'names-no-subject',
   }),
   list: clientOperation(actionListContract, {
-    listed: ({ states }, { actions }) =>
-      isOneOf(
-        states,
-        actions.map(({ state }) => state),
-      ),
-    'invalid-request': 'asks-about-no-subject',
+    listed: {
+      asked: {
+        ...page,
+        states: (states, { actions }) =>
+          isOneOf(
+            states,
+            actions.map(({ state }) => state),
+          ),
+      },
+    },
+    'invalid-request': 'names-no-subject',
   }),
   cancel: clientOperation(actionCancelContract, {
     stopped: aboutAction,
@@ -55,11 +74,11 @@ export const actionOperations = {
     hold: 'asks-about-no-subject',
   }),
   setRestartHold: clientOperation(actionRestartHoldSetContract, {
-    set: (_asked, { hold }) => hold.held,
-    version_conflict: 'asks-about-no-subject',
+    set: holdIs(true),
+    version_conflict: currentHold,
   }),
   clearRestartHold: clientOperation(actionRestartHoldClearContract, {
-    cleared: (_asked, { hold }) => !hold.held,
-    version_conflict: 'asks-about-no-subject',
+    cleared: holdIs(false),
+    version_conflict: currentHold,
   }),
 } as const;

@@ -1,3 +1,5 @@
+import type { EnrollmentRequest } from '@stendar/connections';
+import { fulfillsRequestedConnection } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { operations } from '@stendar/operation-client/operations';
 import { Effect } from 'effect';
@@ -871,7 +873,7 @@ const claimAndFulfill = (
   runtime: CommandRuntime,
   connection: CheckedConnection,
   input: {
-    readonly requestId: string;
+    readonly request: EnrollmentRequest;
     readonly answers: EnrollmentAnswers;
     readonly source: KeySource;
     readonly acceptWithdrawalRisk: boolean;
@@ -879,14 +881,15 @@ const claimAndFulfill = (
   },
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
+    const { requestId } = input.request;
     const claimed = yield* changeAnswer(connection, operations.connections.claimRequest, {
-      requestId: input.requestId,
+      requestId,
     });
     const { output: claim } = claimed.answer;
     if (claim.kind !== 'accepted') return presentAnswer(runtime, claimed);
     const { claimId } = claim.claim;
     return yield* fulfillClaim(runtime, connection, { ...input, claimId }).pipe(
-      knowing({ known: { kind: 'enrollment-request', requestId: input.requestId } }),
+      knowing({ known: { kind: 'enrollment-request', requestId } }),
     );
   });
 
@@ -900,16 +903,22 @@ const fulfillClaim = (
     if (key.kind === 'rejected')
       return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: key.message });
     const settlement = input.answers.settlement;
-    const answered = yield* changeAnswer(connection, operations.connections.fulfillRequest, {
-      requestId: input.requestId,
-      claimId: input.claimId,
-      keyName: input.answers.keyName,
-      privateKeyPem: key.pem,
-      ...(settlement === 'detect' ? {} : { confirmedSettlementAsset: settlement }),
-      ...(input.acceptWithdrawalRisk ? { acceptWithdrawalRisk: true } : {}),
-    }).pipe(Effect.ensuring(Effect.sync(key.wipe)));
+    const { requestId } = input.request;
+    const answered = yield* changeAnswer(
+      connection,
+      operations.connections.fulfillRequest,
+      {
+        requestId,
+        claimId: input.claimId,
+        keyName: input.answers.keyName,
+        privateKeyPem: key.pem,
+        ...(settlement === 'detect' ? {} : { confirmedSettlementAsset: settlement }),
+        ...(input.acceptWithdrawalRisk ? { acceptWithdrawalRisk: true } : {}),
+      },
+      { agrees: (answer) => fulfillsRequestedConnection(input.request, answer) },
+    ).pipe(Effect.ensuring(Effect.sync(key.wipe)));
     return reportFulfillment(runtime, {
-      requestId: input.requestId,
+      requestId,
       answers: input.answers,
       inputArguments: input.inputArguments,
       answered,
@@ -944,7 +953,7 @@ const addCoinbase = (
     }
     const { requestId } = result.request;
     return yield* claimAndFulfill(runtime, connection, {
-      requestId,
+      request: result.request,
       answers,
       source,
       acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,
@@ -981,7 +990,7 @@ const fulfillRequest = (
     if ('message' in answers)
       return rejectCommand(runtime, { code: 'KEY_INPUT_REJECTED', message: answers.message });
     return yield* claimAndFulfill(runtime, connection, {
-      requestId: command.requestId,
+      request,
       answers,
       source,
       acceptWithdrawalRisk: command.key.acceptWithdrawalRisk,

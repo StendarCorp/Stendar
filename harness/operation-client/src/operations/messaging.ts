@@ -17,19 +17,30 @@ import {
   relayStatusReadContract,
 } from '@stendar/control/authority/messaging/operations';
 import { clientOperation } from '../operation.js';
+import { signed } from './reasons.js';
 
-const aboutChannel = (
-  asked: { readonly channelId: string },
-  output: { readonly channelId: string },
-): boolean => output.channelId === asked.channelId;
+const sameChannel = (channelId: string, output: { readonly channelId: string }): boolean =>
+  output.channelId === channelId;
 
-const aboutPairing = (
-  asked: { readonly pairingId: string },
-  output: { readonly pairingId: string },
-): boolean => output.pairingId === asked.pairingId;
+const aboutChannel = { asked: { channelId: sameChannel } };
+
+const aboutPairing = {
+  asked: {
+    pairingId: (pairingId: string, output: { readonly pairingId: string }) =>
+      output.pairingId === pairingId,
+  },
+};
 
 const settingsAnswers = {
-  changed: aboutChannel,
+  changed: {
+    asked: {
+      ...signed,
+      channelId: sameChannel,
+      settings: 'not-repeated',
+      expectedVersion: 'guards-the-change',
+      weaknessRevision: 'guards-the-change',
+    },
+  },
   unknown: 'names-no-subject',
   not_active: 'names-no-subject',
   channel_changed: 'names-no-subject',
@@ -39,25 +50,19 @@ const settingsAnswers = {
   clock_uncertain: 'names-no-subject',
 } as const;
 
-const deviceAnswers = {
-  changed: aboutChannel,
-  not_active: 'names-no-subject',
-  unknown: 'names-no-subject',
-} as const;
-
 export const messagingOperations = {
   connect: clientOperation(messagingChannelConnectContract, {
-    started: 'asks-about-no-subject',
-    channel_exists: 'asks-about-no-subject',
-    token_rejected: 'asks-about-no-subject',
-    webhook_set: 'asks-about-no-subject',
-    telegram_unavailable: 'asks-about-no-subject',
-    custody_unavailable: 'asks-about-no-subject',
-    start_code_unavailable: 'asks-about-no-subject',
-    clock_uncertain: 'asks-about-no-subject',
+    started: { asked: { botToken: 'not-repeated' } },
+    channel_exists: 'names-no-subject',
+    token_rejected: 'names-no-subject',
+    webhook_set: 'names-no-subject',
+    telegram_unavailable: 'names-no-subject',
+    custody_unavailable: 'names-no-subject',
+    start_code_unavailable: 'names-no-subject',
+    clock_uncertain: 'names-no-subject',
   }),
   confirm: clientOperation(messagingChannelConfirmContract, {
-    confirmed: aboutChannel,
+    confirmed: { asked: { channelId: sameChannel, platformUserId: 'not-repeated' } },
     account_mismatch: 'names-no-subject',
     not_awaiting_confirmation: 'names-no-subject',
     unknown: 'names-no-subject',
@@ -68,7 +73,13 @@ export const messagingOperations = {
     unknown: 'names-no-subject',
   }),
   replaceCredential: clientOperation(messagingChannelCredentialReplaceContract, {
-    replaced: aboutChannel,
+    replaced: {
+      asked: {
+        channelId: sameChannel,
+        botToken: 'not-repeated',
+        replaceRequestId: 'not-repeated',
+      },
+    },
     unknown: 'names-no-subject',
     not_active: 'names-no-subject',
     bot_mismatch: 'names-no-subject',
@@ -83,10 +94,12 @@ export const messagingOperations = {
     unknown: 'names-no-subject',
   }),
   readChannels: clientOperation(messagingChannelsReadContract, {
-    channels: (asked, { channels }) =>
-      channels.every(
-        ({ channelId }) => asked.channelId === undefined || channelId === asked.channelId,
-      ),
+    channels: {
+      asked: {
+        channelId: (asked, { channels }) =>
+          channels.every(({ channelId }) => asked === undefined || channelId === asked),
+      },
+    },
   }),
   changeSettings: clientOperation(messagingDecisionSettingsChangeContract, settingsAnswers),
   reduceSettings: clientOperation(messagingDecisionSettingsReduceContract, settingsAnswers),
@@ -94,11 +107,16 @@ export const messagingOperations = {
 
 export const relayOperations = {
   enable: clientOperation(relayEnableContract, {
-    enabled: (asked, { relay }) =>
-      relay.kind === asked.relay.kind &&
-      (asked.relay.kind === 'stendar-operated' || relay.url === asked.relay.url),
-    custody_unavailable: 'asks-about-no-subject',
-    relay_url_invalid: 'asks-about-no-subject',
+    enabled: {
+      asked: {
+        relay: (asked, { relay }) =>
+          relay.kind === asked.kind &&
+          (asked.kind === 'stendar-operated' || relay.url === asked.url),
+        admission: 'not-repeated',
+      },
+    },
+    custody_unavailable: 'names-no-subject',
+    relay_url_invalid: 'names-no-subject',
   }),
   disable: clientOperation(relayDisableContract, {
     disabled: 'asks-about-no-subject',
@@ -106,10 +124,10 @@ export const relayOperations = {
   }),
   readStatus: clientOperation(relayStatusReadContract, { status: 'asks-about-no-subject' }),
   startPairing: clientOperation(relayPairingStartContract, {
-    started: 'asks-about-no-subject',
-    relay_disabled: 'asks-about-no-subject',
-    too_many_phones: 'asks-about-no-subject',
-    custody_unavailable: 'asks-about-no-subject',
+    started: { asked: { name: 'not-repeated' } },
+    relay_disabled: 'names-no-subject',
+    too_many_phones: 'names-no-subject',
+    custody_unavailable: 'names-no-subject',
   }),
   readPairing: clientOperation(relayPairingReadContract, {
     waiting: aboutPairing,
@@ -124,6 +142,14 @@ export const relayOperations = {
     not_open: 'names-no-subject',
     unknown: 'names-no-subject',
   }),
-  renameDevice: clientOperation(relayDeviceRenameContract, deviceAnswers),
-  revokeDevice: clientOperation(relayDeviceRevokeContract, deviceAnswers),
+  renameDevice: clientOperation(relayDeviceRenameContract, {
+    changed: { asked: { channelId: sameChannel, name: 'not-repeated' } },
+    not_active: 'names-no-subject',
+    unknown: 'names-no-subject',
+  }),
+  revokeDevice: clientOperation(relayDeviceRevokeContract, {
+    changed: aboutChannel,
+    not_active: 'names-no-subject',
+    unknown: 'names-no-subject',
+  }),
 } as const;

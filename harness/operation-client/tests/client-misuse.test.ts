@@ -20,7 +20,10 @@ const misuses = {
   'raw-answer-presented.ts': /Argument of type 'unknown' is not assignable/u,
   'read-sent-as-change.ts': /Type '"read"' is not assignable to type '"inert-create"/u,
   'reason-of-ones-own.ts': /Type '"trusted"' is not assignable/u,
+  'request-field-without-a-check.ts': /Property 'expiresAt' is missing/u,
+  'request-said-to-ask-nothing.ts': /Type 'string' is not assignable to type 'FieldChecks</u,
   'result-kind-without-a-check.ts': /Property 'rejected' is missing/u,
+  'result-said-to-name-nothing.ts': /Type 'string' is not assignable to type 'FieldChecks</u,
   'unknown-outcome-ignored.ts': /Property 'answer' does not exist/u,
   'widened-effect.ts': /Types of property 'stateEffect' are incompatible/u,
 };

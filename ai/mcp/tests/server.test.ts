@@ -1796,6 +1796,37 @@ describe('stendar_query wait', () => {
     });
   });
 
+  it.each([
+    ['another record', { record: { ...actionRecord, recordId: `act_${'9'.repeat(32)}` } }],
+    ['another type of record', { record: { ...actionRecord, recordType: 'control-change' } }],
+  ])(
+    'rejects an answer about %s, and reads and continues nothing from it',
+    async (_name, answered) => {
+      for (const observed of [
+        { kind: 'record-changed', version: version(4), value: null },
+        { kind: 'record-unchanged', version: version(3), continuationAfterMs: 0 },
+      ]) {
+        const ready = waitServer(() => ({ ...observed, ...answered }));
+        const { client } = await connect(ready.config);
+
+        const result = await callQuery(client, {
+          kind: 'action.read',
+          arguments: { actionId: ACTION_ID },
+          wait: ACTION_WAIT,
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          outcome: 'rejected',
+          error: { code: 'MALFORMED_RESPONSE' },
+          next: null,
+        });
+        expect(waitsOf(ready.daemon.requests)).toHaveLength(1);
+        expect(queriesOf(ready.daemon.requests)).toEqual([]);
+      }
+    },
+  );
+
   it('returns record-changed with the new version and a continuation from the new version at once', async () => {
     const ready = waitServer((request) => ({
       kind: 'record-changed',
@@ -3012,10 +3043,13 @@ describe('stendar_owner_association_accept', () => {
       tool: 'stendar_owner_association_accept',
       operation: 'identity.owner.association.offer.accept',
       outcome: 'lost',
-      error: { code: 'response_lost', retryable: true },
+      error: {
+        code: 'response_lost',
+        retryable: true,
+        requestId: sentRequestId(ready.daemon.requests),
+      },
       next: null,
     });
-    expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     const listed = await client.listTools();
     const description = listed.tools.find(
       (tool) => tool.name === 'stendar_owner_association_accept',
@@ -6380,7 +6414,7 @@ describe.each(stateChangingTools)(
 );
 
 describe.each(stateChangingTools)('$tool lost result type', ({ tool, operation, key }) => {
-  it('types the lost result in the output schema as retryable, with the guidance that its lost answers carry', async () => {
+  it('types the lost result in the output schema with the guidance that its lost answers carry', async () => {
     const { client } = await connect(readyServer().config);
 
     const { tools } = await client.listTools();
@@ -6391,11 +6425,73 @@ describe.each(stateChangingTools)('$tool lost result type', ({ tool, operation, 
     const lost = outputSchema.oneOf?.find(
       (variant) => variant.properties?.outcome?.const === 'lost',
     );
-    expect(lost?.properties?.error?.properties?.retryable?.const).toBe(true);
-    expect(lost?.properties?.next?.properties?.guidance?.const).toBe(
-      lostCheck(operation, key).guidance,
-    );
+    const next = lost?.properties?.next;
+    expect(nonNull(next)?.properties?.guidance?.const).toBe(lostCheck(operation, key).guidance);
+    const retryable = lost?.properties?.error?.properties?.retryable;
+    if (operation === 'authority.emergency.stop') {
+      expect(retryable?.const).toBe(true);
+      expect(next?.anyOf).toBeUndefined();
+    } else {
+      expect(retryable?.type).toBe('boolean');
+      expect(next?.anyOf).toContainEqual({ type: 'null' });
+    }
   });
+});
+
+const DescribedArtifactSchema = z.looseObject({ lifecycle: z.looseObject({}) });
+
+describe.each(
+  stateChangingTools.filter(({ operation }) => operation !== 'authority.emergency.stop'),
+)('$tool lost answer without a recovery', ({ tool, operation, key, call }) => {
+  const readsNoRecord = {
+    'the daemon keeps no record under the key': (request: ClientProtocolRequest) => {
+      if (request.kind !== 'describe' || request.operationId !== operation) return undefined;
+      const { lifecycle: published, ...artifact } = DescribedArtifactSchema.parse(
+        registration.describe(operation)?.artifact,
+      );
+      const lifecycle = { ...published, recovery: { kind: 'not-applicable' } };
+      return ok({
+        kind: 'operation-described',
+        contract: reference(operation, THIS_BUILD),
+        artifact: { ...artifact, lifecycle },
+      });
+    },
+    'the daemon offers no recovery': () => undefined,
+  };
+
+  it.each(['the daemon keeps no record under the key', 'the daemon offers no recovery'] as const)(
+    'promises no check and no safe repeat when %s',
+    async (name) => {
+      const ready = queryServer((request) => {
+        if (request.kind === 'invoke' && request.invocation.operation.operationId === operation) {
+          throw lostAfterWrite();
+        }
+        return readsNoRecord[name](request);
+      });
+      if (name === 'the daemon offers no recovery') {
+        ready.state.facilities = ALL_FACILITIES.filter((facility) => facility !== 'recover');
+      }
+      const { client } = await connect(ready.config);
+
+      const result = await call(client);
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual({
+        tool,
+        operation,
+        outcome: 'lost',
+        error: {
+          code: 'response_lost',
+          retryable: false,
+          requestId: sentRequestId(ready.daemon.requests),
+          idempotencyKey: key,
+          message:
+            'The daemon cannot look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.',
+        },
+        next: null,
+      });
+    },
+  );
 });
 
 describe.each(stateChangingTools)('$tool check after a lost answer', ({ operation, key, call }) => {
@@ -6589,10 +6685,13 @@ describe('stendar_owner_association_accept when the runtime rejects and the offe
         tool: 'stendar_owner_association_accept',
         operation: 'identity.owner.association.offer.accept',
         outcome: 'lost',
-        error: { code: 'response_lost', retryable: true },
+        error: {
+          code: 'response_lost',
+          retryable: true,
+          requestId: sentRequestId(ready.daemon.requests),
+        },
         next: null,
       });
-      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     },
   );
 });
@@ -6646,13 +6745,13 @@ describe('an approval card answer that the runtime rejects although it may have 
   );
 });
 
-const PLAN_OUTCOME_UNKNOWN = {
+const planLost = (requests: readonly ClientProtocolRequest[]) => ({
   tool: 'stendar_exchange_plan',
   operation: 'exchange.plan',
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: false },
+  error: { code: 'response_lost', retryable: false, requestId: sentRequestId(requests) },
   next: null,
-} as const;
+});
 
 const protocolErrorAnswer =
   (status: number, code: ProtocolErrorCode) => (): ClientProtocolTransportResponse => ({
@@ -6718,8 +6817,8 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
       const result = await callPlan(client);
 
       expect(result.isError).toBe(true);
-      expect(result.structuredContent).toEqual(PLAN_OUTCOME_UNKNOWN);
-      expect(JSON.parse(textOf(result))).toEqual(PLAN_OUTCOME_UNKNOWN);
+      expect(result.structuredContent).toEqual(planLost(ready.daemon.requests));
+      expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
       expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     },
   );
@@ -6802,10 +6901,7 @@ const lostAnswerTools = [
     tool: 'stendar_exchange_plan',
     operation: 'exchange.plan',
     call: (client: Client) => callPlan(client),
-    lost: (requests: readonly ClientProtocolRequest[]) => {
-      expect(invocationsOf(requests)).toHaveLength(1);
-      return PLAN_OUTCOME_UNKNOWN;
-    },
+    lost: planLost,
   },
 ] as const;
 
@@ -6993,7 +7089,11 @@ const ANSWERS_ABOUT_ANOTHER_SUBJECT = {
   stendar_exchange_plan: { ...PLANNED, preview: { ...PLANNED.preview, side: 'sell' } },
 } as const;
 
-const fromAnotherBuild = (operationId: string, answer: unknown) =>
+const fromAnotherBuild = (
+  operationId: string,
+  answer: unknown,
+  respond: () => ClientProtocolTransportResponse = () => normalized(answer),
+) =>
   queryServer((request) => {
     if (request.kind === 'describe' && request.operationId === operationId) {
       return ok({
@@ -7002,11 +7102,15 @@ const fromAnotherBuild = (operationId: string, answer: unknown) =>
         artifact: registration.describe(operationId)?.artifact ?? READ_ARTIFACT,
       });
     }
-    return requestIdOf(request) === undefined ? undefined : normalized(answer);
+    return requestIdOf(request) === undefined ? undefined : respond();
   });
 
+const definedDifferently = (operationId: string) =>
+  `The daemon and this program define version ${ownReferences.get(operationId)?.contractVersion} of ${operationId} differently`;
 const differentlyDefined = (operationId: string) =>
-  `The daemon and this program define version ${ownReferences.get(operationId)?.contractVersion} of ${operationId} differently, so this program cannot read the answer. Use one Stendar build for both.`;
+  `${definedDifferently(operationId)}, so this program cannot read the answer. Use one Stendar build for both.`;
+const bothVersions = (operationId: string) =>
+  `${definedDifferently(operationId)}. Use one Stendar build for both.`;
 
 describe.each(lostAnswerTools)(
   '$tool when the answer cannot be trusted',
@@ -7046,6 +7150,29 @@ describe.each(lostAnswerTools)(
       });
       expect(textOf(result)).toContain('Use one Stendar build for both.');
     });
+
+    it.each<readonly [string, () => ClientProtocolTransportResponse]>([
+      ['the connection is lost', failWith(lostAfterWrite())],
+      ['the envelope cannot be read', () => ok({ unexpected: true })],
+      ...rejectionsWithAChangeInDoubt.map(
+        (rejection) =>
+          [`the daemon answers ${rejection.code}`, () => rejectionInDoubt(rejection)] as const,
+      ),
+    ])(
+      'sends the change once and names both versions and the request when %s from a daemon of another build',
+      async (_case, respond) => {
+        const ready = fromAnotherBuild(operation, undefined, respond);
+        const { client } = await connect(ready.config);
+
+        const result = await call(client);
+
+        const unknown = lost(ready.daemon.requests);
+        expect(result.structuredContent).toEqual({
+          ...unknown,
+          error: { ...unknown.error, message: bothVersions(operation) },
+        });
+      },
+    );
 
     it('accepts an answer this build can read from a daemon of another build', async () => {
       const ready = fromAnotherBuild(operation, VALID_ANSWERS[tool]);
@@ -7095,6 +7222,86 @@ describe('stendar_query when the answer cannot be trusted', () => {
     expect(result.structuredContent).toEqual(
       unreadable({ code: 'VERSIONS_DIFFER', message: differentlyDefined('action.read') }),
     );
+  });
+});
+
+describe('stendar_query when a daemon from another build sends an unreadable envelope', () => {
+  it('keeps the code and names both versions', async () => {
+    const ready = fromAnotherBuild('action.read', undefined, () => ok({ unexpected: true }));
+    const { client } = await connect(ready.config);
+
+    const result = await callQuery(client, {
+      kind: 'action.read',
+      arguments: { actionId: ACTION_ID },
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      outcome: 'rejected',
+      error: { code: 'MALFORMED_RESPONSE', message: bothVersions('action.read') },
+    });
+    expect(queriesOf(ready.daemon.requests)).toHaveLength(1);
+  });
+});
+
+const { quantity: _quantity, completion: _completion, ...PLAN_TERMS } = PLAN_INPUT;
+const LESS = { quantity: '9', completion: { kind: 'exact', quantity: '9' } };
+const { limitPrice: _limitPrice, ...MARKET_TERMS } = PLAN_INPUT;
+const BY_AMOUNT = { display: { requestedQuoteNotional: '10.5' } };
+const BY_STENDAR = {
+  orderType: 'market',
+  priceBoundSetBy: 'stendar',
+  priceBoundQuote: '1.03',
+  priceBoundMargin: '0.02',
+};
+
+describe('stendar_exchange_plan when the answer changes what the order costs', () => {
+  it.each([
+    {
+      order: 'a limit order by quantity',
+      input: PLAN_INPUT,
+      preview: {},
+      changed: { price: { priceBound: '1.06' }, source: BY_STENDAR, amount: LESS },
+    },
+    {
+      order: 'a limit order by amount',
+      input: { ...PLAN_TERMS, quoteNotional: '10.5' },
+      preview: BY_AMOUNT,
+      changed: {
+        price: { priceBound: '1.04' },
+        source: BY_STENDAR,
+        amount: { display: { requestedQuoteNotional: '10.4' } },
+      },
+    },
+    {
+      order: 'a market order with a worst price',
+      input: { ...MARKET_TERMS, orderType: 'market', worstPrice: '1.05' },
+      preview: { orderType: 'market' },
+      changed: { price: { priceBound: '1.06' }, source: BY_STENDAR, amount: LESS },
+    },
+    {
+      order: 'a market order without a worst price',
+      input: { ...MARKET_TERMS, orderType: 'market' },
+      preview: BY_STENDAR,
+      changed: {
+        source: { priceBoundSetBy: 'caller', priceBoundQuote: null, priceBoundMargin: null },
+        amount: LESS,
+      },
+    },
+  ])('reports $order as lost after one send', async ({ input, preview, changed }) => {
+    const planAnswering = async (change: object) => {
+      const ready = invokedOperation('exchange.plan', () =>
+        normalized({ ...PLANNED, preview: { ...PLANNED.preview, ...preview, ...change } }),
+      );
+      const { client } = await connect(ready.config);
+      return { ready, result: await callPlan(client, input) };
+    };
+
+    const asAsked = await planAnswering({});
+    expect(asAsked.result.structuredContent).toMatchObject({ outcome: 'succeeded' });
+    for (const change of Object.values<object>(changed)) {
+      const { ready, result } = await planAnswering(change);
+      expect(result.structuredContent).toEqual(planLost(ready.daemon.requests));
+    }
   });
 });
 

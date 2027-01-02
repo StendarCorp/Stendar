@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import {
   MessagingChannelIdSchema,
   MessagingDecisionSettingsSchema,
@@ -327,6 +327,10 @@ const offerTerms = {
   ownerView: ['action.list', 'action.read', 'audit.read'],
 };
 
+const asked = Schema.decodeUnknownSync(
+  Schema.Struct({ confirmedSettlementAsset: Schema.optionalKey(Schema.Literals(['USD', 'USDC'])) }),
+);
+
 const answers = (operationId: string, input: unknown): unknown => {
   switch (operationId) {
     case 'authority.routing.retry':
@@ -483,7 +487,9 @@ const answers = (operationId: string, input: unknown): unknown => {
         },
       };
     case 'connections.enrollment-request.fulfill':
-      return connectionFulfilled(`con_${'c'.repeat(32)}`, []);
+      return connectionFulfilled(`con_${'c'.repeat(32)}`, [], {
+        settlementAsset: asked(input).confirmedSettlementAsset ?? 'USD',
+      });
     default:
       throw new Error(`unexpected operation ${operationId}`);
   }

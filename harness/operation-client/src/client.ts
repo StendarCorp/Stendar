@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import type {
-  Capabilities,
-  InvocationRequest,
-  Liveness,
-  QueryRequest,
-  RecoveryRequest,
-  RecoveryResult,
-  WaitRequest,
-  WaitResult,
+import {
+  ClientProtocolError,
+  type Capabilities,
+  type InvocationRequest,
+  type Liveness,
+  type QueryRequest,
+  type RecoveryRequest,
+  type RecoveryResult,
+  type WaitRequest,
+  type WaitResult,
 } from '@stendar/client-protocol';
 import type { ClientProtocolClient } from '@stendar/client-wire';
 import { recoversByIdempotencyKey, rejectionChangedNothing } from '@stendar/control/contracts';
@@ -27,15 +28,15 @@ import type {
 } from './operation.js';
 import { clientOperationFor } from './operations/index.js';
 import type {
-  AnswerFault,
   ChangeResult,
   ReadResult,
   SentChange,
   StoppedBeforeSend,
+  UnacceptedAnswer,
 } from './result.js';
 import { changeKey, createSentChanges } from './sent-changes.js';
 import { deliver, type Exchange, settle, type Settled } from './settle.js';
-import { misfitOf } from './versions.js';
+import { mismatchWith } from './versions.js';
 
 export interface SignedMessage {
   readonly method: string;
@@ -54,6 +55,10 @@ export interface OperationClientPorts {
 export interface CallIdentity {
   readonly requestId?: string;
   readonly idempotencyKey?: string;
+}
+
+export interface ChangeOptions<Contract extends AnyContract> extends CallIdentity {
+  readonly agrees?: (output: OutputOf<Contract>) => boolean;
 }
 
 export type NamedResult = ReadResult<AnyContract> | ChangeResult<AnyContract>;
@@ -90,7 +95,7 @@ export interface OperationClient {
   readonly change: <Contract extends ChangeContract>(
     operation: ClientOperation<Contract>,
     asked: Asked<Contract>,
-    identity?: CallIdentity,
+    options?: ChangeOptions<Contract>,
   ) => Promise<ChangeResult<Contract>>;
   readonly liveness: () => Promise<Liveness>;
   readonly capabilities: () => Promise<Capabilities>;
@@ -142,6 +147,16 @@ const acceptedBy =
       ? { kind: 'breaks-contract', cause: new TypeError('this client holds no contract for it') }
       : operation.acceptInput(input, answer);
 
+const observedAsAsked = (
+  { record, lastObservedVersion }: WaitRequest,
+  observed: Exclude<WaitResult, { readonly kind: 'invocation-rejected' }>,
+): boolean =>
+  observed.record.recordType === record.recordType &&
+  observed.record.recordId === record.recordId &&
+  (observed.kind === 'record-changed'
+    ? observed.version.value > lastObservedVersion.value
+    : observed.version.value === lastObservedVersion.value);
+
 interface Call {
   readonly operationId: string;
   readonly effect: Effect;
@@ -154,6 +169,14 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
   const { wireFor, descriptions, sending } = ports;
   const sent = createSentChanges();
   let known: ReturnType<OperationDescriptions['of']> | undefined;
+  let facilities: Capabilities['facilities'] | undefined;
+
+  const recoversByKey = (operation: AnyClientOperation | undefined, lookup: Lookup): boolean =>
+    operation !== undefined &&
+    recoversByIdempotencyKey(operation.contract.lifecycle) &&
+    lookup.kind === 'found' &&
+    lookup.described.recovery === 'by-key' &&
+    (facilities === undefined || facilities.includes('recover'));
 
   const found = async (operationId: string, afresh: boolean): Promise<Lookup> => {
     const requestId = mint('describe');
@@ -174,7 +197,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
   const exchange = async (
     { operationId, effect, operation, envelope, asking }: Call,
     lookup: Lookup,
-    beforeSend?: () => void,
+    beforeSend?: (recoverable: boolean) => void,
   ): Promise<Exchange> => {
     const cleared = clear(operationId, effect, operation, lookup);
     if (cleared.kind === 'stopped') return cleared;
@@ -182,7 +205,8 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
     const keyed = idempotencyKey === undefined ? {} : { idempotencyKey };
     const reference = asking ?? cleared.reference;
     const invocation: InvocationRequest = { operation: reference, input, requestId, ...keyed };
-    const misfit = misfitOf(operation, reference);
+    const mismatch = mismatchWith(operation, reference);
+    const recoverable = idempotencyKey !== undefined && recoversByKey(operation, lookup);
     let wire: ClientProtocolClient;
     try {
       wire = wireFor({ method: operationId, body: invocation, requestId });
@@ -190,7 +214,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
       return notSent(operationId, requestId, { kind: 'preparation-failed', cause });
     }
     try {
-      beforeSend?.();
+      beforeSend?.(recoverable);
     } catch (cause) {
       if (operation?.alwaysSent !== true) {
         return notSent(operationId, requestId, { kind: 'preparation-failed', cause });
@@ -201,7 +225,8 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
       operationId,
       requestId,
       ...keyed,
-      ...(misfit === undefined ? {} : { misfit }),
+      recoverable,
+      ...(mismatch === undefined ? {} : { mismatch }),
       delivery: await deliver(() => wire.invoke(invocation)),
     };
   };
@@ -240,32 +265,25 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
     const { operationId, operation, envelope } = call;
     const { requestId, idempotencyKey, input } = envelope;
     const keyed = idempotencyKey === undefined ? {} : { idempotencyKey };
-    const recoverable =
-      idempotencyKey !== undefined &&
-      operation !== undefined &&
-      recoversByIdempotencyKey(operation.contract.lifecycle);
     const outcome = Promise.withResolvers<ChangeOutcome>();
     const dispatch = async () =>
-      exchange(call, await lookup(), () => {
+      exchange(call, await lookup(), (recoverable) => {
         sending?.({ operationId, requestId, recoverable, ...keyed }, outcome.promise);
       });
     const settleChange = (exchanged: Exchange): ChangeResult<Contract> => {
       const settled = settleExchange(exchanged, operationId, accept);
-      const unknown = (sentId: string, fault: AnswerFault): ChangeResult<Contract> => ({
+      if (exchanged.kind === 'stopped') return exchanged.result;
+      const { delivery: _delivery, ...change } = exchanged;
+      const unknown = ({ fault }: UnacceptedAnswer): ChangeResult<Contract> => ({
+        ...change,
         kind: 'outcome-unknown',
-        operationId,
-        requestId: sentId,
-        recoverable,
-        ...(exchanged.kind === 'sent' && exchanged.idempotencyKey !== undefined
-          ? { idempotencyKey: exchanged.idempotencyKey }
-          : {}),
         fault,
       });
-      if (settled.kind === 'faulty') return unknown(settled.requestId, settled.fault);
+      if (settled.kind === 'faulty') return unknown(settled);
       if (settled.kind !== 'rejected') return settled;
       const { rejection } = settled;
       return rejection.kind === 'disclosure-failure' || !rejectionChangedNothing(rejection.code)
-        ? unknown(settled.requestId, { kind: 'withheld', rejection })
+        ? unknown({ fault: { kind: 'withheld', rejection } })
         : { ...settled, rejection };
     };
     const sendOnce = async (): Promise<ChangeResult<Contract>> => {
@@ -297,7 +315,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
         (answer) => operation.accept(asked, answer),
       );
     },
-    change: async (operation, asked, identity = {}) => {
+    change: async (operation, asked, { agrees = () => true, ...identity } = {}) => {
       const { contract, alwaysSent } = operation;
       const { operationId } = contract;
       return sendChange(
@@ -309,7 +327,12 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
         },
         () => found(operationId, alwaysSent),
         identity.idempotencyKey,
-        (answer) => operation.accept(asked, answer),
+        (answer) => {
+          const accepted = operation.accept(asked, answer);
+          return accepted.kind === 'accepted' && !agrees(accepted.output)
+            ? { kind: 'answers-something-else' }
+            : accepted;
+        },
       );
     },
     liveness: async () =>
@@ -321,6 +344,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
         requestId: mint('capabilities'),
       }).capabilities();
       known = descriptions?.of(capabilities.catalogRevision);
+      ({ facilities } = capabilities);
       return capabilities;
     },
     describe: async (operationId) => {
@@ -347,7 +371,15 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
         body: request,
         requestId: request.requestId,
       }).wait(request);
-      if (observed.kind !== 'record-changed') return observed;
+      if (observed.kind === 'invocation-rejected') return observed;
+      if (!observedAsAsked(request, observed)) {
+        throw new ClientProtocolError({
+          status: 200,
+          code: 'MALFORMED_RESPONSE',
+          message: 'the daemon answered a wait with another record or an impossible version',
+        });
+      }
+      if (observed.kind === 'record-unchanged') return observed;
       const { kind, record, version } = observed;
       return { kind, record, version };
     },
@@ -363,12 +395,13 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
         } catch (cause) {
           return notSent(operationId, requestId, { kind: 'preparation-failed', cause }).result;
         }
-        const misfit = misfitOf(operation, { contractVersion, contractDigest });
+        const mismatch = mismatchWith(operation, { contractVersion, contractDigest });
         const exchanged: Exchange = {
           kind: 'sent',
           operationId,
           requestId,
-          ...(misfit === undefined ? {} : { misfit }),
+          recoverable: false,
+          ...(mismatch === undefined ? {} : { mismatch }),
           delivery: await deliver(() => wire.query(request)),
         };
         return asRead(
@@ -385,7 +418,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
         const operation = clientOperationFor(operationId);
         const lookup = await found(
           operationId,
-          operation?.alwaysSent === true || misfitOf(operation, asking) !== undefined,
+          operation?.alwaysSent === true || mismatchWith(operation, asking) !== undefined,
         );
         const readsOnly =
           lookup.kind === 'found' &&

@@ -1,50 +1,73 @@
+import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { AnyClientOperation } from '../src/operation.js';
 import { clientOperations } from '../src/operations/index.js';
-import { alternatives, leaves, type SampledAnswer } from './support/samples.js';
-import { sampledPairs } from './support/sampled-pairs.js';
-import { comparedAnswers, sameNameOtherMeaning } from './support/compared-answers.js';
-import { uncheckedAnswers } from './support/unchecked-answers.js';
+import {
+  comparedAnswers,
+  fixedByTheContract,
+  formsAnsweredAlike,
+  nothingAskedWhenOmitted,
+  partsNotRepeated,
+  sameNameOtherMeaning,
+} from './support/compared-answers.js';
+import { alternatives, leaves } from './support/samples.js';
+import {
+  askedVariants,
+  type Fields,
+  sampledPairs,
+  type SampledPair,
+  withMintedFields,
+} from './support/sampled-pairs.js';
 
 const FieldsSchema = z.record(z.string(), z.unknown());
+const FieldChecksSchema = z.object({ asked: FieldsSchema });
 
-const spelled = (path: readonly PropertyKey[]): string => path.map(String).join('.');
+const different = (left: unknown, right: unknown): boolean =>
+  canonicalJsonSha256(left) !== canonicalJsonSha256(right);
 
-type Accept = (changed: unknown) => ReturnType<AnyClientOperation['accept']>;
+const spelled = (path: readonly PropertyKey[]): string =>
+  path.filter((part) => typeof part === 'string').join('.');
 
-const refused = ({ kind }: ReturnType<Accept>): boolean => kind === 'answers-something-else';
+const unique = (found: readonly string[]): readonly string[] => [...new Set(found)].toSorted();
 
-const compared = (
-  schema: z.ZodType,
-  value: unknown,
-  accept: Accept,
-  complete: (changed: unknown) => unknown = (changed) => changed,
+const without = (fields: Fields, field: string): Fields =>
+  Object.fromEntries(Object.entries(fields).filter(([name]) => name !== field));
+
+interface Change {
+  readonly field: string;
+  readonly path: string;
+  readonly refused: boolean;
+}
+
+const askedOtherwise = (
+  operation: AnyClientOperation,
+  { asked, answer }: SampledPair,
+): readonly Change[] =>
+  leaves(asked).flatMap((leaf) =>
+    alternatives(operation.contract.input, asked, leaf)
+      .map((changed) => operation.acceptInput(withMintedFields(operation, changed), answer).kind)
+      .filter((kind) => kind !== 'breaks-contract')
+      .map((kind) => ({
+        field: String(leaf.path[0]),
+        path: spelled(leaf.path),
+        refused: kind === 'answers-something-else',
+      })),
+  );
+
+const answeredOtherwise = (
+  operation: AnyClientOperation,
+  { asked, answer }: SampledPair,
 ): readonly string[] =>
-  leaves(value)
+  leaves(answer)
     .filter((leaf) =>
-      alternatives(schema, value, leaf).some(
-        (changed) => schema.safeParse(complete(changed)).success && refused(accept(changed)),
+      alternatives(operation.contract.output, answer, leaf).some(
+        (changed) => operation.accept(asked, changed).kind === 'answers-something-else',
       ),
     )
-    .map(({ path }) => spelled(path));
+    .map(({ path }) => spelled(path).split('.').slice(0, 3).join('.'));
 
-const reasonFor = ({ checks }: AnyClientOperation, { kind }: SampledAnswer): unknown => {
-  const check =
-    typeof checks === 'object' && kind !== undefined ? FieldsSchema.parse(checks)[kind] : checks;
-  return typeof check === 'string' ? check : undefined;
-};
-
-const withMintedFields =
-  ({ contract }: AnyClientOperation) =>
-  (asked: unknown): unknown => ({
-    ...FieldsSchema.parse(asked),
-    ...(contract.execution.kind === 'durable'
-      ? { idempotencyKey: 'key-1', callerRequestId: 'request-1' }
-      : {}),
-  });
-
-const unnamed: ReadonlySet<string> = new Set([
+const proofs: ReadonlySet<string> = new Set([
   'kind',
   'cursor',
   'limit',
@@ -54,95 +77,133 @@ const unnamed: ReadonlySet<string> = new Set([
   'signature',
 ]);
 
-const sharedNames = (asked: unknown, answer: unknown): readonly string[] => {
-  const namesIn = (value: unknown) =>
-    leaves(value)
-      .filter(({ path }) => path[0] !== 'proof')
-      .map(({ path }) => String(path.findLast((part) => typeof part === 'string')));
-  const answered = new Set(namesIn(answer));
-  return namesIn(asked).filter((name) => answered.has(name) && !unnamed.has(name));
-};
+const namesIn = (value: unknown): readonly string[] =>
+  leaves(value)
+    .filter(({ path }) => path[0] !== 'proof')
+    .map(({ path }) => String(path.findLast((part) => typeof part === 'string')))
+    .filter((name) => !proofs.has(name));
 
-const rows = clientOperations.flatMap((operation) =>
-  sampledPairs(operation).map(({ name, sampled, asked, answer, mismatch }) => {
-    const provenByPairing =
-      mismatch !== undefined && refused(operation.accept(mismatch.asked, mismatch.answer));
-    return {
-      name,
-      reason: reasonFor(operation, sampled),
-      accepted: operation.acceptInput(withMintedFields(operation)(asked), answer).kind,
-      compares: {
-        asked: [
-          ...compared(
-            operation.contract.input,
-            asked,
-            (changed) => operation.accept(FieldsSchema.parse(changed), answer),
-            withMintedFields(operation),
-          ),
-          ...(provenByPairing ? Object.keys(mismatch.of.asked ?? {}) : []),
-        ],
-        answer: [
-          ...compared(operation.contract.output, answer, (changed) =>
-            operation.accept(asked, changed),
-          ),
-          ...(provenByPairing ? Object.keys(mismatch.of.answer ?? {}) : []),
-        ],
-      },
-      shared: sharedNames(asked, answer),
-    };
-  }),
-);
+const answers = clientOperations.flatMap((operation) => {
+  const pairs = sampledPairs(operation);
+  return Object.values(Object.groupBy(pairs, ({ name }) => name)).flatMap((found = []) => {
+    const [first] = found;
+    if (first === undefined) return [];
+    const check = FieldsSchema.parse(operation.checks)[first.kind];
+    if (typeof check === 'string') return [];
+    const checked = FieldChecksSchema.parse(check).asked;
+    const fields = Object.keys(checked).filter((field) => typeof checked[field] === 'function');
+    const changes = found.flatMap((pair) => askedOtherwise(operation, pair));
+    const exchanges = found.flatMap((pair) =>
+      found.map(({ asked }) => ({
+        fields: fields.filter(
+          (field) =>
+            asked[field] !== undefined &&
+            pair.asked[field] !== undefined &&
+            different(asked[field], pair.asked[field]),
+        ),
+        refused: operation.accept(asked, pair.answer).kind === 'answers-something-else',
+      })),
+    );
+    return [{ operation, name: first.name, found, fields, changes, exchanges }];
+  });
+});
 
-const names = (found: readonly { readonly name: string }[]): readonly string[] =>
-  found.map(({ name }) => name);
+const listedFor = (
+  list: (answer: (typeof answers)[number]) => readonly string[],
+): readonly string[] =>
+  unique(answers.flatMap((answer) => list(answer).map((entry) => `${answer.name}: ${entry}`)));
 
 describe('the check on each kind of answer', () => {
-  it('accepts a valid answer about what was asked', () => {
-    expect(names(rows.filter(({ accepted }) => accepted !== 'accepted'))).toEqual([]);
+  it('accepts a valid answer about what was asked, in every form the request can take', () => {
+    const turnedAway = clientOperations.flatMap((operation) =>
+      sampledPairs(operation).filter(
+        ({ asked, answer }) =>
+          operation.acceptInput(withMintedFields(operation, asked), answer).kind !== 'accepted',
+      ),
+    );
+    expect(turnedAway).toEqual([]);
   });
 
-  it('refuses the same answer about anything else', () => {
-    const proven = new Set(
-      names(rows.filter(({ compares }) => compares.asked.length > 0 || compares.answer.length > 0)),
-    );
-    expect(
-      names(rows.filter(({ name, reason }) => reason === undefined && !proven.has(name))),
-    ).toEqual([]);
+  it('is tried with every form the request can take', () => {
+    const untried = clientOperations.flatMap((operation) => {
+      const tried = answers
+        .filter((answer) => answer.operation === operation)
+        .flatMap(({ found }) => found.map(({ asked }) => canonicalJsonSha256(asked)));
+      return tried.length === 0
+        ? []
+        : askedVariants(operation).filter((asked) => !tried.includes(canonicalJsonSha256(asked)));
+    });
+    expect(untried).toEqual([]);
   });
 
   it('compares every listed field, and no listed field is missing', () => {
-    const compares = Object.groupBy(
-      rows.filter(({ reason }) => reason === undefined),
-      ({ name }) => name,
-    );
     expect(
-      Object.entries(compares).map(([name, found = []]) => {
-        const fields = (side: 'asked' | 'answer') =>
-          [...new Set(found.flatMap(({ compares: sides }) => sides[side]))].toSorted();
-        return [name, fields('asked'), fields('answer')];
-      }),
+      answers.map(({ operation, name, found, fields }) => [
+        name,
+        fields.toSorted(),
+        unique(found.flatMap((pair) => answeredOtherwise(operation, pair))),
+      ]),
     ).toEqual(comparedAnswers);
   });
 
-  it('leaves out a field that the request and the answer both name only where listed', () => {
-    const overlooked = rows.flatMap(({ name, reason, compares, shared }) =>
-      reason === 'names-another-subject'
-        ? []
-        : shared
-            .filter((field) => !compares.asked.some((path) => path.split('.').includes(field)))
-            .map((field) => `${name}: ${field}`),
-    );
-    expect([...new Set(overlooked)].toSorted()).toEqual(sameNameOtherMeaning.toSorted());
+  it('refuses the same answer when any part of a compared field is asked otherwise, except where listed', () => {
+    expect(
+      listedFor(({ fields, changes }) =>
+        changes
+          .filter(({ field, refused }) => fields.includes(field) && !refused)
+          .map(({ path }) => path),
+      ),
+    ).toEqual(partsNotRepeated);
   });
 
-  it.each(['asks-about-no-subject', 'names-no-subject', 'names-another-subject'] as const)(
-    'compares nothing because the answer %s only for the listed answers',
-    (reason) => {
-      const listed = Object.entries(uncheckedAnswers[reason]).flatMap(([operationId, kinds]) =>
-        kinds.map((kind) => `${operationId} ${kind}`),
-      );
-      const unchecked = new Set(names(rows.filter((row) => row.reason === reason)));
-      expect([...unchecked].toSorted()).toEqual(listed.toSorted());
-    },
-  );
+  it('refuses the answer to another form of the request except where listed', () => {
+    expect(
+      listedFor(({ exchanges }) =>
+        exchanges
+          .filter(({ fields, refused }) => fields.length > 0 && !refused)
+          .map(({ fields }) => fields.join(' ')),
+      ),
+    ).toEqual(formsAnsweredAlike);
+  });
+
+  it('proves the comparison of each field unless the contract allows only one value', () => {
+    expect(
+      listedFor(({ fields, changes, exchanges }) =>
+        fields.filter(
+          (field) =>
+            !changes.some((change) => change.field === field && change.refused) &&
+            !exchanges.some((exchange) => exchange.fields.includes(field)),
+        ),
+      ),
+    ).toEqual(fixedByTheContract);
+  });
+
+  it('accepts any value for an omitted field only where listed', () => {
+    expect(
+      listedFor(({ operation, found, fields }) =>
+        found.flatMap(({ asked, answer }) =>
+          fields.filter(
+            (field) =>
+              asked[field] !== undefined &&
+              operation.acceptInput(withMintedFields(operation, without(asked, field)), answer)
+                .kind === 'accepted',
+          ),
+        ),
+      ),
+    ).toEqual(nothingAskedWhenOmitted);
+  });
+
+  it('leaves out a field that the request and the answer both name only where listed', () => {
+    expect(
+      listedFor(({ found, fields }) =>
+        found.flatMap(({ asked, answer }) => {
+          const answered = namesIn(answer);
+          return Object.entries(asked)
+            .filter(([field]) => !fields.includes(field))
+            .flatMap(([field, value]) => namesIn({ [field]: value }))
+            .filter((name) => answered.includes(name));
+        }),
+      ),
+    ).toEqual(sameNameOtherMeaning);
+  });
 });

@@ -4,7 +4,7 @@ import {
   classifyClientProtocolFailure,
   type ClientProtocolErrorOrigin,
 } from '@stendar/client-protocol';
-import type { ChangeOutcome, OutcomeUnknown } from '@stendar/operation-client';
+import { mismatchOf, type ChangeOutcome, type OutcomeUnknown } from '@stendar/operation-client';
 import { posixCommand, posixWord, type CommandWords } from '@stendar/control/contracts/shell-words';
 import { challengeLifetimeMilliseconds } from '@stendar/control/identity/sessions/assembly';
 import { Cause, Effect } from 'effect';
@@ -131,6 +131,7 @@ export class InvocationOutcomeUnknown extends Error {
       readonly operationId: string;
       readonly idempotencyKey: string | undefined;
       readonly recoverable: boolean;
+      readonly explanation?: string | undefined;
     } & KnownContext,
   ) {
     super(
@@ -142,7 +143,7 @@ export class InvocationOutcomeUnknown extends Error {
     this.name = 'InvocationOutcomeUnknown';
     this.code = answerCode(input.answer);
     this.origin = answerOrigin(input.answer);
-    this.explanation = answerExplanation(input.answer);
+    this.explanation = answerExplanation(input.answer) ?? input.explanation;
     this.operationId = input.operationId;
     this.idempotencyKey = input.idempotencyKey;
     this.recoverable = input.recoverable;
@@ -450,10 +451,19 @@ export const reportingLostAnswers =
     );
 
 export const unconfirmedChange = (
-  { operationId, idempotencyKey, recoverable }: OutcomeUnknown,
+  change: OutcomeUnknown,
   answer: unknown,
-): InvocationOutcomeUnknown =>
-  new InvocationOutcomeUnknown({ answer, operationId, idempotencyKey, recoverable });
+): InvocationOutcomeUnknown => {
+  const { operationId, idempotencyKey, recoverable } = change;
+  const explanation = mismatchOf(operationId, change);
+  return new InvocationOutcomeUnknown({
+    answer,
+    operationId,
+    idempotencyKey,
+    recoverable,
+    explanation,
+  });
+};
 
 const stoppedChange = (operation: ChangedOperation): ((state: ChangeState) => StoppedChange) => {
   const scopes = [...commandScopes];

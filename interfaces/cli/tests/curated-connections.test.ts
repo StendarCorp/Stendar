@@ -9,6 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { ClientProtocolError } from '@stendar/client-protocol';
 import { Command } from 'commander';
 import { Effect, Fiber, Schema } from 'effect';
 import { assert, describe, expect, it, vi } from 'vitest';
@@ -57,6 +58,7 @@ import {
   enrollmentRequest,
   lostEnrollment,
   outcomeUnknownCases,
+  postHandlerAnswers,
   transportLostAfterWrite,
   unreadAnswer,
   withheldAnswer,
@@ -411,7 +413,7 @@ const connectionView = (warnings: readonly string[], settlementAsset: 'USD' | 'U
   connectionHumanView(connectionId, warnings, settlementAsset);
 
 const fulfilled = (warnings: readonly string[] = ['shared_key_risk'], riskNotice = false) =>
-  connectionFulfilled(connectionId, warnings, riskNotice);
+  connectionFulfilled(connectionId, warnings, { riskNotice });
 
 const failedFulfillment = (reason: string) => ({
   kind: 'failed',
@@ -426,11 +428,18 @@ interface InvokeCall {
   readonly identity: DaemonIdentity | undefined;
 }
 
+const settledAsAsked = (result: unknown, asset: unknown): unknown => {
+  const answer = jsonRecord(result);
+  return asset === undefined || answer.kind !== 'accepted'
+    ? answer
+    : { ...answer, connection: { ...jsonRecord(answer.connection), settlementAsset: asset } };
+};
+
 type Responder = (operationId: string, input: Readonly<Record<string, unknown>>) => unknown;
 
 const enrollmentResponses =
   (fulfillResult: unknown = fulfilled()): Responder =>
-  (operationId) => {
+  (operationId, { confirmedSettlementAsset }) => {
     switch (operationId) {
       case 'connections.enrollment-request.create':
         return created;
@@ -439,7 +448,7 @@ const enrollmentResponses =
       case 'connections.enrollment-request.claim':
         return claimed;
       case 'connections.enrollment-request.fulfill':
-        return fulfillResult;
+        return settledAsAsked(fulfillResult, confirmedSettlementAsset);
       default:
         throw new Error(`unexpected operation ${operationId}`);
     }
@@ -708,6 +717,7 @@ describe('stendar connections add coinbase', () => {
         keyName,
         '--settlement-asset',
         'USDC',
+        '--accept-withdrawal-risk',
         '--key-fd',
         String(keyFd),
         '--secret-fd',
@@ -2200,12 +2210,17 @@ describe('stendar connections flag values', () => {
   });
 
   it('creates the request on the verification fixture rail when --rail verification_fixture is given', async () => {
+    const rail = 'verification_fixture';
+    const connected = fulfilled();
     const result = await runWithDescriptorKey(
-      ['connections', 'add', 'coinbase', '--rail', 'verification_fixture', '--key-name', keyName],
+      ['connections', 'add', 'coinbase', '--rail', rail, '--key-name', keyName],
       (operationId, input) =>
         operationId === 'connections.enrollment-request.create'
-          ? { ...created, request: { ...created.request, rail: 'verification_fixture' } }
-          : enrollmentResponses()(operationId, input),
+          ? { ...created, request: { ...created.request, rail } }
+          : enrollmentResponses({
+              ...connected,
+              connection: { ...connected.connection, rail },
+            })(operationId, input),
     );
 
     expect(result.exitCode).toBe(0);
@@ -2299,7 +2314,7 @@ describe('stendar connections piped key', () => {
 describe('stendar connections output order', () => {
   it('emits the connection human view before each warning line across stdout and stderr', async () => {
     const result = await runWithDescriptorKey(
-      ['connections', 'add', 'coinbase', '--key-name', keyName],
+      ['connections', 'add', 'coinbase', '--key-name', keyName, '--accept-withdrawal-risk'],
       enrollmentResponses(fulfilled(['key_can_transfer', 'shared_key_risk'])),
     );
 
@@ -3805,6 +3820,17 @@ const elsewhere: Readonly<Record<string, unknown>> = {
   'connections.disconnect': { ...disconnected, record: otherConnectionReference },
 };
 
+const withheldDisclosure = {
+  output: {
+    revision: 'disclosure-failure.v1',
+    kind: 'disclosure-failure',
+    code: 'DISCLOSURE_FAILED',
+    diagnosticReference: 'diagnostic-1',
+  },
+  explanation:
+    'The daemon withheld its answer. See why with: stendar diagnostics show diagnostic-1.',
+} as const;
+
 const unacceptableAnswers = [
   {
     fault: 'an answer that breaks its contract',
@@ -3842,15 +3868,9 @@ const unacceptableAnswers = [
   },
   {
     fault: 'a disclosure failure, sent after the change ran',
-    output: () => ({
-      revision: 'disclosure-failure.v1',
-      kind: 'disclosure-failure',
-      code: 'DISCLOSURE_FAILED',
-      diagnosticReference: 'diagnostic-1',
-    }),
+    output: () => withheldDisclosure.output,
     answer: withheldAnswer('DISCLOSURE_FAILED'),
-    explanation:
-      'The daemon withheld its answer. See why with: stendar diagnostics show diagnostic-1.',
+    explanation: withheldDisclosure.explanation,
   },
 ] as const;
 
@@ -3882,23 +3902,80 @@ describe.each(stateChangingConnectionsCommands)(
   },
 );
 
+const otherwiseConnected = [
+  { part: 'workspace', change: { workspaceId: 'workspace-2' } },
+  { part: 'connector', change: { connectorId: 'another-connector' } },
+  { part: 'rail', change: { rail: 'verification_fixture' } },
+  { part: 'label', change: { label: 'a label nobody asked for' } },
+];
+
+const fulfillingCommands = [
+  {
+    command: 'connections add',
+    createdHere: true,
+    argv: ['connections', 'add', 'coinbase', '--key-name', keyName],
+  },
+  {
+    command: 'connections fulfill',
+    createdHere: false,
+    argv: ['connections', 'fulfill', requestId, '--key-name', keyName],
+  },
+];
+
+describe.each(fulfillingCommands)(
+  '$command when the answer is about another request than the one it fulfills',
+  ({ argv, createdHere }) => {
+    const fulfill = 'connections.enrollment-request.fulfill';
+    const connected = fulfilled();
+    const failed = failedFulfillment('credential_rejected');
+
+    it.each(
+      otherwiseConnected.flatMap(({ part, change }) => [
+        {
+          part,
+          answer: 'a connection',
+          output: { ...connected, connection: { ...connected.connection, ...change } },
+        },
+        {
+          part,
+          answer: 'a failure',
+          output: { ...failed, request: { ...failed.request, ...change } },
+        },
+      ]),
+    )(
+      'reports $answer with another $part as outcome-unknown after one send, and exits 6',
+      async ({ output }) => {
+        const { scene, ...result } = await runWithDescriptorKey(argv, enrollmentResponses(output));
+
+        const sent = scene.calls.filter(({ operationId }) => operationId === fulfill);
+        expect(sent).toHaveLength(1);
+        expectOutcomeUnknown(result, {
+          answer: unreadAnswer('MALFORMED_RESPONSE'),
+          operationId: fulfill,
+          idempotencyKey: identityOf(sent[0]).idempotencyKey,
+          next: enrollmentRequest(requestId, createdHere),
+          recoverable: true,
+          ...(createdHere ? {} : { requestId }),
+        });
+      },
+    );
+  },
+);
+
 describe('stendar connections with a daemon of another version', () => {
   const nextVersion = enrollmentRequestDeclineContract.contractVersion + 1;
-  const declineWith = async (answer: unknown) => {
-    const scene = world(
-      () => answer,
-      undefined,
-      () =>
-        describedOperation('connections.enrollment-request.decline', {
-          contractVersion: nextVersion,
-          contractDigest: 'e'.repeat(64),
-        }),
+  const declineWith = async (respond: () => unknown) => {
+    const scene = world(respond, undefined, () =>
+      describedOperation('connections.enrollment-request.decline', {
+        contractVersion: nextVersion,
+        contractDigest: 'e'.repeat(64),
+      }),
     );
     return { ...(await run({ argv: ['connections', 'decline', requestId], scene })), scene };
   };
 
   it('says which versions differ when it cannot read the answer to a change it sent once, and exits 6', async () => {
-    const result = await declineWith({ kind: 'declined-by-a-later-build' });
+    const result = await declineWith(() => ({ kind: 'declined-by-a-later-build' }));
 
     expectOutcomeUnknown(result, {
       answer: unreadAnswer('VERSIONS_DIFFER'),
@@ -3912,8 +3989,75 @@ describe('stendar connections with a daemon of another version', () => {
     expect(result.scene.calls).toHaveLength(1);
   });
 
+  const bothVersions = `The daemon has version ${String(nextVersion)} of connections.enrollment-request.decline and this program has version ${String(nextVersion - 1)}. Use one Stendar build for both.`;
+
+  it.each([
+    {
+      name: 'the connection is lost',
+      respond: () => Promise.reject(transportLostAfterWrite()),
+      reported: connectionLostAnswer,
+      explanation: bothVersions,
+    },
+    ...postHandlerAnswers.map((answer) => ({
+      name: `the daemon answers ${answer.code}`,
+      respond: () =>
+        Promise.reject(new ClientProtocolError({ ...answer, origin: 'daemon', message: 'failed' })),
+      reported: answer,
+      explanation: bothVersions,
+    })),
+    {
+      name: 'the daemon withholds its answer',
+      respond: () => withheldDisclosure.output,
+      reported: withheldAnswer('DISCLOSURE_FAILED'),
+      explanation: `${withheldDisclosure.explanation} ${bothVersions}`,
+    },
+  ])(
+    'names both versions and keeps the request when $name after one send, and exits 6',
+    async ({ respond, reported, explanation }) => {
+      const result = await declineWith(respond);
+
+      expectOutcomeUnknown(result, {
+        answer: reported,
+        explanation,
+        operationId: 'connections.enrollment-request.decline',
+        idempotencyKey: identityOf(result.scene.calls[0]).idempotencyKey,
+        next: checkWith('stendar connections requests'),
+        recoverable: true,
+        requestId,
+      });
+      expect(result.scene.calls).toHaveLength(1);
+    },
+  );
+
+  it.each(['MALFORMED_RESPONSE', 'VERSIONS_DIFFER'] as const)(
+    'names both versions when a read ends in %s, and exits 3',
+    async (code) => {
+      const scene = world(
+        () =>
+          code === 'VERSIONS_DIFFER'
+            ? { kind: 'requests-of-a-later-build' }
+            : Promise.reject(new ClientProtocolError({ status: 200, code, message: 'unreadable' })),
+        undefined,
+        () =>
+          describedOperation('connections.enrollment-request.list', {
+            contractVersion: 99,
+            contractDigest: 'e'.repeat(64),
+          }),
+      );
+
+      const result = await run({ argv: ['connections', 'requests'], scene });
+
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'command-failed', code }));
+      expect(result.stderr).toMatch(
+        /The daemon has version 99 of connections\.enrollment-request\.list and this program has version \d+.*Use one Stendar build for both\./u,
+      );
+      expect(scene.calls).toHaveLength(1);
+    },
+  );
+
   it('accepts an answer that still fits this program and the request', async () => {
-    const result = await declineWith({ kind: 'rejected', reason: 'not_pending' });
+    const result = await declineWith(() => ({ kind: 'rejected', reason: 'not_pending' }));
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(

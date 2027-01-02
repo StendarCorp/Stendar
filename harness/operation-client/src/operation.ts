@@ -41,12 +41,45 @@ type Unminted<Input> = Input extends unknown ? Omit<Input, (typeof mintedFields)
 
 export type Asked<Contract extends AnyContract> = Unbranded<Unminted<z.output<Contract['input']>>>;
 
-type UncheckedReason = 'asks-about-no-subject' | 'names-no-subject' | 'names-another-subject';
+type FieldReason =
+  | 'not-repeated'
+  | 'guards-the-change'
+  | 'proves-the-caller'
+  | 'selects-the-page'
+  | 'answered-with-the-current-value'
+  | 'counts-from-the-daemon-clock';
 
-type Comparison<Contract extends AnyContract, Output> = (
-  asked: Asked<Contract>,
+type NamesOf<Value> = Value extends unknown
+  ? string extends keyof Value
+    ? never
+    : keyof Value & string
+  : never;
+
+type FieldOf<Value, Name extends string> = Value extends unknown
+  ? Name extends keyof Value
+    ? Value[Name]
+    : undefined
+  : never;
+
+type Comparison<Contract extends AnyContract, Output, Name extends string> = (
+  value: FieldOf<Asked<Contract>, Name>,
   output: Output,
+  asked: Asked<Contract>,
 ) => boolean;
+
+interface FieldChecks<Contract extends AnyContract, Output> {
+  readonly asked: {
+    readonly [Name in NamesOf<Asked<Contract>>]: Comparison<Contract, Output, Name> | FieldReason;
+  };
+  readonly itself?: (output: Output) => boolean;
+}
+
+type PlainResultField = 'kind' | 'reason' | 'limit' | 'fieldIssues' | 'clock' | 'retryable';
+
+type KindCheck<Contract extends AnyContract, Output> =
+  | FieldChecks<Contract, Output>
+  | ([NamesOf<Asked<Contract>>] extends [never] ? 'asks-about-no-subject' : never)
+  | ([Exclude<NamesOf<Output>, PlainResultField>] extends [never] ? 'names-no-subject' : never);
 
 type KindOf<Output> = Output extends { readonly kind: infer Kind extends string } ? Kind : never;
 
@@ -59,11 +92,12 @@ type ResultOf<Output, Kind extends string> = Output extends { readonly kind: inf
 export type AnswerChecks<Contract extends AnyContract> = [KindOf<OutputOf<Contract>>] extends [
   never,
 ]
-  ? Comparison<Contract, OutputOf<Contract>> | UncheckedReason
+  ? { readonly answer: KindCheck<Contract, OutputOf<Contract>> }
   : {
-      readonly [Kind in KindOf<OutputOf<Contract>>]:
-        | Comparison<Contract, ResultOf<OutputOf<Contract>, Kind>>
-        | UncheckedReason;
+      readonly [Kind in KindOf<OutputOf<Contract>>]: KindCheck<
+        Contract,
+        ResultOf<OutputOf<Contract>, Kind>
+      >;
     };
 
 export type AcceptedAnswer<Output> =
@@ -72,22 +106,32 @@ export type AcceptedAnswer<Output> =
   | { readonly kind: 'answers-something-else'; readonly cause?: unknown };
 
 interface AnyComparison {
-  compare(asked: unknown, output: unknown): boolean;
+  compare(value: unknown, output: unknown, asked: unknown): boolean;
+  agrees(output: unknown): boolean;
 }
 
-type AnyCheck = AnyComparison['compare'] | UncheckedReason;
+interface AnyFieldChecks {
+  readonly asked: Readonly<Record<string, AnyComparison['compare'] | string>>;
+  readonly itself?: AnyComparison['agrees'];
+}
 
-type AnyChecks = AnyCheck | Readonly<Record<string, AnyCheck>>;
+type AnyChecks = Readonly<Record<string, AnyFieldChecks | string>>;
 
 const KindedSchema = z.object({ kind: z.string() });
 const FieldsSchema = z.record(z.string(), z.unknown());
 
-const checkFor = (checks: AnyChecks, output: unknown): AnyCheck => {
-  if (typeof checks !== 'object') return checks;
-  const { kind } = KindedSchema.parse(output);
+const answersTheRequest = (checks: AnyChecks, asked: unknown, output: unknown): boolean => {
+  const kind = KindedSchema.safeParse(output).data?.kind ?? 'answer';
   const check = Object.hasOwn(checks, kind) ? checks[kind] : undefined;
   if (check === undefined) throw new TypeError(`no check covers the result kind ${kind}`);
-  return check;
+  if (typeof check === 'string') return true;
+  const fields = FieldsSchema.parse(asked);
+  return (
+    (check.itself?.(output) ?? true) &&
+    Object.entries(check.asked).every(
+      ([name, compare]) => typeof compare === 'string' || compare(fields[name], output, asked),
+    )
+  );
 };
 
 const answersFor = (
@@ -99,10 +143,7 @@ const answersFor = (
   const parsed = contract.output.safeParse(answer);
   if (!parsed.success) return { kind: 'breaks-contract', cause: parsed.error };
   try {
-    const check = checkFor(checks, parsed.data);
-    if (typeof check === 'function' && !check(asked, parsed.data)) {
-      return { kind: 'answers-something-else' };
-    }
+    if (!answersTheRequest(checks, asked, parsed.data)) return { kind: 'answers-something-else' };
   } catch (cause) {
     return { kind: 'answers-something-else', cause };
   }

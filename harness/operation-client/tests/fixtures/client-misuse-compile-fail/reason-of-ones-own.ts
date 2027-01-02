@@ -2,6 +2,6 @@ import { identityCredentialRevokeContract } from '@stendar/control/identity/oper
 import { clientOperation } from '../../../src/operation.js';
 
 export const revoke = clientOperation(identityCredentialRevokeContract, {
-  revoked: 'trusted',
+  revoked: { asked: { credentialId: 'trusted' } },
   rejected: 'names-no-subject',
 });

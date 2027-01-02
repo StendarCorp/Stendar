@@ -65,7 +65,6 @@ import {
   mismatchOf,
   openOperationClient,
   OperationDescriptions,
-  type AnswerFault,
   type AnyContract,
   type Asked,
   type ChangeContract,
@@ -77,6 +76,7 @@ import {
   type ReadContract,
   type ReadResult,
   type StoppedBeforeSend,
+  type UnacceptedAnswer,
 } from '@stendar/operation-client';
 import { queryByName } from '@stendar/operation-client/by-name';
 import { operations } from '@stendar/operation-client/operations';
@@ -478,22 +478,26 @@ const checkSchema = (guidance: z.ZodType<string>) =>
 
 type CheckStep = z.infer<ReturnType<typeof checkSchema>>;
 
-const keyedLostSchema = (advice: KeyAdvice) =>
-  z
+const sentRequestField = { requestId: RecoveryRequestSchema.shape.requestId };
+
+const keyedLostSchema = (call: KeyedCall) => {
+  const check = checkSchema(z.literal(lostCheckGuidance(call)));
+  return z
     .object({
       outcome: z.literal('lost'),
       error: z
         .object({
           code: z.literal('response_lost'),
-          retryable: z.literal(true),
-          requestId: RecoveryRequestSchema.shape.requestId,
+          retryable: call.check === null ? z.boolean() : z.literal(true),
+          ...sentRequestField,
           idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
           ...mismatchFields,
         })
         .strict(),
-      next: checkSchema(z.literal(lostCheckGuidance(advice))),
+      next: call.check === null ? check.nullable() : check,
     })
     .strict();
+};
 
 const UnkeyedLostSchema = z
   .object({
@@ -502,6 +506,7 @@ const UnkeyedLostSchema = z
       .object({
         code: z.literal('response_lost'),
         retryable: z.literal(false),
+        ...sentRequestField,
         ...mismatchFields,
       })
       .strict(),
@@ -516,6 +521,7 @@ const RepeatableLostSchema = z
       .object({
         code: z.literal('response_lost'),
         retryable: z.literal(true),
+        ...sentRequestField,
         ...mismatchFields,
       })
       .strict(),
@@ -1086,15 +1092,21 @@ const operationUnavailable = rejected(
   null,
 );
 
-const unreadableAnswer = (operationId: string, fault: AnswerFault): Failure => {
-  if (fault.kind === 'lost') throw fault.cause;
-  const message = mismatchOf(operationId, fault);
-  return rejected(
-    message === undefined
-      ? { code: 'ANSWER_UNREADABLE', retryable: false, fieldIssues: [] }
-      : { code: 'VERSIONS_DIFFER', retryable: false, fieldIssues: [], message },
-    null,
-  );
+const versionsDiffer = (message: string | undefined): Failure =>
+  rejected({ code: 'VERSIONS_DIFFER', retryable: false, fieldIssues: [], message }, null);
+
+const unreadableAnswer = (operationId: string, answer: UnacceptedAnswer): Failure => {
+  const { fault, mismatch } = answer;
+  const message = mismatchOf(operationId, answer);
+  if (fault.kind === 'lost') {
+    const { cause } = fault;
+    if (mismatch === undefined || !(cause instanceof ClientProtocolError)) throw cause;
+    const retryable = retryableProtocolCode(cause.code);
+    return rejected({ code: cause.code, retryable, fieldIssues: [], message }, null);
+  }
+  return mismatch === undefined
+    ? rejected({ code: 'ANSWER_UNREADABLE', retryable: false, fieldIssues: [] }, null)
+    : versionsDiffer(message);
 };
 
 type Unanswered = Exclude<
@@ -1110,7 +1122,7 @@ const unansweredCall = (tool: ToolName, result: Unanswered): Failure => {
       throw result.refusal;
     case 'not-sent':
       if (result.because.kind === 'versions-differ') {
-        return unreadableAnswer(result.operationId, result.because);
+        return versionsDiffer(mismatchOf(result.operationId, { mismatch: result.because }));
       }
       throw result.because.cause;
   }
@@ -1129,7 +1141,7 @@ const readOperation = async <Contract extends ReadContract>(
     case 'unavailable':
       return stopped(operationUnavailable);
     case 'unreadable':
-      return stopped(unreadableAnswer(result.operationId, result.fault));
+      return stopped(unreadableAnswer(result.operationId, result));
     case 'rejected':
     case 'denied':
     case 'not-sent':
@@ -1198,6 +1210,9 @@ const unknownQueryKind = rejected(
   null,
 );
 
+const LOST_WITHOUT_A_CHECK =
+  'The daemon cannot look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.';
+
 const NOT_RECOVERABLE = 'This operation cannot be looked up by idempotencyKey.';
 
 const unrecoverableMessage = (operationId: OperationReference['operationId']): string => {
@@ -1262,7 +1277,7 @@ const awaitRecord = async (input: {
   });
   if (waited.kind === 'invocation-rejected') return waited;
   const delayMs = waited.kind === 'record-unchanged' ? waited.continuationAfterMs : 0;
-  const record = { recordType: waited.record.recordType, recordId: waited.record.recordId };
+  const record = { recordType, recordId };
   const { maximumWaitMs } = input;
   return {
     kind: 'observed',
@@ -1402,7 +1417,7 @@ const runQuery = async (
     case 'unavailable':
       return unknownQueryKind;
     case 'unreadable':
-      return unreadableAnswer(result.operationId, result.fault);
+      return unreadableAnswer(result.operationId, result);
     case 'denied':
     case 'not-sent':
       return unansweredCall(QUERY_TOOL, result);
@@ -1416,7 +1431,7 @@ type Unavailable = z.infer<typeof UnavailableSchema>;
 type Blocked = NonNullable<
   Extract<StoppedBeforeSend, { readonly kind: 'unavailable' }>['described']
 >;
-type LostReason = Pick<Lost['error'], 'message'>;
+type LostReason = Pick<Lost['error'], 'requestId' | 'message'>;
 
 const unavailableUntil = ({ restoringUnit, blocker }: Blocked): Unavailable | null => {
   if (blocker === null) return null;
@@ -1454,20 +1469,18 @@ interface LostCheck {
 }
 
 const responseLost = (input: {
-  readonly requestId: string;
   readonly idempotencyKey: string;
-  readonly check: LostCheck;
+  readonly check: LostCheck | null;
   readonly reason: LostReason;
 }): Lost => ({
   outcome: 'lost',
   error: {
     code: 'response_lost',
-    retryable: true,
-    requestId: input.requestId,
+    retryable: input.check !== null,
     idempotencyKey: input.idempotencyKey,
     ...input.reason,
   },
-  next: { kind: 'check', tool: QUERY_TOOL, ...input.check },
+  next: input.check === null ? null : { kind: 'check', tool: QUERY_TOOL, ...input.check },
 });
 
 const humanStep = (command: string, guidance: string): NextStep => ({
@@ -1583,10 +1596,15 @@ type LostAnswer = Lost | UnkeyedLost | RepeatableLost;
 
 const keyedLost =
   (call: KeyedCall) =>
-  ({ requestId, idempotencyKey, operationId }: OutcomeUnknown, reason: LostReason): Lost => {
+  ({ idempotencyKey, operationId, recoverable }: OutcomeUnknown, reason: LostReason): Lost => {
     if (idempotencyKey === undefined) throw new TypeError(`${operationId} was sent without a key`);
+    if (call.check === null && !recoverable) {
+      const message = [reason.message, LOST_WITHOUT_A_CHECK]
+        .filter((part) => part !== undefined)
+        .join(' ');
+      return responseLost({ idempotencyKey, check: null, reason: { ...reason, message } });
+    }
     return responseLost({
-      requestId,
       idempotencyKey,
       check: {
         arguments: call.check ?? { kind: call.contract.operationId, recover: { idempotencyKey } },
@@ -1645,8 +1663,9 @@ const runOperation = async <Contract extends ChangeContract>(request: {
         operationUnavailable
       );
     case 'outcome-unknown': {
-      const message = mismatchOf(result.operationId, result.fault);
-      return request.lost(result, message === undefined ? {} : { message });
+      const { operationId, requestId } = result;
+      const message = mismatchOf(operationId, result);
+      return request.lost(result, { requestId, ...(message === undefined ? {} : { message }) });
     }
     case 'rejected':
     case 'denied':

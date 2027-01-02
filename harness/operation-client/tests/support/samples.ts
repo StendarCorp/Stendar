@@ -12,6 +12,7 @@ type ObjectSchema = {
   readonly enum?: readonly unknown[];
   readonly type?: string;
   readonly properties?: Readonly<Record<string, JsonSchema>>;
+  readonly required?: readonly string[];
   readonly items?: JsonSchema;
   readonly pattern?: string;
   readonly format?: string;
@@ -107,9 +108,37 @@ const sampleOf = (schema: JsonSchema, root: ObjectSchema, path: string): unknown
 const jsonSchemaOf = (schema: z.ZodType): ObjectSchema =>
   z.toJSONSchema(schema, { io: 'output', unrepresentable: 'any' }) as ObjectSchema;
 
-export const sampleAsked = (schema: z.ZodType): unknown => {
+const eachChoice = (schema: JsonSchema, root: ObjectSchema, path: string): readonly unknown[] => {
+  if (typeof schema === 'boolean') return [{}];
+  if (schema.$ref !== undefined) {
+    const target = root.$defs?.[schema.$ref.split('/').at(-1) ?? ''];
+    if (target === undefined) throw new UnsampledSchema(`${path}: ${schema.$ref}`);
+    return eachChoice(target, root, path);
+  }
+  const branches = schema.anyOf ?? schema.oneOf;
+  if (branches !== undefined) return branches.flatMap((branch) => eachChoice(branch, root, path));
+  if (schema.type === 'array' && schema.items !== undefined) {
+    return eachChoice(schema.items, root, `${path}[]`).map((item) => [item]);
+  }
+  if (schema.type !== 'object') return [sampleOf(schema, root, path)];
+  const choices = Object.entries(schema.properties ?? {}).map(
+    ([name, property]) => [name, eachChoice(property, root, `${path}.${name}`)] as const,
+  );
+  const complete = Object.fromEntries(choices.map(([name, [first]]) => [name, first]));
+  return [
+    complete,
+    ...choices.flatMap(([name, [, ...others]]) =>
+      others.map((other) => ({ ...complete, [name]: other })),
+    ),
+    ...choices
+      .filter(([name]) => schema.required?.includes(name) !== true)
+      .map(([name]) => Object.fromEntries(Object.entries(complete).filter(([at]) => at !== name))),
+  ];
+};
+
+export const sampleEachAsked = (schema: z.ZodType): readonly unknown[] => {
   const root = jsonSchemaOf(schema);
-  return settledSample(schema, sampleOf(root, root, 'input'));
+  return eachChoice(root, root, 'input').map((sample) => settledSample(schema, sample));
 };
 
 const variantsOf = (schema: JsonSchema): readonly ObjectSchema[] =>
@@ -235,12 +264,13 @@ const another = (value: Leaf['value']): Leaf['value'] => {
   if (/a{32}$/u.test(value)) return value.replace(/a{32}$/u, 'b'.repeat(32));
   if (value === '2026-12-24T01:00:00.000Z') return '2026-12-25T01:00:00.000Z';
   if (value === '0.5') return '0.25';
+  if (value === '1.5') return '2.5';
   if (value === 'global') return 'control_change_category:policy';
   if (/^[1-9][0-9]*$/u.test(value)) return `${value}1`;
   return value
     .replace('same-subject', 'other-subject')
     .replace('example.com', 'example.net')
-    .replace(/^BTC\b/u, 'ETH');
+    .replace(/^(BTC|USD)\b/u, 'ETH');
 };
 
 const listedAt = (schema: z.ZodType, value: unknown, path: readonly PropertyKey[]) => {

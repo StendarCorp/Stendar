@@ -27,6 +27,7 @@ import {
   rejects,
   world,
   type Respond,
+  type World,
 } from './support/daemon.js';
 
 const requestId = `cer_${'a'.repeat(32)}`;
@@ -193,6 +194,26 @@ describe('a change', () => {
     expect(flights.map(({ outcome }) => outcome)).toEqual(['outcome-unknown']);
   });
 
+  it.each([
+    ['agrees', true, 'succeeded', undefined],
+    ['does not', false, 'outcome-unknown', 'answers-something-else'],
+  ] as const)(
+    'counts as made when what its caller knows %s with the answer: %s',
+    async (_name, agrees, kind, fault) => {
+      const { client, sent } = world({ respond: answers(claimedFor(requestId)) });
+
+      const result = await client.change(
+        operations.connections.claimRequest,
+        { requestId },
+        { agrees: () => agrees },
+      );
+
+      expect(result.kind).toBe(kind);
+      expect(result.kind === 'outcome-unknown' ? result.fault.kind : undefined).toBe(fault);
+      expect(sent).toHaveLength(1);
+    },
+  );
+
   it('is sent once when the same change is asked twice at the same moment', async () => {
     const { client, sent } = world({ respond: answers(claimedFor(requestId)) });
 
@@ -309,6 +330,10 @@ describe('a change', () => {
 
 describe('a daemon of another version', () => {
   const described = describes({ contractVersion: 99, contractDigest: otherDigest });
+  const mismatch = {
+    kind: 'versions-differ',
+    gap: { daemonVersion: 99, clientVersion: 1, older: 'client' },
+  };
 
   it.each([
     [describes({ contractVersion: 99 }), 99],
@@ -325,20 +350,56 @@ describe('a daemon of another version', () => {
   });
 
   it.each([
-    ['another shape', { ...revoked, surprise: true }],
-    ['another subject', { ...revoked, credentialId: `ncr_${'b'.repeat(32)}` }],
-    ['an unknown result kind', { kind: 'revoked_later' }],
-  ])('leaves a change unknown after %s and names both versions', async (_name, output) => {
+    ['another shape', { ...revoked, surprise: true }, 'breaks-contract'],
+    [
+      'another subject',
+      { ...revoked, credentialId: `ncr_${'b'.repeat(32)}` },
+      'answers-something-else',
+    ],
+    ['an unknown result kind', { kind: 'revoked_later' }, 'breaks-contract'],
+  ])('leaves a change unknown after %s and names both versions', async (_name, output, fault) => {
     const { client, sent } = world({ described, respond: answers(output) });
 
     expect(await client.change(operations.identity.revokeCredential, credential)).toMatchObject({
       kind: 'outcome-unknown',
-      fault: {
-        kind: 'versions-differ',
-        gap: { daemonVersion: 99, clientVersion: 1, older: 'client' },
-      },
+      fault: { kind: fault },
+      mismatch,
     });
     expect(sent).toHaveLength(1);
+  });
+
+  it.each(afterTheHandler)(
+    'leaves a change unknown after %s, and keeps what happened, the request and both versions',
+    async (_name, respond, fault) => {
+      const { client, sent } = world({ described, respond });
+
+      const result = await client.change(operations.connections.claimRequest, { requestId });
+
+      expect(result).toMatchObject({
+        kind: 'outcome-unknown',
+        requestId: sent[0]?.requestId,
+        idempotencyKey: sent[0]?.idempotencyKey,
+        fault: { kind: fault },
+        mismatch,
+      });
+      expect(sent).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['garbage', answers('garbage'), 'breaks-contract'],
+    ['an answer to another request', answersAnotherRequest(policyAt(3)), 'answers-another-request'],
+    ['an answer about another subject', answers(policyAt(4)), 'answers-something-else'],
+    ['a response that is not one', () => ({ kind: 'nonsense' }), 'lost'],
+  ] as const)('leaves a read unreadable after %s the same way', async (_name, respond, fault) => {
+    const { client, sent } = world({ described, respond });
+
+    expect(await client.read(operations.settings.readPolicy, { revision: 3 })).toMatchObject({
+      kind: 'unreadable',
+      requestId: sent[0]?.requestId,
+      fault: { kind: fault },
+      mismatch,
+    });
   });
 
   it('does not say which side is older when only the digests differ', async () => {
@@ -349,7 +410,7 @@ describe('a daemon of another version', () => {
 
     expect(await client.change(operations.identity.revokeCredential, credential)).toMatchObject({
       kind: 'outcome-unknown',
-      fault: { kind: 'versions-differ', gap: { older: 'undetermined' } },
+      mismatch: { kind: 'versions-differ', gap: { older: 'undetermined' } },
     });
   });
 
@@ -417,7 +478,7 @@ describe('an emergency stop', () => {
 
     expect(
       await invokeByName(client, { ...reference, contractVersion: 99 }, everything),
-    ).toMatchObject({ kind: 'outcome-unknown', fault: { kind: 'versions-differ' } });
+    ).toMatchObject({ kind: 'outcome-unknown', mismatch: { kind: 'versions-differ' } });
     expect(sent).toHaveLength(1);
   });
 
@@ -488,7 +549,7 @@ describe('a read', () => {
 
     expect(await client.read(operations.identity.listPrincipals, {})).toMatchObject({
       kind: 'unreadable',
-      fault: { kind: 'versions-differ' },
+      mismatch: { kind: 'versions-differ' },
     });
     expect(sent).toHaveLength(1);
   });
@@ -707,36 +768,113 @@ describe('the words for an answer of another version', () => {
       ['version 3', 'differently'],
     ],
     [{ kind: 'operation-unknown-to-client' }, ['does not know']],
-  ] as const)('name the operation and both sides: %o', (fault, words) => {
-    const message = mismatchOf('action.cancel', fault);
+  ] as const)('name the operation and both sides: %o', (mismatch, words) => {
+    const message = mismatchOf('action.cancel', { mismatch });
 
     for (const word of ['action.cancel', 'Stendar build', ...words]) {
       expect(message).toContain(word);
     }
   });
 
-  it('are left out for an answer that was only lost', () => {
-    expect(mismatchOf('action.cancel', { kind: 'lost', cause: undefined })).toBeUndefined();
+  it('are left out when both sides have the same version', () => {
+    expect(
+      mismatchOf('action.cancel', { fault: { kind: 'lost', cause: undefined } }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    [{ kind: 'breaks-contract', cause: undefined }, true],
+    [{ kind: 'answers-something-else' }, true],
+    [{ kind: 'answers-another-request', answeredRequestId: 'another' }, false],
+    [{ kind: 'lost', cause: undefined }, false],
+  ] as const)('blame the versions for an answer that cannot be read only: %o', (fault, blamed) => {
+    const message = mismatchOf('action.cancel', {
+      fault,
+      mismatch: { kind: 'versions-differ', gap: { ...gap, older: 'daemon' } },
+    });
+
+    expect(message?.includes('cannot read the answer')).toBe(blamed);
   });
 });
 
 describe('waiting for a record', () => {
+  const { record, version } = claimedFor(requestId);
+  const asked = WaitRequestSchema.omit({ requestId: true }).parse({
+    record,
+    lastObservedVersion: version,
+    durationMs: 1,
+  });
+  const waiting = (waited: object) =>
+    world({ respond: answers(revoked), waited: { record, version, ...waited } }).client.wait(asked);
+
   it('leaves out the value that no contract covers', async () => {
-    const { record, version } = claimedFor(requestId);
-    const { client } = world({
-      respond: answers(revoked),
-      waited: { kind: 'record-changed', record, version, value: { state: 'claimed' } },
-    });
+    const changed = { ...version, value: 3 };
 
     expect(
-      await client.wait(
-        WaitRequestSchema.omit({ requestId: true }).parse({
-          record,
-          lastObservedVersion: version,
-          durationMs: 1,
-        }),
-      ),
-    ).toEqual({ kind: 'record-changed', record, version });
+      await waiting({ kind: 'record-changed', version: changed, value: { state: 'claimed' } }),
+    ).toEqual({ kind: 'record-changed', record, version: changed });
+  });
+
+  it.each([
+    { name: 'another record', waited: { record: { ...record, recordId: anotherId } } },
+    { name: 'another type of record', waited: { record: { ...record, recordType: 'action' } } },
+  ])('refuses an answer about $name', async ({ waited }) => {
+    for (const outcome of [
+      { kind: 'record-changed', version: { ...version, value: 3 }, value: null },
+      { kind: 'record-unchanged', continuationAfterMs: 1 },
+    ]) {
+      await expect(waiting({ ...outcome, ...waited })).rejects.toMatchObject({
+        name: 'ClientProtocolError',
+        code: 'MALFORMED_RESPONSE',
+      });
+    }
+  });
+
+  it.each([
+    { kind: 'record-changed', version, value: null },
+    { kind: 'record-unchanged', version: { ...version, value: 3 }, continuationAfterMs: 1 },
+  ])('refuses a version that $kind contradicts', async (waited) => {
+    await expect(waiting(waited)).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' });
+  });
+});
+
+describe('recovery of a change whose answer was lost', () => {
+  const claimLost = async (change: Partial<World>) => {
+    const { client, sent, flights } = world({ respond: fails(lost), ...change });
+    await client.capabilities();
+    const result = await client.change(operations.connections.claimRequest, { requestId });
+    return { result, sent, flights };
+  };
+  const { stateEffect, lifecycle } = operations.connections.claimRequest.contract;
+
+  it('is promised when the daemon keeps a record of it and offers to read it', async () => {
+    const { result, flights } = await claimLost({});
+
+    expect(result).toMatchObject({ kind: 'outcome-unknown', recoverable: true });
+    expect(flights).toMatchObject([{ change: { recoverable: true } }]);
+  });
+
+  it.each([
+    [
+      'the daemon keeps no record of it',
+      {
+        described: describes(
+          {},
+          { stateEffect, lifecycle: { ...lifecycle, recovery: { kind: 'not-applicable' } } },
+        ),
+      },
+    ],
+    ['the daemon describes no readable recovery', { described: describes({}, { stateEffect }) }],
+    ['the daemon offers no way to read one', { facilities: ['describe', 'invoke'] }],
+  ] as const)('is not promised when %s', async (_name, change) => {
+    const { result, sent, flights } = await claimLost(change);
+
+    expect(result).toMatchObject({
+      kind: 'outcome-unknown',
+      recoverable: false,
+      idempotencyKey: sent[0]?.idempotencyKey,
+    });
+    expect(flights).toMatchObject([{ change: { recoverable: false } }]);
   });
 });
 
@@ -782,7 +920,7 @@ describe('a call by name', () => {
           ...named,
           arguments: { revision: 3 },
         }),
-      ).toMatchObject({ kind: 'unreadable', fault: { kind: 'versions-differ' } });
+      ).toMatchObject({ kind: 'unreadable', mismatch: { kind: 'versions-differ' } });
     },
   );
 
@@ -876,7 +1014,7 @@ describe('a call by name', () => {
 
     expect(
       await invokeByName(client, { ...asking, contractVersion: 99 }, { revision: 3 }),
-    ).toMatchObject({ kind: 'outcome-unknown', fault: { kind: 'versions-differ' } });
+    ).toMatchObject({ kind: 'outcome-unknown', mismatch: { kind: 'versions-differ' } });
   });
 
   it('reports an input that cannot be written down as not sent', async () => {
@@ -908,7 +1046,7 @@ describe('a call by name', () => {
 
     expect(await invokeByName(client, unknown, {})).toMatchObject({
       kind,
-      fault: { kind: 'operation-unknown-to-client' },
+      mismatch: { kind: 'operation-unknown-to-client' },
     });
     expect(sent).toHaveLength(1);
   });

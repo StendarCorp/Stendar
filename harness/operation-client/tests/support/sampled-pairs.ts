@@ -1,187 +1,236 @@
 import { z } from 'zod';
-import { replaceAt, sampleAnswers, sampleAsked, type SampledAnswer } from './samples.js';
+import type { AnyClientOperation } from '../../src/operation.js';
+import { replaceAt, sampleAnswers, sampleEachAsked } from './samples.js';
 
-type Fields = Readonly<Record<string, unknown>>;
+export type Fields = Readonly<Record<string, unknown>>;
 
-interface Mismatch {
-  readonly asked?: Fields;
-  readonly answer?: Fields;
-}
+const FieldsSchema = z.record(z.string(), z.unknown());
 
-interface Pairing {
-  readonly asked?: Fields;
-  readonly answer?: Fields;
-  readonly mismatch?: Mismatch;
-}
+type Pairing = (asked: Fields) => Fields | undefined;
 
 const identifier = (prefix: string): string => `${prefix}_${'a'.repeat(32)}`;
-const request = { 'record.recordId': identifier('cer') };
-const connection = { 'record.recordId': identifier('con') };
-const credential = identifier('ncr');
 const instant = '2026-12-24T01:00:00.000Z';
-const tradedPair = { baseAsset: 'BTC', quoteAsset: 'USD' };
-const otherSelector = {
-  mismatch: { asked: { selector: { kind: 'control_change_category', category: 'policy' } } },
+const binding = identifier('con');
+const chosenByDaemon = { instant: '2026-12-31T01:00:00.000Z', margin: '0.75' };
+const inRequest = { 'record.recordId': identifier('cer') };
+const inConnection = { 'record.recordId': identifier('con') };
+const credential = identifier('ncr');
+
+const within = (asked: Fields, field: string): Fields => FieldsSchema.catch({}).parse(asked[field]);
+
+const controlOfBinding = {
+  kind: 'capability_control',
+  bindingId: binding,
+  field: 'liveExecutionEnabled',
 };
-const unsupportedSelector = {
-  asked: { selector: { kind: 'account', accountId: 'account-1' } },
-  answer: { selectorKind: 'account' },
-  mismatch: { asked: { selector: { kind: 'global' } } },
+
+const scopeKeys: Readonly<Record<string, string>> = {
+  self: 'self:agent:same-subject',
+  workspace: 'workspace:same-subject',
+  connector: 'connector:same-subject',
+  global: 'global',
+};
+
+const selectorKeys: Readonly<Record<string, string>> = {
+  global: 'global',
+  control_change_category: 'control_change_category:financial_authority',
+};
+
+const named = (value: unknown): string => z.string().parse(value);
+
+const inScope: Pairing = (asked) => ({
+  scopeKey: scopeKeys[named(within(asked, 'scope')['kind'])],
+});
+
+const supported =
+  (field: string): Pairing =>
+  (asked) => {
+    const key = selectorKeys[named(within(asked, 'selector')['kind'])];
+    return key === undefined ? undefined : { [field]: key };
+  };
+
+const unsupported: Pairing = (asked) => {
+  const kind = named(within(asked, 'selector')['kind']);
+  return Object.hasOwn(selectorKeys, kind) ? undefined : { selectorKind: kind };
+};
+
+const planned: Pairing = (asked) => {
+  const amount = asked['quoteNotional'];
+  const price = asked['limitPrice'] ?? asked['worstPrice'];
+  const quantity = asked['quantity'] ?? '1';
+  return {
+    'preview.bindingId': binding,
+    'preview.instrumentId': 'BTC-USD',
+    'preview.orderType': asked['orderType'],
+    'preview.quantity': quantity,
+    'preview.priceBound': price ?? '0.5',
+    'preview.priceBoundSetBy': price === undefined ? 'stendar' : 'caller',
+    'preview.priceBoundQuote': price === undefined ? '0.5' : null,
+    'preview.priceBoundMargin': price === undefined ? '0.5' : null,
+    'preview.display.requestedQuoteNotional': amount ?? null,
+    'preview.completion': asked['completion'] ?? { kind: 'exact', quantity },
+    readiness: [],
+    'preview.readiness': [],
+  };
+};
+
+const recorded = (proposal: Fields): Fields => {
+  if (proposal['kind'] === 'issue_credential')
+    return { expiresAt: chosenByDaemon.instant, ...proposal };
+  return proposal['kind'] === 'change_capability_controls'
+    ? {
+        ...proposal,
+        document: { worstPriceMargin: chosenByDaemon.margin, ...within(proposal, 'document') },
+      }
+    : proposal;
+};
+
+const cardApprovals: Pairing = (asked) => {
+  const { kind, cap, duration } = within(asked, 'approvals');
+  if (kind === 'off') return { 'setting.approvals': { kind } };
+  const ends: Readonly<Record<string, unknown>> = {
+    no_end: null,
+    milliseconds: chosenByDaemon.instant,
+  };
+  const { kind: length, endsAt } = FieldsSchema.parse(duration);
+  return {
+    'setting.approvals': { kind, cap, endsAt: endsAt ?? ends[named(length)] },
+  };
 };
 
 const pairings: Readonly<Record<string, Pairing>> = {
-  'action.propose accepted': { answer: { 'record.recordId': identifier('act') } },
-  'action.restart-hold.clear cleared': { answer: { 'hold.held': false } },
-  'authority.agent-card-approvals.set set': {
-    asked: {
-      approvals: {
-        kind: 'on',
-        cap: { kind: 'bounded', amount: '10' },
-        duration: { kind: 'until', endsAt: instant },
-      },
-    },
-    answer: {
-      'setting.approvals': {
-        kind: 'on',
-        cap: { kind: 'bounded', amount: '10' },
-        endsAt: instant,
-      },
-    },
+  'action.propose accepted': () => ({ 'record.recordId': identifier('act') }),
+  'action.restart-hold.clear cleared': () => ({ 'hold.held': false }),
+  'authority.agent-card-approvals.set set': cardApprovals,
+  'authority.approval-settings.set set': ({ value }) => ({ 'setting.value': value }),
+  'authority.capability-controls.narrow narrowed': ({ document }) => ({
+    document: { worstPriceMargin: chosenByDaemon.margin, ...FieldsSchema.parse(document) },
+    version: 2,
+  }),
+  'authority.card-approval-cap.set set': ({ cap }) => ({
+    setting: { kind: 'set', cap, version: 2 },
+  }),
+  'authority.control-change.create accepted': (asked) => ({
+    'request.proposal': recorded(within(asked, 'proposal')),
+  }),
+  'authority.emergency.self-stop.disable set': () => ({ 'setting.enabled': false }),
+  'authority.valuation-settings.disable-parity already_disabled': () => ({
+    'setting.enabled': false,
+  }),
+  'authority.valuation-settings.disable-parity disabled': () => ({ 'setting.enabled': false }),
+  'authority.emergency.resume resumed': inScope,
+  'authority.emergency.stop stopped': inScope,
+  'authority.emergency.stop needs_new_stop': inScope,
+  'authority.emergency.stop nothing_recorded': inScope,
+  'authority.proposal-decision.begin begun': () => ({ 'prompt.requestId': identifier('act') }),
+  'authority.routes.history history': supported('revisions.0.selectorKey'),
+  'authority.routes.history unsupported-selector': unsupported,
+  'authority.routes.replace replaced': supported('selectorKey'),
+  'authority.routes.replace unsupported-selector': unsupported,
+  'connections.disconnect accepted': () => ({
+    ...inConnection,
+    'connection.state': 'disconnected',
+  }),
+  'connections.enrollment-request.claim accepted': () => inRequest,
+  'connections.enrollment-request.create accepted': (asked) => ({
+    ...inRequest,
+    'request.kind': asked['kind'],
+    'request.label': asked['label'] ?? null,
+    'request.targetConnectionId': asked['targetConnectionId'] ?? null,
+    'request.createdAt': instant,
+    'request.expiresAtMilliseconds': Date.parse(instant) + 1,
+  }),
+  'connections.enrollment-request.decline accepted': () => ({
+    ...inRequest,
+    'request.state': 'declined',
+  }),
+  'connections.enrollment-request.fulfill accepted': ({ acceptWithdrawalRisk }) => ({
+    ...inConnection,
+    'connection.transferOverride': acceptWithdrawalRisk === true,
+    'connection.settlementAsset': 'USD',
+  }),
+  'connections.enrollment-request.fulfill failed': () => inRequest,
+  'connections.enrollment-request.withdraw accepted': () => ({
+    ...inRequest,
+    'request.state': 'withdrawn',
+  }),
+  'connections.observe accepted': () => inConnection,
+  'exchange.plan planned': planned,
+  'exchange.plan blocked': () => ({ 'blocker.control': controlOfBinding }),
+  'exchange.quote.read blocked': () => ({ 'blocker.control': controlOfBinding }),
+  'exchange.quote.read quote': () => ({ instrumentId: 'BTC-USD' }),
+  'identity.credentials.list credentials': (asked) =>
+    within(asked, 'only')['kind'] === 'agent-name' ? undefined : {},
+  'identity.credentials.list credentials-under-name': (asked) => {
+    const { kind, osAccount } = within(asked, 'only');
+    return kind === 'agent-name'
+      ? { 'credentials.0.osAccount': osAccount ?? undefined }
+      : undefined;
   },
-  'authority.capability-controls.narrow narrowed': { answer: { version: 2 } },
-  'authority.card-approval-cap.set set': {
-    asked: { cap: { kind: 'bounded', amount: '10' } },
-    answer: { setting: { kind: 'set', cap: { kind: 'bounded', amount: '10' }, version: 2 } },
-  },
-  'authority.emergency.self-stop.disable set': { answer: { 'setting.enabled': false } },
-  'authority.valuation-settings.disable-parity already_disabled': {
-    answer: { 'setting.enabled': false },
-  },
-  'authority.valuation-settings.disable-parity disabled': { answer: { 'setting.enabled': false } },
-  'authority.emergency.resume resumed': { answer: { scopeKey: 'self:agent:same-subject' } },
-  'authority.emergency.stop stopped': { answer: { scopeKey: 'self:agent:same-subject' } },
-  'authority.emergency.stop needs_new_stop': { answer: { scopeKey: 'self:agent:same-subject' } },
-  'authority.emergency.stop nothing_recorded': { answer: { scopeKey: 'self:agent:same-subject' } },
-  'authority.proposal-decision.begin begun': { answer: { 'prompt.requestId': identifier('act') } },
-  'authority.routes.history history': {
-    answer: { 'revisions.0.selectorKey': 'global' },
-    ...otherSelector,
-  },
-  'authority.routes.history unsupported-selector': unsupportedSelector,
-  'authority.routes.replace replaced': { answer: { selectorKey: 'global' }, ...otherSelector },
-  'authority.routes.replace unsupported-selector': unsupportedSelector,
-  'connections.disconnect accepted': {
-    answer: { ...connection, 'connection.state': 'disconnected' },
-  },
-  'connections.disconnect rejected': {
-    mismatch: {
-      answer: {
-        actions: Array.from({ length: 2 }, () => ({
-          actionId: identifier('act'),
-          state: 'executing',
-        })),
-      },
-    },
-  },
-  'connections.enrollment-request.claim accepted': { answer: request },
-  'connections.enrollment-request.create accepted': {
-    answer: { ...request, 'request.targetConnectionId': null },
-  },
-  'connections.enrollment-request.decline accepted': {
-    answer: { ...request, 'request.state': 'declined' },
-  },
-  'connections.enrollment-request.fulfill failed': { answer: request },
-  'connections.enrollment-request.withdraw accepted': {
-    answer: { ...request, 'request.state': 'withdrawn' },
-  },
-  'connections.observe accepted': { answer: connection },
-  'exchange.plan planned': {
-    asked: tradedPair,
-    answer: { 'preview.instrumentId': 'BTC-USD' },
-    mismatch: { asked: { baseAsset: 'ETH' } },
-  },
-  'exchange.quote.read quote': {
-    asked: tradedPair,
-    answer: { instrumentId: 'BTC-USD' },
-    mismatch: { answer: { instrumentId: 'ETH-USD' } },
-  },
-  'identity.credentials.list credentials-under-name': {
-    asked: {
-      only: {
-        kind: 'agent-name',
-        displayName: 'Porter',
-        osAccount: { uid: 1, name: 'same-subject' },
-      },
-    },
-    mismatch: { asked: { only: { kind: 'credential-ids', credentialIds: [credential] } } },
-  },
-  'identity.owner.association.create created': {
-    answer: { 'association.credentialId': credential },
-  },
-  'identity.owner.association.offer.create offered': {
-    answer: { 'offer.terms.credentialId': credential, 'offer.terms.expiresAt': instant },
-  },
-  'identity.owner.association.offer.preview previewed': {
-    answer: { 'terms.credentialId': credential, 'terms.expiresAt': instant },
-  },
-  'identity.owner.association.offers.list listed': {
-    answer: { 'offers.0.terms.credentialId': credential },
-  },
+  'identity.owner.association.create created': () => ({
+    'association.credentialId': credential,
+  }),
+  'identity.owner.association.offer.create offered': ({ expiresAt }) => ({
+    'offer.terms.credentialId': credential,
+    'offer.terms.expiresAt': expiresAt,
+  }),
+  'identity.owner.association.offer.preview previewed': ({ expiresAt }) => ({
+    'terms.credentialId': credential,
+    'terms.expiresAt': expiresAt,
+  }),
+  'identity.owner.association.offers.list listed': () => ({
+    'offers.0.terms.credentialId': credential,
+  }),
+  'relay.enable enabled': (asked) => ({
+    relay: { url: 'wss://example.com/', ...within(asked, 'relay') },
+  }),
 };
 
-const withFields = (value: unknown, fields: Fields = {}): unknown =>
+const withFields = (value: unknown, fields: Fields): unknown =>
   Object.entries(fields).reduce(
     (current, [path, field]) => replaceAt(current, path.split('.'), () => field),
     value,
   );
 
-const FieldsSchema = z.record(z.string(), z.unknown());
-
-interface Sampled {
-  readonly contract: {
-    readonly operationId: string;
-    readonly input: z.ZodType;
-    readonly output: z.ZodType;
-  };
-}
-
-export interface SampledPair {
-  readonly name: string;
-  readonly sampled: SampledAnswer;
-  readonly asked: Fields;
-  readonly answer: unknown;
-  readonly mismatch?: { readonly asked: Fields; readonly answer: unknown; readonly of: Mismatch };
-}
+const traded = { baseAsset: 'BTC', bindingId: binding };
+const askedInstead: Readonly<Record<string, Fields>> = {
+  'exchange.plan': traded,
+  'exchange.quote.read': traded,
+};
 
 const minted: ReadonlySet<string> = new Set(['idempotencyKey', 'callerRequestId']);
 
-const askedOf = ({ contract }: Sampled): Fields =>
-  Object.fromEntries(
-    Object.entries(FieldsSchema.parse(sampleAsked(contract.input))).filter(
-      ([name]) => !minted.has(name),
+export const withMintedFields = ({ contract }: AnyClientOperation, asked: unknown): Fields => ({
+  ...FieldsSchema.parse(asked),
+  ...(contract.execution.kind === 'durable'
+    ? { idempotencyKey: 'key-1', callerRequestId: 'request-1' }
+    : {}),
+});
+
+export const askedVariants = ({ contract }: AnyClientOperation): readonly Fields[] =>
+  sampleEachAsked(contract.input).map((sample) =>
+    Object.fromEntries(
+      Object.entries({
+        ...FieldsSchema.parse(sample),
+        ...askedInstead[contract.operationId],
+      }).filter(([name]) => !minted.has(name)),
     ),
   );
 
-export const sampledPairs = (operation: Sampled): readonly SampledPair[] =>
-  sampleAnswers(operation.contract.output).map((sampled) => {
-    const name = `${operation.contract.operationId} ${sampled.kind ?? 'answer'}`;
-    const pairing = pairings[name];
-    const asked = FieldsSchema.parse(withFields(askedOf(operation), pairing?.asked));
-    const answer = withFields(sampled.output, pairing?.answer);
-    const of = pairing?.mismatch;
-    return {
-      name,
-      sampled,
-      asked,
-      answer,
-      ...(of === undefined
-        ? {}
-        : {
-            mismatch: {
-              asked: FieldsSchema.parse(withFields(asked, of.asked)),
-              answer: withFields(answer, of.answer),
-              of,
-            },
-          }),
-    };
+export interface SampledPair {
+  readonly name: string;
+  readonly kind: string;
+  readonly asked: Fields;
+  readonly answer: unknown;
+}
+
+export const sampledPairs = (operation: AnyClientOperation): readonly SampledPair[] =>
+  sampleAnswers(operation.contract.output).flatMap(({ kind = 'answer', output }) => {
+    const name = `${operation.contract.operationId} ${kind}`;
+    return askedVariants(operation).flatMap((asked) => {
+      const fields = (pairings[name] ?? (() => ({})))(asked);
+      return fields === undefined
+        ? []
+        : [{ name, kind, asked, answer: withFields(output, fields) }];
+    });
   });

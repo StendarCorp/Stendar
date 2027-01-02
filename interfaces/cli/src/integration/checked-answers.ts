@@ -1,17 +1,19 @@
 import {
   mismatchOf,
-  type AnswerFault,
   type Answered,
   type AnyContract,
   type Asked,
   type ChangeContract,
+  type ChangeOptions,
   type ChangeResult,
   type ClientOperation,
   type OperationClient,
   type ReadContract,
   type ReadResult,
   type StoppedBeforeSend,
+  type UnacceptedAnswer as AnswerNotAccepted,
 } from '@stendar/operation-client';
+import { ClientProtocolError } from '@stendar/client-protocol';
 import type {
   DisclosureFailure,
   InvocationRejected,
@@ -44,7 +46,29 @@ export interface CheckedAnswer<Contract extends AnyContract> {
   readonly answer: Answered<Contract>;
 }
 
-const unaccepted = (operationId: string, fault: AnswerFault): unknown => {
+const withheldExplanation = (
+  rejection: InvocationRejected | DisclosureFailure,
+): string | undefined =>
+  rejection.kind === 'disclosure-failure'
+    ? `The daemon withheld its answer. See why with: ${posixCommand(['stendar', 'diagnostics', 'show', rejection.diagnosticReference])}.`
+    : undefined;
+
+const explained = (...parts: readonly (string | undefined)[]): string | undefined => {
+  const known = parts.filter((part) => part !== undefined);
+  return known.length === 0 ? undefined : known.join(' ');
+};
+
+const versionsDiffer = (operationId: string, answer: Partial<AnswerNotAccepted>) =>
+  new UnacceptedAnswer({
+    operationId,
+    code: 'VERSIONS_DIFFER',
+    origin: 'client',
+    explanation: mismatchOf(operationId, answer),
+  });
+
+const unaccepted = (operationId: string, answer: AnswerNotAccepted): unknown => {
+  const { fault, mismatch } = answer;
+  const explanation = mismatchOf(operationId, answer);
   switch (fault.kind) {
     case 'lost':
       return fault.cause;
@@ -53,30 +77,38 @@ const unaccepted = (operationId: string, fault: AnswerFault): unknown => {
         operationId,
         code: fault.rejection.code,
         origin: 'daemon',
-        ...(fault.rejection.kind === 'disclosure-failure'
-          ? {
-              explanation: `The daemon withheld its answer. See why with: ${posixCommand(['stendar', 'diagnostics', 'show', fault.rejection.diagnosticReference])}.`,
-            }
-          : {}),
+        explanation: explained(withheldExplanation(fault.rejection), explanation),
       });
-    case 'versions-differ':
-    case 'operation-unknown-to-client':
-      return new UnacceptedAnswer({
-        operationId,
-        code: 'VERSIONS_DIFFER',
-        origin: 'client',
-        explanation: mismatchOf(operationId, fault),
-      });
-    case 'answers-another-request':
     case 'answers-something-else':
     case 'breaks-contract':
+      if (mismatch !== undefined) return versionsDiffer(operationId, answer);
       return new UnacceptedAnswer({
         operationId,
         code: 'MALFORMED_RESPONSE',
         origin: 'client',
-        cause: 'cause' in fault ? fault.cause : undefined,
+        cause: fault.cause,
+      });
+    case 'answers-another-request':
+      return new UnacceptedAnswer({
+        operationId,
+        code: 'MALFORMED_RESPONSE',
+        origin: 'client',
+        explanation,
       });
   }
+};
+
+const unreadable = (operationId: string, answer: AnswerNotAccepted): unknown => {
+  const failure = unaccepted(operationId, answer);
+  return answer.mismatch !== undefined && failure instanceof ClientProtocolError
+    ? new UnacceptedAnswer({
+        operationId,
+        code: failure.code,
+        origin: failure.origin,
+        explanation: mismatchOf(operationId, answer),
+        cause: failure,
+      })
+    : failure;
 };
 
 type Unanswered<Contract extends AnyContract> = Exclude<
@@ -97,7 +129,7 @@ const failureOf = <Contract extends AnyContract>(result: Unanswered<Contract>): 
         case 'lookup-failed':
           return new LookupFailed(result.because.cause);
         case 'versions-differ':
-          return unaccepted(operationId, result.because);
+          return versionsDiffer(operationId, { mismatch: result.because });
         case 'transport':
         case 'preparation-failed':
           return result.because.cause;
@@ -105,9 +137,9 @@ const failureOf = <Contract extends AnyContract>(result: Unanswered<Contract>): 
           return result.because satisfies never;
       }
     case 'unreadable':
-      return unaccepted(operationId, result.fault);
+      return unreadable(operationId, result);
     case 'outcome-unknown': {
-      const answer = unaccepted(operationId, result.fault);
+      const answer = unaccepted(operationId, result);
       return answer instanceof TerminationReceived ? answer : unconfirmedChange(result, answer);
     }
   }
@@ -134,5 +166,6 @@ export const changeAnswer = <Contract extends ChangeContract>(
   { client }: CheckedConnection,
   operation: ClientOperation<Contract>,
   asked: Asked<Contract>,
+  options?: Pick<ChangeOptions<Contract>, 'agrees'>,
 ): Effect.Effect<CheckedAnswer<Contract>, unknown> =>
-  answered(() => client.change(operation, asked));
+  answered(() => client.change(operation, asked, options));

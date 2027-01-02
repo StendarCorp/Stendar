@@ -78,7 +78,9 @@ Stendar sends each state-changing step once. When it cannot tell whether the ste
 | Any other code                                            | The daemon rejected the step with a code that this version of the CLI does not know.                                       |
 | `VERSIONS_DIFFER`                                         | The CLI and the daemon come from different Stendar builds, and the CLI cannot read the answer. Stderr names both versions. |
 
-The command prints nothing of an answer it cannot accept, and it does not go on to the next step. In each case, stderr names the check for the step, such as `stendar connections requests`, and also prints the `stendar operation-recover` command that reads the step's record under its key. An answer of `record-unknown` there does not show that the step failed. Do not run the command again while the step may still complete.
+When the CLI and the daemon come from different Stendar builds, stderr names both versions under the other codes too.
+
+The command prints nothing of an answer it cannot accept, and it does not go on to the next step. In each case, stderr names the check for the step, such as `stendar connections requests`. When the daemon can look the step up by its key, stderr also prints the `stendar operation-recover` command that reads its record. An answer of `record-unknown` there does not show that the step failed. Do not run the command again while the step may still complete.
 
 When `stendar connections add coinbase` loses the answer to its first step, it may have created an enrollment request that does not show yet. When a later step loses its answer, the result carries the request ID in `requestId`, and stderr names `stendar connections fulfill <request-id>` to finish that request.
 

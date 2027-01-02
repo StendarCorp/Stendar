@@ -9,29 +9,37 @@ import {
 } from '@stendar/control/authority/financial-operations';
 import { clientOperation } from '../operation.js';
 
-interface AskedPrincipal {
-  readonly principalKind: string;
-  readonly principalId: string;
+const aboutScope = {
+  asked: {
+    scope: (scope: EmergencyScope, { scopeKey }: { readonly scopeKey: string }) =>
+      scopeKey === emergencyScopeKey(scope),
+  },
+};
+
+interface SelfStopAnswer {
+  readonly setting: {
+    readonly principalKind: string;
+    readonly principalId: string;
+    readonly enabled: boolean;
+  };
 }
 
-interface AskedScope {
-  readonly scope: EmergencyScope;
-}
-
-const aboutScope = ({ scope }: AskedScope, { scopeKey }: { readonly scopeKey: string }) =>
-  scopeKey === emergencyScopeKey(scope);
-
-const aboutPrincipal = (asked: AskedPrincipal, { setting }: { readonly setting: AskedPrincipal }) =>
-  setting.principalKind === asked.principalKind && setting.principalId === asked.principalId;
-
-interface Setting extends AskedPrincipal {
-  readonly enabled: boolean;
-}
+const aboutPrincipal = {
+  asked: {
+    principalKind: (principalKind: string, { setting }: SelfStopAnswer) =>
+      setting.principalKind === principalKind,
+    principalId: (principalId: string, { setting }: SelfStopAnswer) =>
+      setting.principalId === principalId,
+    expectedVersion: 'guards-the-change',
+  },
+} as const;
 
 const selfStopAnswers = (enabled: boolean) =>
   ({
-    set: (asked: AskedPrincipal, output: { readonly setting: Setting }) =>
-      aboutPrincipal(asked, output) && output.setting.enabled === enabled,
+    set: {
+      ...aboutPrincipal,
+      itself: ({ setting }: SelfStopAnswer) => setting.enabled === enabled,
+    },
     version_conflict: aboutPrincipal,
     unknown: 'names-no-subject',
   }) as const;
@@ -60,7 +68,13 @@ export const emergencyOperations = {
   enableSelfStop: clientOperation(emergencySelfStopEnableContract, selfStopAnswers(true)),
   disableSelfStop: clientOperation(emergencySelfStopDisableContract, selfStopAnswers(false)),
   revokeGrant: clientOperation(emergencyGrantRevokeContract, {
-    revoked: 'names-no-subject',
+    revoked: {
+      asked: {
+        holderHumanId: 'not-repeated',
+        capability: 'not-repeated',
+        scope: 'not-repeated',
+      },
+    },
     none_active: 'names-no-subject',
   }),
 } as const;

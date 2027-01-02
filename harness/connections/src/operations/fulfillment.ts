@@ -117,6 +117,28 @@ export const enrollmentRequestFulfillContract = {
   lifecycle: durableLifecycle('not-applicable'),
 };
 
+interface RequestedConnection {
+  readonly workspaceId: string;
+  readonly connectorId: string;
+  readonly rail: string;
+  readonly label: string | null;
+}
+
+export const fulfillsRequestedConnection = (
+  requested: RequestedConnection,
+  answer: z.output<typeof enrollmentRequestFulfillContract.output>,
+): boolean => {
+  if (answer.kind === 'rejected') return true;
+  const answered: RequestedConnection =
+    answer.kind === 'accepted' ? answer.connection : answer.request;
+  return (
+    answered.workspaceId === requested.workspaceId &&
+    answered.connectorId === requested.connectorId &&
+    answered.rail === requested.rail &&
+    answered.label === requested.label
+  );
+};
+
 export const fulfillmentOperationScopeSources = [enrollmentRequestFulfillContract] as const;
 
 const recordOf = <RecordType extends string>(recordType: RecordType, recordId: string) => ({

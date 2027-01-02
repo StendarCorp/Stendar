@@ -24,19 +24,23 @@ const result = await client.change(operations.connections.declineRequest, { requ
 
 A change counts as `rejected` only when `rejectionChangedNothing` in `@stendar/control/contracts` lists the daemon's code. Any other code, also one this build doesn't know, makes it `outcome-unknown`.
 
-An `outcome-unknown` result carries the request ID, the idempotency key if the operation is durable, and the fault. A client sends each change once. Asking for the same change again, typed or by name, returns the first result, unless that change was provably not made. A new key chosen by the caller makes it another change; a new challenge or signature doesn't. One client serves one command or one tool call.
+An `outcome-unknown` result carries the request ID, the idempotency key if the operation is durable, and the fault. Its `recoverable` is true only when a key was sent, the contract and the daemon's own description both say that the key finds the record, and the capabilities this client has read, if any, offer `recover`. A client sends each change once. Asking for the same change again, typed or by name, returns the first result, unless that change was provably not made. A new key chosen by the caller makes it another change; a new challenge or signature doesn't. One client serves one command or one tool call.
+
+`change` also takes `agrees`, for a caller that knows more about the change than the request says. `stendar connections fulfill` uses it to compare the connection with the enrollment request it read before. An answer it turns down leaves the change `outcome-unknown`.
+
+`wait` accepts an answer only about the record it asked for, with a version that fits the one last seen. Any other answer throws a `ClientProtocolError` with the code `MALFORMED_RESPONSE`.
 
 Only the client can make an `Answered` value, and only the index can make an operation. Both classes have a private field, so a copy or a literal doesn't compile, and `isAnswered` tells a real answer from a cast at run time.
 
 ## Versions
 
-The client compares the version and digests the daemon describes with the ones this build computes from the contract. A difference doesn't hold a request back. It goes out once, under the reference the daemon describes, and an answer that passes every check counts like any other. When the answer doesn't pass, the fault is `versions-differ` and carries both versions.
+The client compares the version and digests the daemon describes with the ones this build computes from the contract. A difference doesn't hold a request back. It goes out once, under the reference the daemon describes, and an answer that passes every check counts like any other. Every other answer, also one that was lost or withheld, leaves a result whose `mismatch` is `versions-differ` and carries both versions, next to the fault that says what happened to the answer.
 
-An operation this build doesn't know is sent by name too. Nothing here can read its answer, so its fault is always `operation-unknown-to-client`.
+An operation this build doesn't know is sent by name too. Nothing here can read its answer, so an answer that arrives has the fault `breaks-contract`, and the `mismatch` is `operation-unknown-to-client`.
 
 A typed read that the daemon describes as a change isn't sent.
 
-`mismatchOf` puts such a fault into words for the user. They name the operation and both versions.
+`mismatchOf` puts a mismatch into words for the user. They name the operation and both versions, and they blame the versions only for an answer that arrived and didn't fit.
 
 `OperationDescriptions` keeps what the daemon described, for a program that serves many commands. A client uses it only after it has read the daemon's capabilities, because a new catalog revision starts it over.
 
@@ -44,13 +48,18 @@ An emergency stop is always sent. Its entry in the index says so. It goes out wh
 
 ## Adding an operation
 
-Each entry in `src/operations` pairs a contract with one check for every result kind. A check compares the request with the answer. Where there is nothing to compare, the entry gives one of three reasons:
+Each entry in `src/operations` pairs a contract with one check for every result kind. Under `asked`, a check names every field of the request and gives either a comparison with the answer or the reason why there is none:
 
-- `asks-about-no-subject`: the request names nothing in particular.
-- `names-no-subject`: this result carries nothing that names what was asked about.
-- `names-another-subject`: this result names something else on purpose, such as the record it created.
+- `not-repeated`: this answer doesn't carry the value.
+- `guards-the-change`: the value is a condition, such as an expected version, and the daemon refuses the change when it doesn't hold.
+- `proves-the-caller`: the value is a challenge, a signature or a session.
+- `selects-the-page`: the value is a cursor or a limit.
+- `answered-with-the-current-value`: the answer names the value in force now, not the one asked for.
+- `counts-from-the-daemon-clock`: the answer names a time that the daemon computed from the value.
 
-An entry without a check for each result kind doesn't compile. The tests refuse an operation that the daemon publishes and the index leaves out, a check that accepts an answer about something else, and a field that the request and the answer both name but no check compares. Two lists hold the exact state for review: `tests/support/compared-answers.ts` has the fields each check compares, and `tests/support/unchecked-answers.ts` has every answer that isn't compared, with its reason.
+`itself` holds a check on the answer alone. Two words replace a whole check: `asks-about-no-subject` compiles only for a request without fields, and `names-no-subject` only for a result without data.
+
+An entry without a check for each result kind, or without each field of the request, doesn't compile, whatever name the answer gives the value. The tests refuse an operation that the daemon publishes and the index leaves out, a check that accepts an answer about something else, and a reason given for a value that the answer does repeat. `tests/support/compared-answers.ts` holds the exact state for review: what each check compares, and every exception.
 
 ## Calls by name
 

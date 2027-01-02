@@ -16,14 +16,21 @@ export interface VersionGap {
   readonly older: 'daemon' | 'client' | 'undetermined';
 }
 
+export type VersionMismatch =
+  | { readonly kind: 'versions-differ'; readonly gap: VersionGap }
+  | { readonly kind: 'operation-unknown-to-client' };
+
 export type AnswerFault =
   | { readonly kind: 'lost'; readonly cause: unknown }
   | { readonly kind: 'withheld'; readonly rejection: InvocationRejected | DisclosureFailure }
   | { readonly kind: 'answers-another-request'; readonly answeredRequestId: string }
   | { readonly kind: 'answers-something-else'; readonly cause?: unknown }
-  | { readonly kind: 'breaks-contract'; readonly cause: unknown }
-  | { readonly kind: 'versions-differ'; readonly gap: VersionGap }
-  | { readonly kind: 'operation-unknown-to-client' };
+  | { readonly kind: 'breaks-contract'; readonly cause: unknown };
+
+export interface UnacceptedAnswer {
+  readonly fault: AnswerFault;
+  readonly mismatch?: VersionMismatch;
+}
 
 export type NotSentBecause =
   | { readonly kind: 'lookup-failed'; readonly cause: unknown }
@@ -60,17 +67,14 @@ export type ReadResult<Contract extends AnyContract> =
       readonly kind: 'rejected';
       readonly rejection: InvocationRejected | DisclosureFailure;
     })
-  | (Asked & { readonly kind: 'unreadable'; readonly fault: AnswerFault });
+  | (Asked & UnacceptedAnswer & { readonly kind: 'unreadable' });
 
 export interface SentChange extends Asked {
   readonly idempotencyKey?: string;
   readonly recoverable: boolean;
 }
 
-export type OutcomeUnknown = SentChange & {
-  readonly kind: 'outcome-unknown';
-  readonly fault: AnswerFault;
-};
+export type OutcomeUnknown = SentChange & UnacceptedAnswer & { readonly kind: 'outcome-unknown' };
 
 export type ChangeResult<Contract extends AnyContract> =
   | Succeeded<Contract>
