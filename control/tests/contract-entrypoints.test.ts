@@ -131,6 +131,7 @@ const assemblyEntrypoints = [
   '@stendar/control/resources/state-file',
   '@stendar/control/resources/termination',
   '@stendar/control/resources/wait',
+  '@stendar/control/resources/web-request',
 ];
 const releasedResourcesExports = [
   'InvalidTrustRecord',

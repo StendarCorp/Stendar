@@ -36,7 +36,8 @@
       "name": "packaged-program-policy",
       "specifier": "./scripts/lint/packaged-program-policy.ts"
     },
-    { "name": "entry-point-policy", "specifier": "./scripts/lint/entry-point-policy.ts" }
+    { "name": "entry-point-policy", "specifier": "./scripts/lint/entry-point-policy.ts" },
+    { "name": "tls-policy", "specifier": "./scripts/lint/tls-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -686,6 +687,61 @@
       "files": ["scripts/lint/entry-point-policy.ts"],
       "rules": {
         "entry-point-policy/import-meta-main": "off"
+      }
+    },
+    {
+      "files": [
+        "**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "scripts/**/*.{js,mjs,cjs,ts,mts,cts}",
+        "formal/**/*.{js,mjs,cjs,ts,mts,cts}"
+      ],
+      "rules": {
+        "tls-policy/verified-connections": [
+          "error",
+          {
+            "connections": [
+              {
+                "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
+                "declaration": "selfTestPeerAccounts",
+                "reason": "connects to its own listener on this machine to test it, and sends no request"
+              },
+              {
+                "path": "harness/client-protocol/src/index.ts",
+                "declaration": "createPinnedLocalIpcClientProtocolTransport",
+                "reason": "connects to the daemon on this machine and compares the public key of the installation"
+              }
+            ],
+            "owners": [
+              {
+                "path": "scripts/lint/tls-policy.ts",
+                "reason": "is this rule, which names the settings it looks for"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "{ai,features,harness,interfaces,sdk}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/local-runtime/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "scripts/**/*.{js,mjs,cjs,ts,mts,cts}",
+        "formal/**/*.{js,mjs,cjs,ts,mts,cts}"
+      ],
+      "rules": {
+        "tls-policy/one-web-request-owner": [
+          "error",
+          {
+            "connections": [
+              {
+                "path": "formal/tools.ts",
+                "declaration": "cachedJar",
+                "reason": "downloads the model checker, which it accepts only with its pinned digest, and runs from a copy of the formal folder alone"
+              }
+            ]
+          }
+        ]
       }
     },
     {
