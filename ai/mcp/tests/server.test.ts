@@ -26,7 +26,10 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
-import { POST_HANDLER_INVOCATION_REJECTION_CODES } from '@stendar/control/contracts';
+import {
+  canonicalJsonSha256,
+  POST_HANDLER_INVOCATION_REJECTION_CODES,
+} from '@stendar/control/contracts';
 import {
   makeOperationRegistry,
   publishedOperationReference,
@@ -3400,7 +3403,7 @@ const CARD_MATERIAL = {
   expiresAt: '2026-10-26T07:00:00.000Z',
 } as const;
 
-const CARD_MATERIAL_DIGEST = digest('c');
+const CARD_MATERIAL_DIGEST = canonicalJsonSha256(CARD_MATERIAL);
 
 const awaitingCardAction = actionDto({
   state: 'awaiting_approval',
@@ -5812,7 +5815,7 @@ const enrollmentDto = (overrides: Record<string, unknown> = {}) => ({
   fulfilledConnectionId: null,
   createdAt: '2026-11-12T17:00:00.000Z',
   expiresAt: '2026-11-12T18:00:00.000Z',
-  expiresAtMilliseconds: 1_794_502_800_000,
+  expiresAtMilliseconds: Date.parse('2026-11-12T18:00:00.000Z'),
   updatedAt: '2026-11-12T17:00:00.000Z',
   version: 1,
   ...overrides,
@@ -6223,6 +6226,16 @@ const NEW_KEY_SECOND_REQUEST =
 const NEW_KEY_SECOND_STOP =
   'A repeat under a new idempotencyKey starts a new call, which can record a second stop.';
 
+const LOST_WITH_OR_WITHOUT_A_CHECK = [
+  'If the answer is lost after the call was sent, the result is outcome lost.',
+  'When its next names a stendar_query check, run it.',
+  'When its next is null, nothing shows that a repeat is safe, so check its effect before another call.',
+];
+
+const LOST_STOP_WITH_A_CHECK = [
+  'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
+];
+
 const stateChangingTools = [
   {
     tool: 'stendar_plan_propose',
@@ -6230,6 +6243,7 @@ const stateChangingTools = [
     key: IDEMPOTENCY_KEY,
     keyLimit: 128,
     input: PROPOSE_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_NEW_CALL,
     call: (client: Client) => callPropose(client),
@@ -6240,6 +6254,7 @@ const stateChangingTools = [
     key: CONTROL_KEY,
     keyLimit: 256,
     input: CONTROL_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_SECOND_REQUEST,
     call: (client: Client) => callControlRequest(client),
@@ -6250,6 +6265,7 @@ const stateChangingTools = [
     key: CONNECTION_KEY,
     keyLimit: 128,
     input: CONNECTION_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_SECOND_REQUEST,
     call: (client: Client) => callConnectionRequest(client),
@@ -6260,6 +6276,7 @@ const stateChangingTools = [
     key: CANCEL_KEY,
     keyLimit: 128,
     input: CANCEL_INPUT,
+    lost: LOST_WITH_OR_WITHOUT_A_CHECK,
     repeat: SAME_KEY_REPEAT,
     newKey: NEW_KEY_NEW_CALL,
     call: (client: Client) => callCancel(client),
@@ -6270,6 +6287,7 @@ const stateChangingTools = [
     key: STOP_KEY,
     keyLimit: 256,
     input: STOP_INPUT,
+    lost: LOST_STOP_WITH_A_CHECK,
     repeat: STOP_SAME_KEY_REPEAT,
     newKey: NEW_KEY_SECOND_STOP,
     call: (client: Client) => callStop(client),
@@ -6306,6 +6324,16 @@ const readsOf = (requests: readonly ClientProtocolRequest[]) =>
     return request.kind === 'query' ? [{ query: request.query.queryKind }] : [];
   });
 
+describe('the stendar_query description', () => {
+  it('offers recover only for a lost call whose result names that check', async () => {
+    const sentences = await descriptionSentences('stendar_query');
+
+    expect(sentences.filter((sentence) => sentence.startsWith('With recover'))).toEqual([
+      "With recover, it runs the check that a lost call's next names: pass that call's operation ID as kind and its idempotencyKey, and the result is record-recovered with the record to follow, or not-found-yet.",
+    ]);
+  });
+});
+
 describe('registered tools that take an idempotencyKey', () => {
   it('are exactly the state-changing tools whose lost answers these tests drive', async () => {
     const { client } = await connect(readyServer().config);
@@ -6330,17 +6358,29 @@ const descriptionSentences = async (tool: string) => {
 
 describe.each(stateChangingTools)(
   '$tool description of a keyed call',
-  ({ tool, repeat, newKey }) => {
+  ({ tool, lost, repeat, newKey }) => {
     it('asks the agent for a new idempotencyKey of its own for each new change', async () => {
       expect(await descriptionSentences(tool)).toContain(
         'Give each new change a new idempotencyKey of your own.',
       );
     });
 
-    it('says that a lost answer returns outcome lost with next naming the stendar_query check to run', async () => {
-      expect(await descriptionSentences(tool)).toContain(
-        'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
-      );
+    it('promises a stendar_query check after a lost answer only as far as its result always names one', async () => {
+      const sentences = await descriptionSentences(tool);
+
+      expect(
+        sentences.filter((sentence) =>
+          /\banswer is lost\b|\bits? next\b|next names the stendar_query/u.test(sentence),
+        ),
+      ).toEqual(lost);
+    });
+
+    it('names the limit of a lost answer without a check after all it says about a repeat', async () => {
+      const sentences = await descriptionSentences(tool);
+      const limit = sentences.findIndex((sentence) => sentence.startsWith('When its next is null'));
+      const lastRepeat = sentences.findLastIndex((sentence) => sentence.startsWith('A repeat'));
+
+      expect(limit === -1 ? lost.length === 1 : limit > lastRepeat).toBe(true);
     });
 
     it('says exactly what a repeat with the same arguments and the same idempotencyKey returns', async () => {
@@ -6486,7 +6526,7 @@ describe.each(
           requestId: sentRequestId(ready.daemon.requests),
           idempotencyKey: key,
           message:
-            'The daemon cannot look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.',
+            'Stendar could not confirm that the daemon can look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.',
         },
         next: null,
       });

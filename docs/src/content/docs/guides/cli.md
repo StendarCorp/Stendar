@@ -474,7 +474,7 @@ A command reports a lost answer in one of these ways:
 
 `stendar invoke` reports this way for any operation whose description does not name a read state effect.
 
-Check the change with the command's own list or show command that stderr names, such as `stendar emergency list`. Do not run the command again while the change may still complete, because a second run can make the change twice. When the operation keeps an idempotency record, stderr also names `stendar operation-recover` with its key. An answer of `record-unknown` there does not show that the change failed.
+Check the change with the command's own list or show command that stderr names, such as `stendar emergency list`. Do not run the command again while the change may still complete, because a second run can make the change twice. When the operation keeps an idempotency record and the daemon offers to read it, stderr also names `stendar operation-recover` with its key. An answer of `record-unknown` there does not show that the change failed.
 
 Some commands name their own check or carry an ID:
 

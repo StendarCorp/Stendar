@@ -111,6 +111,11 @@ export {
   CONNECTIONS_READ_SCOPE,
   CONNECTIONS_REQUEST_SCOPE,
   connectionsPrincipal,
+  observesItself,
+  recordsOneConnection,
+  recordsOneFailure,
+  recordsOneRequest,
+  statesOneExpiry,
 } from './operations/shared.js';
 export {
   acceptsDeclineOf,

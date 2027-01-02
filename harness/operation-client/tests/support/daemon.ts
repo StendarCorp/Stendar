@@ -91,7 +91,7 @@ export interface World {
   readonly respond: Respond;
   readonly waited?: Body;
   readonly catalogRevision?: () => string;
-  readonly facilities?: readonly string[];
+  readonly facilities?: readonly string[] | Error;
   readonly ports?: Partial<OperationClientPorts>;
 }
 
@@ -151,7 +151,10 @@ export const world = ({
       looked.push(request.operationId);
       return described(request.operationId);
     }
-    if (request.kind === 'capabilities') return capabilitiesOf(catalogRevision(), facilities);
+    if (request.kind === 'capabilities') {
+      if (facilities instanceof Error) throw facilities;
+      return capabilitiesOf(catalogRevision(), facilities);
+    }
     if (request.kind === 'wait' && waited !== undefined) return waited;
     if (request.kind !== 'invoke' && request.kind !== 'query') {
       throw new TypeError(`unexpected ${request.kind}`);

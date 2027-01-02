@@ -12,7 +12,9 @@ import {
 import {
   PROPOSAL_DECISION_DECIDE_OPERATION,
   ProposalDecisionPromptSchema,
+  decisionMaterialDigest,
   proposalDecisionChallengeMaterial,
+  type DecisionMaterial,
   type DecisionMaterialBuilder,
 } from '@stendar/control/authority/proposals';
 import {
@@ -60,6 +62,7 @@ import {
 } from '@stendar/control/identity/sessions/assembly';
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import type { PassphraseDerivationResource } from '@stendar/control/resources';
+import { agreeing } from './support/agreeing-answers.js';
 import {
   enrolledHuman,
   financialStart,
@@ -89,7 +92,7 @@ const exchangeMaterial: DecisionMaterialBuilder = (source) => ({
   expiresAt: source.validUntil,
 });
 
-const storedMaterial = {
+const storedMaterial: DecisionMaterial = {
   revision: 'decision-material.v1',
   effectType: 'exchange',
   title: 'Buy VTK',
@@ -352,6 +355,7 @@ const withOperations = <A>(
                 }),
               }),
             );
+            agreeing(operationId, result);
             if (result.kind !== 'normalized-result') {
               throw new Error(`expected a normalized result ${JSON.stringify(result)}`);
             }
@@ -568,7 +572,7 @@ const assignToSecondHuman = (harness: OperationsHarness, actionId: string) =>
       actionVersion: 1,
       planDigest: 'a'.repeat(64),
       material: storedMaterial,
-      materialDigest: 'c'.repeat(64),
+      materialDigest: decisionMaterialDigest(storedMaterial),
       route: {
         selectorKey: 'global',
         revision: 1,
@@ -894,7 +898,7 @@ describe('authority proposal assignment list', () => {
 
   it('trim a page of large material under the 65,536-byte output bound and continue through every proposal exactly once', async () => {
     await withOperations(async (harness) => {
-      const largeMaterial = {
+      const largeMaterial: DecisionMaterial = {
         ...storedMaterial,
         lines: Array.from({ length: 32 }, (_, index) => ({
           label: `Line ${String(index)}`,
@@ -915,7 +919,7 @@ describe('authority proposal assignment list', () => {
             actionVersion: 1,
             planDigest: 'a'.repeat(64),
             material: largeMaterial,
-            materialDigest: 'c'.repeat(64),
+            materialDigest: decisionMaterialDigest(largeMaterial),
             route: {
               selectorKey: 'global',
               revision: 1,
@@ -958,7 +962,7 @@ describe('authority proposal assignment list', () => {
             actionVersion: 1,
             planDigest: 'a'.repeat(64),
             material: storedMaterial,
-            materialDigest: 'c'.repeat(64),
+            materialDigest: decisionMaterialDigest(storedMaterial),
             route: {
               selectorKey: 'global',
               revision: 1,

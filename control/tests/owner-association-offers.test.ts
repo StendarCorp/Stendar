@@ -30,6 +30,8 @@ import {
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import {
   createOwnerAssociationOperations,
+  digestsItsTerms,
+  offersTermsAs,
   ownerAssociationOfferAcceptContract,
   ownerAssociationOfferCreateContract,
   ownerAssociationOfferInspectContract,
@@ -260,7 +262,8 @@ describe('owner association offers', () => {
           ownerView: ['action.list', 'audit.read'],
         },
       });
-      if (previewed.kind !== 'previewed') return;
+      if (previewed.kind !== 'previewed') throw new Error('expected terms');
+      expect(digestsItsTerms(previewed)).toBe(true);
       const created = await offer(harness, {
         credentialId: 'cred-agent',
         termsDigest: previewed.termsDigest,
@@ -276,6 +279,7 @@ describe('owner association offers', () => {
           associationId: null,
         },
       });
+      expect(created.kind === 'offered' && offersTermsAs('pending')(created)).toBe(true);
       expect(
         await harness.write((context) =>
           inspectOfferForCredential(context, {
@@ -361,6 +365,7 @@ describe('owner association offers', () => {
         kind: 'found',
         offer: { terms, termsDigest },
       });
+      expect(read.kind === 'found' && digestsItsTerms(read.offer)).toBe(true);
       const fresh = await preview(harness, 'cred-agent');
       if (fresh.kind !== 'previewed') throw new Error('expected terms');
       expect(await accept(harness, { offerId: stored.id, termsDigest: fresh.termsDigest })).toEqual(
@@ -667,6 +672,7 @@ describe('owner association offers', () => {
             ...(credentialId === undefined ? {} : { credentialId }),
           }),
         );
+      expect((await listed()).offers.every(digestsItsTerms)).toBe(true);
       expect((await listed()).offers.map((entry) => entry.offerId).sort()).toEqual(
         [first.offerId, second.offerId].sort(),
       );
@@ -950,6 +956,7 @@ describe('owner association offers', () => {
         }),
       );
       expect(withdrawn).toMatchObject({ kind: 'withdrawn', offer: { state: 'withdrawn' } });
+      expect(withdrawn.kind === 'withdrawn' && offersTermsAs('withdrawn')(withdrawn)).toBe(true);
       expect(
         await accept(harness, { offerId: pending.offerId, termsDigest: pending.termsDigest }),
       ).toEqual({ kind: 'refused', reason: 'not-pending' });

@@ -208,6 +208,7 @@ export const expectOutcomeUnknown = (
     readonly idempotencyKey: string | null;
     readonly next: NextStep;
     readonly requestId?: string;
+    readonly dispatchedRequestId?: string | undefined;
     readonly recoverable?: boolean;
   },
 ): void => {
@@ -219,13 +220,16 @@ export const expectOutcomeUnknown = (
       : undefined;
   expect(observed.exitCode).toBe(6);
   expect(JSON.parse(observed.stdout)).toEqual(
-    failureEnvelope({
-      kind: 'outcome-unknown',
-      code: expected.answer.code,
-      operationId: expected.operationId,
-      idempotencyKey: expected.idempotencyKey,
-      ...(requestId === undefined ? {} : { requestId }),
-    }),
+    failureEnvelope(
+      {
+        kind: 'outcome-unknown',
+        code: expected.answer.code,
+        operationId: expected.operationId,
+        idempotencyKey: expected.idempotencyKey,
+        ...(requestId === undefined ? {} : { requestId }),
+      },
+      expected.dispatchedRequestId,
+    ),
   );
   expect(observed.stderr).toContain(
     [lostAnswerStatement(expected.answer, expected.operationId), explanation ?? [], next.text]
@@ -285,6 +289,7 @@ export interface OutcomeUnknownRow {
 
 export interface ObservedWrite extends ObservedCommand {
   readonly writeKeys: readonly (string | undefined)[];
+  readonly dispatchedRequestId?: string;
 }
 
 const lifecycles = [
@@ -328,6 +333,7 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
               idempotencyKey: observed.writeKeys[0] ?? null,
               next: row.next,
               recoverable,
+              dispatchedRequestId: observed.dispatchedRequestId,
               ...(row.requestId === undefined ? {} : { requestId: row.requestId }),
             });
           },
@@ -354,7 +360,10 @@ export const outcomeUnknownCases = <Row extends OutcomeUnknownRow>(
       expect(observed.writeKeys).toHaveLength(1);
       expect(observed.exitCode).toBe(3);
       expect(JSON.parse(observed.stdout)).toMatchObject(
-        failureEnvelope({ kind: 'command-failed', code: 'PROTOCOL_ERROR' }),
+        failureEnvelope(
+          { kind: 'command-failed', code: 'PROTOCOL_ERROR' },
+          observed.dispatchedRequestId,
+        ),
       );
     });
   });

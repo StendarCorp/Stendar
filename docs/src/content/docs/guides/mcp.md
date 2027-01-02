@@ -281,7 +281,7 @@ A call that local-runtime rejects returns `isError: true` with its stable code, 
 
 If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The same holds when the answer does not fit the operation or is about something other than the call asked for, and when local-runtime rejects the call with a code that this version of the server does not know. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
 
-A daemon of another Stendar build may not be able to look such a call up by its key. Then the result has `retryable: false` and no next step, and its `message` says so. Check what the call would have changed before you make another one.
+A daemon that offers no recovery, or that comes from another Stendar build, may not be able to look such a call up by its key. Then the result has `retryable: false` and no next step, and its `message` says that Stendar could not confirm it. Nothing shows that a repeat is safe. Check what the call would have changed before you make another one.
 
 After a lost `stendar_emergency_stop`, Stendar does not know whether it recorded the stop, so it may be in force. The next step lists the stops with `authority.emergency.list`. If the stop is not listed, the agent sends it again. Approved work can start before that.
 
@@ -289,7 +289,7 @@ When local-runtime and the MCP server come from different Stendar builds, a lost
 
 A repeated `stendar_emergency_stop` with the original key and scope is safe. If Stendar has not recorded that stop, the repeat can record it. If it has, the repeat changes nothing. It returns `stopped` with `replayed: true` and the stop in force at that scope now, which can be a newer one. When the owner has resumed the scope and no newer stop is in force there, it returns `needs_new_stop`, and only a new key stops the scope again.
 
-For a proposal, cancellation, or request, retry with the original arguments and `idempotencyKey`. The daemon checks the key in the same write that records the call. A retry returns the first record if the change took effect, even while the first call still runs. A new key can create a second control or connection request.
+For a proposal, cancellation, or request whose lost result names a check, retry with the original arguments and `idempotencyKey`. The daemon checks the key in the same write that records the call. A retry returns the first record if the change took effect, even while the first call still runs. A new key can create a second control or connection request.
 
 For `stendar_plan_propose`, `stendar_control_request_create`, `stendar_connection_request_create`, and `stendar_action_cancel`, the check is `stendar_query` with the call's operation ID as `kind` and `recover: {"idempotencyKey": ...}`. It asks local-runtime for the record that key made and invokes nothing. The check returns one of two answers:
 

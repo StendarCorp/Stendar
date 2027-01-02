@@ -154,22 +154,21 @@ const kindsOf = (variant: ObjectSchema): readonly (string | undefined)[] => {
 
 export interface SampledAnswer {
   readonly kind: string | undefined;
-  readonly output: unknown;
+  readonly forms: readonly unknown[];
 }
 
 export const sampleAnswers = (schema: z.ZodType): readonly SampledAnswer[] => {
   const root = jsonSchemaOf(schema);
   return variantsOf(root).flatMap((variant) =>
-    kindsOf(variant).map((kind) => {
-      const output = sampleOf(variant, root, `output:${kind ?? ''}`);
-      return {
-        kind,
-        output: settledSample(
+    kindsOf(variant).map((kind) => ({
+      kind,
+      forms: eachChoice(variant, root, `output:${kind ?? ''}`).map((output) =>
+        settledSample(
           schema,
           kind === undefined ? output : replaceAt(output, ['kind'], () => kind),
         ),
-      };
-    }),
+      ),
+    })),
   );
 };
 
@@ -228,6 +227,15 @@ export const replaceAt = (
   return { ...fields, [String(head)]: replaceAt(fields[String(head)], rest, change) };
 };
 
+export const valueAt = (value: unknown, path: readonly PropertyKey[]): unknown =>
+  path.reduce<unknown>(
+    (current, part) =>
+      Array.isArray(current)
+        ? current[Number(part)]
+        : z.record(z.string(), z.unknown()).parse(current)[String(part)],
+    value,
+  );
+
 const settledSample = (schema: z.ZodType, sample: unknown): unknown => {
   let candidate = sample;
   for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -267,10 +275,12 @@ const another = (value: Leaf['value']): Leaf['value'] => {
   if (value === '1.5') return '2.5';
   if (value === 'global') return 'control_change_category:policy';
   if (/^[1-9][0-9]*$/u.test(value)) return `${value}1`;
-  return value
+  if (/^[0-9a-f]{64}$/u.test(value)) return `${value.startsWith('0') ? '1' : '0'}${value.slice(1)}`;
+  const renamed = value
     .replace('same-subject', 'other-subject')
     .replace('example.com', 'example.net')
     .replace(/^(BTC|USD)\b/u, 'ETH');
+  return renamed === value ? `${value}_other` : renamed;
 };
 
 const listedAt = (schema: z.ZodType, value: unknown, path: readonly PropertyKey[]) => {

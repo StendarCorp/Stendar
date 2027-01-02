@@ -11,7 +11,7 @@ import {
   partsNotRepeated,
   sameNameOtherMeaning,
 } from './support/compared-answers.js';
-import { alternatives, leaves } from './support/samples.js';
+import { alternatives, leaves, replaceAt, valueAt } from './support/samples.js';
 import {
   askedVariants,
   type Fields,
@@ -21,6 +21,7 @@ import {
 } from './support/sampled-pairs.js';
 
 const FieldsSchema = z.record(z.string(), z.unknown());
+const ListSchema = z.array(z.unknown());
 const FieldChecksSchema = z.object({ asked: FieldsSchema });
 
 const different = (left: unknown, right: unknown): boolean =>
@@ -55,17 +56,53 @@ const askedOtherwise = (
       })),
   );
 
+const shortened = (path: readonly PropertyKey[]): string =>
+  spelled(path).split('.').slice(0, 3).join('.');
+
 const answeredOtherwise = (
+  operation: AnyClientOperation,
+  found: readonly SampledPair[],
+): readonly string[] => {
+  const compared = new Set<string>();
+  for (const { asked, answer } of found) {
+    for (const leaf of leaves(answer)) {
+      if (compared.has(shortened(leaf.path))) continue;
+      const refused = alternatives(operation.contract.output, answer, leaf).some(
+        (changed) => operation.accept(asked, changed).kind === 'answers-something-else',
+      );
+      if (refused) compared.add(shortened(leaf.path));
+    }
+  }
+  return [...compared].toSorted();
+};
+
+const besideIts = (
+  answer: unknown,
+  changed: unknown,
+  list: readonly PropertyKey[],
+): readonly unknown[] => {
+  const own = ListSchema.parse(valueAt(answer, list));
+  const other = ListSchema.parse(valueAt(changed, list));
+  return [
+    [...own, ...other],
+    [...other, ...own],
+  ].map((items) => replaceAt(answer, list, () => items));
+};
+
+const acceptedBeside = (
   operation: AnyClientOperation,
   { asked, answer }: SampledPair,
 ): readonly string[] =>
-  leaves(answer)
-    .filter((leaf) =>
-      alternatives(operation.contract.output, answer, leaf).some(
-        (changed) => operation.accept(asked, changed).kind === 'answers-something-else',
-      ),
-    )
-    .map(({ path }) => spelled(path).split('.').slice(0, 3).join('.'));
+  leaves(answer).flatMap((leaf) => {
+    const index = leaf.path.findIndex((part) => typeof part === 'number');
+    return index === -1
+      ? []
+      : alternatives(operation.contract.output, answer, leaf)
+          .filter((changed) => operation.accept(asked, changed).kind === 'answers-something-else')
+          .flatMap((changed) => besideIts(answer, changed, leaf.path.slice(0, index)))
+          .filter((both) => operation.accept(asked, both).kind === 'accepted')
+          .map(() => spelled(leaf.path));
+  });
 
 const proofs: ReadonlySet<string> = new Set([
   'kind',
@@ -136,15 +173,25 @@ describe('the check on each kind of answer', () => {
     expect(untried).toEqual([]);
   });
 
-  it('compares every listed field, and no listed field is missing', () => {
-    expect(
-      answers.map(({ operation, name, found, fields }) => [
-        name,
-        fields.toSorted(),
-        unique(found.flatMap((pair) => answeredOtherwise(operation, pair))),
-      ]),
-    ).toEqual(comparedAnswers);
+  it('is listed for every kind of answer that can be checked', () => {
+    expect(answers.map(({ name }) => name)).toEqual(comparedAnswers.map(([name]) => name));
   });
+
+  it.each(answers)(
+    'compares every listed field of $name, and no other',
+    ({ operation, name, found, fields }) => {
+      expect([name, fields.toSorted(), answeredOtherwise(operation, found)]).toEqual(
+        comparedAnswers.find(([listed]) => listed === name),
+      );
+    },
+  );
+
+  it.each(answers)(
+    'refuses a list in $name that holds a refused item beside the right one, in either order',
+    ({ operation, found }) => {
+      expect(found.flatMap((pair) => acceptedBeside(operation, pair))).toEqual([]);
+    },
+  );
 
   it('refuses the same answer when any part of a compared field is asked otherwise, except where listed', () => {
     expect(

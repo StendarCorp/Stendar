@@ -1,4 +1,5 @@
 import {
+  countsItsRecoveryCodes,
   identityCredentialRevokeContract,
   identityCredentialsListContract,
   identityPrincipalsListContract,
@@ -9,6 +10,8 @@ import {
   identitySessionLifetimeReadContract,
 } from '@stendar/control/identity/operations';
 import {
+  digestsItsTerms,
+  offersTermsAs,
   ownerAssociationCreateContract,
   ownerAssociationOfferAcceptContract,
   ownerAssociationOfferCreateContract,
@@ -23,12 +26,14 @@ import {
 } from '@stendar/control/identity/owner/operations';
 import { clientOperation } from '../operation.js';
 import { sameInstant, sameMembers } from './comparisons.js';
-import { signed } from './reasons.js';
+import { noSubject, signed } from './reasons.js';
 
 export const identityOperations = {
-  readSelf: clientOperation(identitySelfReadContract, { self: 'asks-about-no-subject' }),
+  readSelf: clientOperation(identitySelfReadContract, {
+    self: { asked: {}, itself: countsItsRecoveryCodes },
+  }),
   listPrincipals: clientOperation(identityPrincipalsListContract, {
-    principals: 'asks-about-no-subject',
+    principals: noSubject,
   }),
   listCredentials: clientOperation(identityCredentialsListContract, {
     credentials: {
@@ -38,6 +43,7 @@ export const identityOperations = {
           (only.kind === 'credential-ids' &&
             credentials.every(({ id }) => only.credentialIds.includes(id))),
       },
+      itself: 'states-no-fact-twice',
     },
     'credentials-under-name': {
       asked: {
@@ -48,16 +54,21 @@ export const identityOperations = {
               osAccount?.uid === only.osAccount?.uid && osAccount?.name === only.osAccount?.name,
           ),
       },
+      itself: 'states-no-fact-twice',
     },
   }),
   revokeCredential: clientOperation(identityCredentialRevokeContract, {
     revoked: {
       asked: { credentialId: (credentialId, output) => output.credentialId === credentialId },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),
   replaceRecoveryCodes: clientOperation(identityRecoveryCodesReplaceContract, {
-    'recovery-codes-replaced': { asked: { ...signed, expectedVersion: 'guards-the-change' } },
+    'recovery-codes-replaced': {
+      asked: { ...signed, expectedVersion: 'guards-the-change' },
+      itself: 'states-no-fact-twice',
+    },
     authentication_required: 'names-no-subject',
     rejected: 'names-no-subject',
   }),
@@ -68,13 +79,14 @@ export const identityOperations = {
         setId: (setId, output) => output.setId === setId,
         version: (version, output) => output.version === version,
       },
+      itself: 'states-no-fact-twice',
     },
     authentication_required: 'names-no-subject',
     rejected: 'names-no-subject',
   }),
   readSessionLifetime: clientOperation(identitySessionLifetimeReadContract, {
-    lifetime: 'asks-about-no-subject',
-    rejected: 'asks-about-no-subject',
+    lifetime: noSubject,
+    rejected: noSubject,
   }),
   changeSessionLifetime: clientOperation(identitySessionLifetimeChangeContract, {
     changed: {
@@ -83,6 +95,7 @@ export const identityOperations = {
         lifetimeMinutes: (lifetimeMinutes, { minutes }) => minutes === lifetimeMinutes,
         expectedVersion: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     authentication_required: 'names-no-subject',
     rejected: 'names-no-subject',
@@ -109,6 +122,7 @@ export const ownerOperations = {
         scopes: (scopes, { association }) => sameMembers(association.scopes ?? [], scopes),
         expiresAt: (expiresAt, { association }) => sameInstant(association.expiresAt, expiresAt),
       },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),
@@ -122,6 +136,7 @@ export const ownerOperations = {
           ),
         cursor: 'selects-the-page',
       },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),
@@ -135,12 +150,14 @@ export const ownerOperations = {
           expiresAt === undefined || sameInstant(association.expiresAt, expiresAt),
         expectedVersion: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),
   revokeAssociation: clientOperation(ownerAssociationRevokeContract, {
     revoked: {
       asked: { associationId: sameAssociation, expectedVersion: 'guards-the-change' },
+      itself: ({ association }) => association.state === 'revoked',
     },
     rejected: 'names-no-subject',
   }),
@@ -150,6 +167,7 @@ export const ownerOperations = {
         credentialId: (credentialId, { terms }) => terms.credentialId === credentialId,
         expiresAt: (expiresAt, { terms }) => sameInstant(terms.expiresAt, expiresAt),
       },
+      itself: digestsItsTerms,
     },
     rejected: 'names-no-subject',
   }),
@@ -161,11 +179,12 @@ export const ownerOperations = {
         termsDigest: (termsDigest, { offer }) => offer.termsDigest === termsDigest,
         confirmation: (confirmation, { offer }) => offer.confirmation === confirmation,
       },
+      itself: offersTermsAs('pending'),
     },
     rejected: 'names-no-subject',
   }),
   readOffer: clientOperation(ownerAssociationOfferReadContract, {
-    found: aboutOffer,
+    found: { ...aboutOffer, itself: ({ offer }) => digestsItsTerms(offer) },
     rejected: 'names-no-subject',
   }),
   listOffers: clientOperation(ownerAssociationOffersListContract, {
@@ -176,17 +195,18 @@ export const ownerOperations = {
             ({ terms }) => credentialId === undefined || terms.credentialId === credentialId,
           ),
       },
+      itself: ({ offers }) => offers.every(digestsItsTerms),
     },
     rejected: 'names-no-subject',
   }),
   withdrawOffer: clientOperation(ownerAssociationOfferWithdrawContract, {
-    withdrawn: aboutOffer,
+    withdrawn: { ...aboutOffer, itself: offersTermsAs('withdrawn') },
     rejected: 'names-no-subject',
   }),
   inspectOffer: clientOperation(ownerAssociationOfferInspectContract, {
-    offered: 'asks-about-no-subject',
-    none: 'asks-about-no-subject',
-    rejected: 'asks-about-no-subject',
+    offered: { asked: {}, itself: offersTermsAs('pending') },
+    none: noSubject,
+    rejected: noSubject,
   }),
   acceptOffer: clientOperation(ownerAssociationOfferAcceptContract, {
     accepted: {
@@ -194,6 +214,7 @@ export const ownerOperations = {
         offerId: (offerId, output) => output.offerId === offerId,
         termsDigest: 'not-repeated',
       },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),

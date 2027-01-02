@@ -9,7 +9,10 @@ import {
 import { clientOperation } from '../operation.js';
 import { page } from './reasons.js';
 
-const pages = { listed: { asked: page }, 'invalid-request': 'names-no-subject' } as const;
+const pages = {
+  listed: { asked: page, itself: 'states-no-fact-twice' },
+  'invalid-request': 'names-no-subject',
+} as const;
 
 export const booksOperations = {
   listAcquisitions: clientOperation(booksAcquisitionsListContract, pages),
@@ -22,6 +25,7 @@ export const booksOperations = {
             ({ provenance }) => bindingId === undefined || provenance.bindingId === bindingId,
           ),
       },
+      itself: 'states-no-fact-twice',
     },
     'invalid-request': 'names-no-subject',
   }),

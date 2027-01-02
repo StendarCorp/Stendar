@@ -36,6 +36,7 @@ import { adviceWords } from './advised-commands.js';
 import {
   checkedClient,
   describedOperation,
+  offering,
   type DaemonIdentity,
   type FakeDaemon,
 } from './checked-client.js';
@@ -48,6 +49,7 @@ import {
   enrollmentRequestRecord,
 } from './enrollment-answers.js';
 import { failureEnvelope } from './failure-envelope.js';
+import { matching } from '../../../tests/matchers.js';
 import { withoutReplies } from './runtime-refusals.js';
 import { renderResult } from '../src/integration/result-view.js';
 import {
@@ -426,6 +428,7 @@ interface InvokeCall {
   readonly operationId: string;
   readonly input: Readonly<Record<string, unknown>>;
   readonly identity: DaemonIdentity | undefined;
+  readonly requestId: string;
 }
 
 const settledAsAsked = (result: unknown, asset: unknown): unknown => {
@@ -457,16 +460,16 @@ const enrollmentResponses =
 const world = (
   respond: Responder,
   login?: (calls: readonly InvokeCall[]) => Promise<void>,
-  describe?: FakeDaemon['describe'],
+  daemon: Pick<FakeDaemon, 'describe' | 'capabilities'> = {},
 ) => {
   const calls: InvokeCall[] = [];
   const client: CuratedConnection = {
-    client: checkedClient({
-      answer: async (operationId, input, identity) => {
-        calls.push({ operationId, input, identity });
+    ...checkedClient({
+      answer: async (operationId, input, identity, sentAs) => {
+        calls.push({ operationId, input, identity, requestId: sentAs });
         return respond(operationId, input);
       },
-      ...(describe === undefined ? {} : { describe }),
+      ...daemon,
     }),
     capabilities: async () => ({ kind: 'capabilities' }),
     invoke: async () => {
@@ -478,7 +481,6 @@ const world = (
     decisionSignature: () => {
       throw new Error('connections commands never sign a decision');
     },
-    lastRequestId: () => undefined,
     reply: withoutReplies,
     sessionProof: () => {
       throw new Error('connections commands never prove the session');
@@ -625,6 +627,12 @@ const identityOf = (call: InvokeCall | undefined): DaemonIdentity => {
   return call.identity;
 };
 
+const lastSent = ({ calls }: { readonly calls: readonly InvokeCall[] }): string => {
+  const call = calls.at(-1);
+  if (call === undefined) throw new Error('the command sent no request');
+  return call.requestId;
+};
+
 const operationsOf = (calls: readonly InvokeCall[]): readonly string[] =>
   calls.map((call) => call.operationId);
 
@@ -639,6 +647,7 @@ const expectUnread = (
 ): void => {
   expect(operationsOf(scene.calls)).toEqual([expected.operationId]);
   expectOutcomeUnknown(result, {
+    dispatchedRequestId: lastSent(scene),
     ...expected,
     answer: unreadAnswer('MALFORMED_RESPONSE'),
     idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
@@ -1665,7 +1674,7 @@ describe('stendar connections fulfill', () => {
       'connections.enrollment-request.fulfill',
     ]);
     const [read, claim, fulfill] = result.scene.calls;
-    expect(read).toEqual({
+    expect(read).toMatchObject({
       operationId: 'connections.enrollment-request.read',
       input: { requestId },
       identity: undefined,
@@ -1691,7 +1700,10 @@ describe('stendar connections fulfill', () => {
     expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
     expect(result.fds.read).toEqual([]);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE' }),
+      failureEnvelope(
+        { kind: 'command-failed', code: 'CREDENTIAL_REPLACEMENT_UNAVAILABLE' },
+        lastSent(result.scene),
+      ),
     );
     expect(result.stderr).toBe(
       `Credential replacement is unavailable in this beta. Decline the request with: stendar connections decline ${requestId}\n`,
@@ -1709,7 +1721,9 @@ describe('stendar connections fulfill', () => {
 
     expect(result.exitCode).toBe(2);
     expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'unknown' }, lastSent(result.scene)),
+    );
   });
 
   it('reports a visible read that lacks its request as a malformed answer and exits 3 without claiming it', async () => {
@@ -1724,7 +1738,10 @@ describe('stendar connections fulfill', () => {
     expect(result.exitCode).toBe(3);
     expect(operationsOf(result.scene.calls)).toEqual(['connections.enrollment-request.read']);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      failureEnvelope(
+        { kind: 'command-failed', code: 'MALFORMED_RESPONSE' },
+        lastSent(result.scene),
+      ),
     );
   });
 
@@ -1744,12 +1761,38 @@ describe('stendar connections fulfill', () => {
       'connections.enrollment-request.claim',
       'connections.enrollment-request.fulfill',
     ]);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure, lastSent(result.scene)));
     expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('pending');
     expect(result.stderr).toBe(
       `The key was not accepted: credential_rejected. The request stays pending. Retry with: stendar connections fulfill ${requestId} --key-name ${keyName} ${descriptorAdvice}\n`,
     );
   });
+
+  it.each([
+    ['credential_rejected', 'The key was not accepted: credential_rejected.'],
+    [
+      'credential_can_transfer',
+      'This key can move funds out of Coinbase, so Stendar did not connect it.',
+    ],
+    ['settlement_asset_unknown', 'Coinbase showed no USD or USDC account in this portfolio.'],
+  ] as const)(
+    'names the state of a request that ended and advises no retry after a fulfillment failed with %s',
+    async (reason, message) => {
+      const failure = failedFulfillment(reason);
+      const ended = { ...failure, request: { ...failure.request, state: 'withdrawn' } };
+      const result = await runWithDescriptorKey(
+        ['connections', 'fulfill', requestId, '--key-name', keyName],
+        (operationId, values) =>
+          operationId === 'connections.enrollment-request.fulfill'
+            ? ended
+            : replacing('new_connection')(operationId, values),
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(printedField(result.stdout, 'result', 'request', 'state')).toBe('withdrawn');
+      expect(result.stderr).toBe(`${message} The request is now withdrawn.\n`);
+    },
+  );
 
   it('prints the transfer refusal with the view-and-trade retry and the override retry for credential_can_transfer, exits 2, and sends no withdrawal-risk acceptance', async () => {
     const failure = failedFulfillment('credential_can_transfer');
@@ -1763,7 +1806,7 @@ describe('stendar connections fulfill', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.scene.calls[2]?.input).not.toHaveProperty('acceptWithdrawalRisk');
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(failure, lastSent(result.scene)));
     expect(result.stderr).toBe(`${transferRefusalLine(requestId, keyName)}\n`);
   });
 
@@ -1922,6 +1965,7 @@ describe('stendar connections requests and decline', () => {
         operationId: 'connections.enrollment-request.list',
         input: { states: ['pending'], limit: 5, cursor: 'c1' },
         identity: undefined,
+        requestId: lastSent(scene),
       },
     ]);
     expect(printedItems(result.stdout).items[0]).toMatchObject({
@@ -2019,7 +2063,7 @@ describe('stendar connections requests and decline', () => {
       const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
       expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal, lastSent(scene)));
       expect(result.stderr).toBe('');
     },
   );
@@ -2046,19 +2090,20 @@ describe('stendar connections requests and decline', () => {
         throw new Error('an unavailable operation is never asked');
       },
       undefined,
-      describe,
+      { describe },
     );
 
     const result = await run({ argv: ['connections', 'decline', requestId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({
+    expect(JSON.parse(result.stdout)).toEqual({
+      requestId: matching.stringMatching(/^describe-[0-9a-f]{32}$/u),
+      result: {
         kind: 'operation-unavailable',
         operationId: 'connections.enrollment-request.decline',
         ...shown,
-      }),
-    );
+      },
+    });
     expect(result.stderr).toBe('');
     expect(scene.calls).toEqual([]);
   });
@@ -2070,10 +2115,13 @@ describe('stendar connections requests and decline', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({
-        ...declineInvocationRejected,
-        trace: { ...declineTrace, requestId: identityOf(scene.calls[0]).callerRequestId },
-      }),
+      failureEnvelope(
+        {
+          ...declineInvocationRejected,
+          trace: { ...declineTrace, requestId: identityOf(scene.calls[0]).callerRequestId },
+        },
+        lastSent(scene),
+      ),
     );
     expect(result.stderr).toBe('Rejected OPERATION_UNKNOWN.\n');
   });
@@ -3177,6 +3225,7 @@ describe('stendar connections list', () => {
         operationId: 'connections.list',
         input: { limit: 5, cursor: 'c1' },
         identity: undefined,
+        requestId: lastSent(scene),
       },
     ]);
     expect(JSON.parse(result.stdout)).toEqual(page);
@@ -3212,7 +3261,12 @@ describe('stendar connections show', () => {
 
     expect(result.exitCode).toBe(0);
     expect(scene.calls).toEqual([
-      { operationId: 'connections.read', input: { connectionId }, identity: undefined },
+      {
+        operationId: 'connections.read',
+        input: { connectionId },
+        identity: undefined,
+        requestId: lastSent(scene),
+      },
     ]);
     const printed = printedField(result.stdout, 'connection');
     expect(printed).toMatchObject({
@@ -3232,7 +3286,9 @@ describe('stendar connections show', () => {
     const result = await run({ argv: ['connections', 'show', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown' }));
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'unknown' }, lastSent(scene)),
+    );
   });
 
   it('refuses to print a response that carries a secret-shaped field and exits 3', async () => {
@@ -3247,7 +3303,7 @@ describe('stendar connections show', () => {
     expect(result.exitCode).toBe(3);
     expect(result.stdout).not.toContain('leaked-value');
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }, lastSent(scene)),
     );
   });
 
@@ -3314,7 +3370,7 @@ describe('stendar connections refresh', () => {
     const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected, lastSent(scene)));
   });
 
   it('exits 0 or 2 for each refresh kind as connections.observe declares it', async () => {
@@ -3347,7 +3403,7 @@ describe('stendar connections refresh', () => {
       const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
       expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal, lastSent(scene)));
       expect(result.stderr).toBe('');
       expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
     },
@@ -3367,7 +3423,7 @@ describe('stendar connections refresh', () => {
     const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toMatchObject(failureEnvelope(rejection));
+    expect(JSON.parse(result.stdout)).toMatchObject(failureEnvelope(rejection, lastSent(scene)));
     expect(result.stderr).toBe('Rejected INPUT_INVALID.\n');
     expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
   });
@@ -3475,7 +3531,7 @@ describe('stendar connections disconnect', () => {
     const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected, lastSent(scene)));
     expect(result.stderr).toBe('');
   });
 
@@ -3566,7 +3622,7 @@ describe('stendar connections disconnect with outstanding obligations', () => {
     const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
 
     expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(outstanding));
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(outstanding, lastSent(scene)));
     expect(result.stderr).toBe(
       [
         'This connection has open actions. Disconnecting stops automatic reconciliation for them:',
@@ -3792,6 +3848,7 @@ outcomeUnknownCases(
       stdout: result.stdout,
       stderr: result.stderr,
       writeKeys: daemon.writeKeys,
+      dispatchedRequestId: lastSent(result.scene),
     };
   },
   { through: 'the-checked-client', firstRow: 'proves-the-shared-report' },
@@ -3888,6 +3945,7 @@ describe.each(stateChangingConnectionsCommands)(
         expect(operationsOf(calls).filter((operationId) => operationId === write)).toHaveLength(1);
         expect(calls.at(-1)?.operationId).toBe(write);
         expectOutcomeUnknown(result, {
+          dispatchedRequestId: lastSent(result.scene),
           ...told,
           answer,
           operationId: write,
@@ -3923,54 +3981,96 @@ const fulfillingCommands = [
 ];
 
 describe.each(fulfillingCommands)(
-  '$command when the answer is about another request than the one it fulfills',
+  '$command when the answer does not fit the request it fulfills or contradicts itself',
   ({ argv, createdHere }) => {
     const fulfill = 'connections.enrollment-request.fulfill';
     const connected = fulfilled();
     const failed = failedFulfillment('credential_rejected');
 
-    it.each(
-      otherwiseConnected.flatMap(({ part, change }) => [
+    it.each([
+      ...otherwiseConnected.flatMap(({ part, change }) => [
         {
-          part,
-          answer: 'a connection',
+          answer: `a connection with another ${part}`,
           output: { ...connected, connection: { ...connected.connection, ...change } },
         },
         {
-          part,
-          answer: 'a failure',
+          answer: `a failure with another ${part}`,
           output: { ...failed, request: { ...failed.request, ...change } },
         },
       ]),
-    )(
-      'reports $answer with another $part as outcome-unknown after one send, and exits 6',
-      async ({ output }) => {
-        const { scene, ...result } = await runWithDescriptorKey(argv, enrollmentResponses(output));
-
-        const sent = scene.calls.filter(({ operationId }) => operationId === fulfill);
-        expect(sent).toHaveLength(1);
-        expectOutcomeUnknown(result, {
-          answer: unreadAnswer('MALFORMED_RESPONSE'),
-          operationId: fulfill,
-          idempotencyKey: identityOf(sent[0]).idempotencyKey,
-          next: enrollmentRequest(requestId, createdHere),
-          recoverable: true,
-          ...(createdHere ? {} : { requestId }),
-        });
+      {
+        answer: 'a failure that names another reason than its request',
+        output: { ...failed, reason: 'credential_can_transfer' },
       },
-    );
+      {
+        answer: 'a failure with a reason that its request does not record',
+        output: { ...failed, request: { ...failed.request, lastFailureReason: null } },
+      },
+      {
+        answer: 'a failure recorded for another request',
+        output: { ...failed, record: { ...failed.record, recordId: `cer_${'f'.repeat(32)}` } },
+      },
+    ])('reports $answer as outcome-unknown after one send, and exits 6', async ({ output }) => {
+      const { scene, ...result } = await runWithDescriptorKey(argv, enrollmentResponses(output));
+
+      const sent = scene.calls.filter(({ operationId }) => operationId === fulfill);
+      expect(sent).toHaveLength(1);
+      expectOutcomeUnknown(result, {
+        dispatchedRequestId: lastSent(scene),
+        answer: unreadAnswer('MALFORMED_RESPONSE'),
+        operationId: fulfill,
+        idempotencyKey: identityOf(sent[0]).idempotencyKey,
+        next: enrollmentRequest(requestId, createdHere),
+        recoverable: true,
+        ...(createdHere ? {} : { requestId }),
+      });
+    });
   },
 );
+
+describe('stendar connections decline whose answer is lost', () => {
+  it.each([
+    ['offers no recovery', () => offering(['describe', 'invoke'])],
+    [
+      'does not say what it offers',
+      () => {
+        throw transportLostAfterWrite();
+      },
+    ],
+  ])('names no operation-recover when the daemon %s', async (_name, capabilities) => {
+    const scene = world(
+      () => {
+        throw transportLostAfterWrite();
+      },
+      undefined,
+      { capabilities },
+    );
+
+    const result = await run({ argv: ['connections', 'decline', requestId], scene });
+
+    expectOutcomeUnknown(result, {
+      dispatchedRequestId: lastSent(scene),
+      answer: connectionLostAnswer,
+      operationId: 'connections.enrollment-request.decline',
+      idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+      next: checkWith('stendar connections requests'),
+      recoverable: false,
+      requestId,
+    });
+    expect(scene.calls).toHaveLength(1);
+  });
+});
 
 describe('stendar connections with a daemon of another version', () => {
   const nextVersion = enrollmentRequestDeclineContract.contractVersion + 1;
   const declineWith = async (respond: () => unknown) => {
-    const scene = world(respond, undefined, () =>
-      describedOperation('connections.enrollment-request.decline', {
-        contractVersion: nextVersion,
-        contractDigest: 'e'.repeat(64),
-      }),
-    );
+    const scene = world(respond, undefined, {
+      describe: () =>
+        describedOperation('connections.enrollment-request.decline', {
+          contractVersion: nextVersion,
+          contractDigest: 'e'.repeat(64),
+        }),
+    });
     return { ...(await run({ argv: ['connections', 'decline', requestId], scene })), scene };
   };
 
@@ -3978,6 +4078,7 @@ describe('stendar connections with a daemon of another version', () => {
     const result = await declineWith(() => ({ kind: 'declined-by-a-later-build' }));
 
     expectOutcomeUnknown(result, {
+      dispatchedRequestId: lastSent(result.scene),
       answer: unreadAnswer('VERSIONS_DIFFER'),
       explanation: `The daemon has version ${String(nextVersion)} of connections.enrollment-request.decline and this program has version ${String(nextVersion - 1)}, so this program cannot read the answer. Use one Stendar build for both.`,
       operationId: 'connections.enrollment-request.decline',
@@ -4017,6 +4118,7 @@ describe('stendar connections with a daemon of another version', () => {
       const result = await declineWith(respond);
 
       expectOutcomeUnknown(result, {
+        dispatchedRequestId: lastSent(result.scene),
         answer: reported,
         explanation,
         operationId: 'connections.enrollment-request.decline',
@@ -4038,17 +4140,21 @@ describe('stendar connections with a daemon of another version', () => {
             ? { kind: 'requests-of-a-later-build' }
             : Promise.reject(new ClientProtocolError({ status: 200, code, message: 'unreadable' })),
         undefined,
-        () =>
-          describedOperation('connections.enrollment-request.list', {
-            contractVersion: 99,
-            contractDigest: 'e'.repeat(64),
-          }),
+        {
+          describe: () =>
+            describedOperation('connections.enrollment-request.list', {
+              contractVersion: 99,
+              contractDigest: 'e'.repeat(64),
+            }),
+        },
       );
 
       const result = await run({ argv: ['connections', 'requests'], scene });
 
       expect(result.exitCode).toBe(3);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'command-failed', code }));
+      expect(JSON.parse(result.stdout)).toEqual(
+        failureEnvelope({ kind: 'command-failed', code }, lastSent(scene)),
+      );
       expect(result.stderr).toMatch(
         /The daemon has version 99 of connections\.enrollment-request\.list and this program has version \d+.*Use one Stendar build for both\./u,
       );
@@ -4061,7 +4167,7 @@ describe('stendar connections with a daemon of another version', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(
-      failureEnvelope({ kind: 'rejected', reason: 'not_pending' }),
+      failureEnvelope({ kind: 'rejected', reason: 'not_pending' }, lastSent(result.scene)),
     );
     expect(result.scene.calls).toHaveLength(1);
   });
@@ -4119,7 +4225,7 @@ describe('stendar connections decline through the decline operation', () => {
 
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(
-        failureEnvelope({ kind: 'rejected', reason: 'not_pending' }),
+        failureEnvelope({ kind: 'rejected', reason: 'not_pending' }, lastSent(scene)),
       );
       expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
       expect(dispatch.declineSubmissions()).toEqual([
@@ -4188,13 +4294,16 @@ describe('stendar connections decline through the decline operation', () => {
         expect(operationsOf(scene.calls)).toEqual([declineOperationId]);
         expect(dispatch.declineSubmissions()).toEqual([submittedBy(scene.calls[0])]);
         expect(JSON.parse(result.stdout)).toEqual(
-          failureEnvelope({
-            kind: 'outcome-unknown',
-            code: 'DISCLOSURE_FAILED',
-            operationId: declineOperationId,
-            idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
-            requestId: asked.requestId,
-          }),
+          failureEnvelope(
+            {
+              kind: 'outcome-unknown',
+              code: 'DISCLOSURE_FAILED',
+              operationId: declineOperationId,
+              idempotencyKey: identityOf(scene.calls[0]).idempotencyKey,
+              requestId: asked.requestId,
+            },
+            lastSent(scene),
+          ),
         );
         expect(result.stderr).toMatch(
           /The daemon withheld its answer\. See why with: stendar diagnostics show \S+\. /u,
@@ -4235,13 +4344,16 @@ describe('stendar connections decline through the decline operation', () => {
       expect(result.exitCode).toBe(6);
       const idempotencyKey = identityOf(scene.calls[0]).idempotencyKey;
       expect(JSON.parse(result.stdout)).toEqual(
-        failureEnvelope({
-          kind: 'outcome-unknown',
-          code: connectionLostAnswer.code,
-          operationId: declineOperationId,
-          idempotencyKey,
-          requestId: asked.requestId,
-        }),
+        failureEnvelope(
+          {
+            kind: 'outcome-unknown',
+            code: connectionLostAnswer.code,
+            operationId: declineOperationId,
+            idempotencyKey,
+            requestId: asked.requestId,
+          },
+          lastSent(scene),
+        ),
       );
       expect(result.stderr).toContain(
         lostAnswerStatement(connectionLostAnswer, declineOperationId),

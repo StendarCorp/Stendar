@@ -1,6 +1,10 @@
 import {
   agentCardApprovalsListContract,
   agentCardApprovalsSetContract,
+  beginsOneProposalDecision,
+  digestsItsMaterial,
+  statesOneProposalDecision,
+  statesOneRevocation,
   approvalSettingsReadContract,
   approvalSettingsSetContract,
   cardApprovalCapReadContract,
@@ -29,7 +33,7 @@ import {
 import type { AgentCardApprovals } from '@stendar/control/authority/approval-settings';
 import { type Asked, clientOperation } from '../operation.js';
 import { isOneOf, sameInstant, sameItems, sameValue } from './comparisons.js';
-import { page, signedInSession } from './reasons.js';
+import { noSubject, page, signedInSession } from './reasons.js';
 
 interface NamedAction {
   readonly actionId: string;
@@ -64,17 +68,25 @@ const undecided = {
   clock_uncertain: 'names-no-subject',
 } as const;
 
-const approval = { asked: { ...approves, actionId: sameAction } } as const;
-const unnamedApproval = { asked: { ...approves, actionId: 'not-repeated' } } as const;
+const approval = {
+  asked: { ...approves, actionId: sameAction },
+  itself: 'states-no-fact-twice',
+} as const;
+const unnamedApproval = {
+  asked: { ...approves, actionId: 'not-repeated' },
+  itself: 'states-no-fact-twice',
+} as const;
 const unnamedDecline = {
   asked: { ...decides, actionId: 'not-repeated', outcome: 'not-repeated' },
+  itself: 'states-no-fact-twice',
 } as const;
 
 const routes = {
   asked: { actionId: sameAction, expectedActionVersion: 'guards-the-change' },
+  itself: 'states-no-fact-twice',
 } as const;
 
-const showsCard = { asked: { actionId: sameCardAction } };
+const showsCard = { asked: { actionId: sameCardAction }, itself: 'states-no-fact-twice' } as const;
 
 const answersCard = {
   actionId: sameCardAction,
@@ -84,18 +96,22 @@ const answersCard = {
   host: 'not-repeated',
 } as const;
 
-const cardUndecided = { asked: { ...answersCard, answer: 'not-repeated' } } as const;
+const cardUndecided = {
+  asked: { ...answersCard, answer: 'not-repeated' },
+  itself: 'states-no-fact-twice',
+} as const;
 
 export const proposalOperations = {
   listAssignments: clientOperation(proposalAssignmentsListContract, {
-    listed: { asked: page },
+    listed: { asked: page, itself: ({ proposals }) => proposals.every(digestsItsMaterial) },
     'invalid-request': 'names-no-subject',
   }),
   begin: clientOperation(proposalDecisionBeginContract, {
     begun: {
       asked: { ...begins, actionId: (actionId, { prompt }) => prompt.requestId === actionId },
+      itself: beginsOneProposalDecision,
     },
-    action_stale: { asked: { ...begins, actionId: sameAction } },
+    action_stale: { asked: { ...begins, actionId: sameAction }, itself: 'states-no-fact-twice' },
     unknown: 'names-no-subject',
     forbidden: 'names-no-subject',
     authentication_required: 'names-no-subject',
@@ -108,7 +124,7 @@ export const proposalOperations = {
   }),
   approve: clientOperation(proposalDecisionApproveContract, {
     ...undecided,
-    decided: approval,
+    decided: { ...approval, itself: statesOneProposalDecision },
     action_stale: approval,
     policy_denied: unnamedApproval,
     emergency_stop: unnamedApproval,
@@ -121,8 +137,12 @@ export const proposalOperations = {
         actionId: sameAction,
         outcome: (outcome, decided) => decided.outcome === outcome,
       },
+      itself: statesOneProposalDecision,
     },
-    action_stale: { asked: { ...decides, actionId: sameAction, outcome: 'not-repeated' } },
+    action_stale: {
+      asked: { ...decides, actionId: sameAction, outcome: 'not-repeated' },
+      itself: 'states-no-fact-twice',
+    },
     policy_denied: unnamedDecline,
     emergency_stop: unnamedDecline,
   }),
@@ -136,7 +156,10 @@ export const proposalOperations = {
     emergency_stop: 'names-no-subject',
   }),
   readCard: clientOperation(proposalCardReadContract, {
-    asking: showsCard,
+    asking: {
+      asked: { actionId: sameCardAction },
+      itself: ({ card }) => digestsItsMaterial(card),
+    },
     not_asking: showsCard,
     unknown: 'names-no-subject',
   }),
@@ -147,6 +170,7 @@ export const proposalOperations = {
         answer: (answer, { outcome }) =>
           outcome === (answer === 'approve' ? 'approved_once' : 'rejected'),
       },
+      itself: ({ outcome, action: { state } }) => statesOneProposalDecision({ outcome, state }),
     },
     above_cap: cardUndecided,
     not_asking: cardUndecided,
@@ -182,13 +206,17 @@ const revokesGrant = {
     id: (id: string, output: { readonly id: string }) => output.id === id,
     expectedVersion: 'guards-the-change',
   },
+  itself: statesOneRevocation,
 } as const;
 
 interface Parity {
   readonly setting: { readonly enabled: boolean };
 }
 
-const currentParity = { asked: { expectedVersion: 'guards-the-change' } } as const;
+const currentParity = {
+  asked: { expectedVersion: 'guards-the-change' },
+  itself: 'states-no-fact-twice',
+} as const;
 
 const parityIsOff = { ...currentParity, itself: ({ setting }: Parity) => !setting.enabled };
 
@@ -198,11 +226,12 @@ const currentControls = {
     document: 'answered-with-the-current-value',
     expectedVersion: 'guards-the-change',
   },
+  itself: 'states-no-fact-twice',
 } as const;
 
 export const settingsOperations = {
   readApprovals: clientOperation(approvalSettingsReadContract, {
-    settings: 'asks-about-no-subject',
+    settings: noSubject,
   }),
   setApproval: clientOperation(approvalSettingsSetContract, {
     set: {
@@ -211,6 +240,7 @@ export const settingsOperations = {
         value: (value, { setting }) => sameValue(setting.value, value),
         expectedVersion: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     version_conflict: {
       asked: {
@@ -218,19 +248,22 @@ export const settingsOperations = {
         value: 'answered-with-the-current-value',
         expectedVersion: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     invalid_key: 'names-no-subject',
   }),
-  readCardCap: clientOperation(cardApprovalCapReadContract, { cap: 'asks-about-no-subject' }),
+  readCardCap: clientOperation(cardApprovalCapReadContract, { cap: noSubject }),
   setCardCap: clientOperation(cardApprovalCapSetContract, {
     set: {
       asked: {
         cap: (cap, { setting }) => setting.kind === 'set' && sameValue(setting.cap, cap),
         expectedVersion: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     version_conflict: {
       asked: { cap: 'answered-with-the-current-value', expectedVersion: 'guards-the-change' },
+      itself: 'states-no-fact-twice',
     },
   }),
   listAgentCards: clientOperation(agentCardApprovalsListContract, {
@@ -242,6 +275,7 @@ export const settingsOperations = {
             [...agents, ...expired].map(({ credentialId }) => credentialId),
           ),
       },
+      itself: 'states-no-fact-twice',
     },
   }),
   setAgentCard: clientOperation(agentCardApprovalsSetContract, {
@@ -252,6 +286,7 @@ export const settingsOperations = {
         expectedVersion: 'guards-the-change',
         carriedFrom: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     version_conflict: {
       asked: {
@@ -260,6 +295,7 @@ export const settingsOperations = {
         expectedVersion: 'guards-the-change',
         carriedFrom: 'guards-the-change',
       },
+      itself: 'states-no-fact-twice',
     },
     unknown_credential: 'names-no-subject',
     not_eligible: 'names-no-subject',
@@ -272,11 +308,12 @@ export const settingsOperations = {
       asked: {
         revision: (asked, { revision }) => asked === undefined || revision === asked,
       },
+      itself: 'states-no-fact-twice',
     },
     unknown: 'names-no-subject',
   }),
   listStandingAuthorizations: clientOperation(standingAuthorizationListContract, {
-    listed: { asked: page },
+    listed: { asked: page, itself: 'states-no-fact-twice' },
     clock_uncertain: 'names-no-subject',
     'invalid-request': 'names-no-subject',
   }),
@@ -287,7 +324,7 @@ export const settingsOperations = {
     unknown: 'names-no-subject',
   }),
   readValuation: clientOperation(valuationSettingsReadContract, {
-    setting: 'asks-about-no-subject',
+    setting: noSubject,
   }),
   disableParity: clientOperation(valuationParityDisableContract, {
     disabled: parityIsOff,
@@ -303,6 +340,7 @@ export const settingsOperations = {
             controls.map(({ bindingId }) => bindingId),
           ),
       },
+      itself: 'states-no-fact-twice',
     },
   }),
   narrowControls: clientOperation(capabilityControlsNarrowContract, {
@@ -316,6 +354,7 @@ export const settingsOperations = {
           ),
         expectedVersion: (expected, { version }) => version === expected + 1,
       },
+      itself: 'states-no-fact-twice',
     },
     version_conflict: currentControls,
     not_narrower: currentControls,

@@ -1,10 +1,10 @@
+import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { z } from 'zod';
 import type { AnyClientOperation } from '../../src/operation.js';
-import { replaceAt, sampleAnswers, sampleEachAsked } from './samples.js';
+import { agreeing, type Fields, FieldsSchema, withFields } from './agreeing-answers.js';
+import { sampleAnswers, sampleEachAsked } from './samples.js';
 
-export type Fields = Readonly<Record<string, unknown>>;
-
-const FieldsSchema = z.record(z.string(), z.unknown());
+export type { Fields } from './agreeing-answers.js';
 
 type Pairing = (asked: Fields) => Fields | undefined;
 
@@ -69,8 +69,6 @@ const planned: Pairing = (asked) => {
     'preview.priceBoundMargin': price === undefined ? '0.5' : null,
     'preview.display.requestedQuoteNotional': amount ?? null,
     'preview.completion': asked['completion'] ?? { kind: 'exact', quantity },
-    readiness: [],
-    'preview.readiness': [],
   };
 };
 
@@ -97,6 +95,21 @@ const cardApprovals: Pairing = (asked) => {
     'setting.approvals': { kind, cap, endsAt: endsAt ?? ends[named(length)] },
   };
 };
+
+const offeredTerms = (expiresAt: unknown): Fields => ({
+  revision: 2,
+  ownerId: 'same-subject',
+  ownerAuthorityEpoch: 1,
+  credentialId: credential,
+  agentId: 'same-subject',
+  credentialScopes: ['same-subject'],
+  credentialExpiresAt: instant,
+  access: 'unrestricted',
+  expiresAt,
+  ownerView: ['same-subject'],
+  agentDisplayName: 'same-subject',
+  credentialIssuedAt: 'same-subject',
+});
 
 const pairings: Readonly<Record<string, Pairing>> = {
   'action.propose accepted': () => ({ 'record.recordId': identifier('act') }),
@@ -138,7 +151,7 @@ const pairings: Readonly<Record<string, Pairing>> = {
     'request.label': asked['label'] ?? null,
     'request.targetConnectionId': asked['targetConnectionId'] ?? null,
     'request.createdAt': instant,
-    'request.expiresAtMilliseconds': Date.parse(instant) + 1,
+    'request.expiresAt': '2026-12-24T01:00:00.001Z',
   }),
   'connections.enrollment-request.decline accepted': () => ({
     ...inRequest,
@@ -167,16 +180,21 @@ const pairings: Readonly<Record<string, Pairing>> = {
       ? { 'credentials.0.osAccount': osAccount ?? undefined }
       : undefined;
   },
-  'identity.owner.association.create created': () => ({
+  'identity.owner.association.create created': ({ expiresAt, scopes }) => ({
     'association.credentialId': credential,
+    'association.expiresAt': expiresAt,
+    'association.scopes': scopes,
   }),
   'identity.owner.association.offer.create offered': ({ expiresAt }) => ({
-    'offer.terms.credentialId': credential,
-    'offer.terms.expiresAt': expiresAt,
+    'offer.terms': offeredTerms(expiresAt),
   }),
   'identity.owner.association.offer.preview previewed': ({ expiresAt }) => ({
     'terms.credentialId': credential,
     'terms.expiresAt': expiresAt,
+  }),
+  'identity.owner.association.restrict restricted': ({ expiresAt, scopes }) => ({
+    ...(expiresAt === undefined ? {} : { 'association.expiresAt': expiresAt }),
+    ...(scopes === undefined ? {} : { 'association.scopes': scopes }),
   }),
   'identity.owner.association.offers.list listed': () => ({
     'offers.0.terms.credentialId': credential,
@@ -186,16 +204,13 @@ const pairings: Readonly<Record<string, Pairing>> = {
   }),
 };
 
-const withFields = (value: unknown, fields: Fields): unknown =>
-  Object.entries(fields).reduce(
-    (current, [path, field]) => replaceAt(current, path.split('.'), () => field),
-    value,
-  );
-
 const traded = { baseAsset: 'BTC', bindingId: binding };
-const askedInstead: Readonly<Record<string, Fields>> = {
-  'exchange.plan': traded,
-  'exchange.quote.read': traded,
+const askedInstead: Readonly<Record<string, (asked: Fields) => Fields>> = {
+  'exchange.plan': () => traded,
+  'exchange.quote.read': () => traded,
+  'identity.owner.association.offer.create': ({ expiresAt }) => ({
+    termsDigest: canonicalJsonSha256(offeredTerms(expiresAt)),
+  }),
 };
 
 const minted: ReadonlySet<string> = new Set(['idempotencyKey', 'callerRequestId']);
@@ -212,7 +227,7 @@ export const askedVariants = ({ contract }: AnyClientOperation): readonly Fields
     Object.fromEntries(
       Object.entries({
         ...FieldsSchema.parse(sample),
-        ...askedInstead[contract.operationId],
+        ...askedInstead[contract.operationId]?.(FieldsSchema.parse(sample)),
       }).filter(([name]) => !minted.has(name)),
     ),
   );
@@ -225,12 +240,19 @@ export interface SampledPair {
 }
 
 export const sampledPairs = (operation: AnyClientOperation): readonly SampledPair[] =>
-  sampleAnswers(operation.contract.output).flatMap(({ kind = 'answer', output }) => {
+  sampleAnswers(operation.contract.output).flatMap(({ kind = 'answer', forms }) => {
     const name = `${operation.contract.operationId} ${kind}`;
-    return askedVariants(operation).flatMap((asked) => {
-      const fields = (pairings[name] ?? (() => ({})))(asked);
-      return fields === undefined
-        ? []
-        : [{ name, kind, asked, answer: withFields(output, fields) }];
-    });
+    return askedVariants(operation)
+      .flatMap((asked) => {
+        const fields = (pairings[name] ?? (() => ({})))(asked);
+        return fields === undefined ? [] : [{ asked, fields }];
+      })
+      .flatMap(({ asked, fields }, variant) =>
+        (variant === 0 ? forms : forms.slice(0, 1)).map((form) => ({
+          name,
+          kind,
+          asked,
+          answer: agreeing(name, withFields(form, fields)),
+        })),
+      );
   });

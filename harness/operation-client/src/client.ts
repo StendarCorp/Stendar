@@ -27,6 +27,7 @@ import type {
   ReadContract,
 } from './operation.js';
 import { clientOperationFor } from './operations/index.js';
+import { offersRecovery } from './recovery.js';
 import type {
   ChangeResult,
   ReadResult,
@@ -169,14 +170,18 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
   const { wireFor, descriptions, sending } = ports;
   const sent = createSentChanges();
   let known: ReturnType<OperationDescriptions['of']> | undefined;
-  let facilities: Capabilities['facilities'] | undefined;
+  let published: Capabilities | undefined;
+  let recoveryOffered = false;
 
-  const recoversByKey = (operation: AnyClientOperation | undefined, lookup: Lookup): boolean =>
-    operation !== undefined &&
-    recoversByIdempotencyKey(operation.contract.lifecycle) &&
-    lookup.kind === 'found' &&
-    lookup.described.recovery === 'by-key' &&
-    (facilities === undefined || facilities.includes('recover'));
+  const readCapabilities = async (): Promise<Capabilities> => {
+    published = await wireFor({
+      method: 'client.capabilities.read',
+      body: {},
+      requestId: mint('capabilities'),
+    }).capabilities();
+    known = descriptions?.of(published.catalogRevision);
+    return published;
+  };
 
   const found = async (operationId: string, afresh: boolean): Promise<Lookup> => {
     const requestId = mint('describe');
@@ -193,6 +198,24 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
     }
     return lookup;
   };
+
+  const foundForChange = async (
+    operationId: string,
+    operation: AnyClientOperation | undefined,
+    afresh: boolean,
+  ): Promise<Lookup> => {
+    if (operation?.alwaysSent === false && recoversByIdempotencyKey(operation.contract.lifecycle)) {
+      recoveryOffered = await offersRecovery(async () => published ?? readCapabilities());
+    }
+    return found(operationId, afresh);
+  };
+
+  const recoversByKey = (operation: AnyClientOperation | undefined, lookup: Lookup): boolean =>
+    recoveryOffered &&
+    operation !== undefined &&
+    recoversByIdempotencyKey(operation.contract.lifecycle) &&
+    lookup.kind === 'found' &&
+    lookup.described.recovery === 'by-key';
 
   const exchange = async (
     { operationId, effect, operation, envelope, asking }: Call,
@@ -325,7 +348,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
           operation,
           envelope: durableEnvelope(contract, asked, identity),
         },
-        () => found(operationId, alwaysSent),
+        () => foundForChange(operationId, operation, alwaysSent),
         identity.idempotencyKey,
         (answer) => {
           const accepted = operation.accept(asked, answer);
@@ -337,16 +360,7 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
     },
     liveness: async () =>
       wireFor({ method: 'client.liveness', body: {}, requestId: mint('live') }).liveness(),
-    capabilities: async () => {
-      const capabilities = await wireFor({
-        method: 'client.capabilities.read',
-        body: {},
-        requestId: mint('capabilities'),
-      }).capabilities();
-      known = descriptions?.of(capabilities.catalogRevision);
-      ({ facilities } = capabilities);
-      return capabilities;
-    },
+    capabilities: readCapabilities,
     describe: async (operationId) => {
       const lookup = await found(operationId, false);
       if (lookup.kind === 'stopped') return lookup.result;
@@ -416,8 +430,9 @@ export const createOperationClient = (ports: OperationClientPorts): OperationCli
       invoke: async (asking, input, identity) => {
         const { operationId } = asking;
         const operation = clientOperationFor(operationId);
-        const lookup = await found(
+        const lookup = await foundForChange(
           operationId,
+          operation,
           operation?.alwaysSent === true || mismatchWith(operation, asking) !== undefined,
         );
         const readsOnly =

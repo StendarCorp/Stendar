@@ -498,7 +498,7 @@ const answers = (operationId: string, input: unknown): unknown => {
 const operations: string[] = [];
 
 const connection: CuratedConnection & MessagingConnection = {
-  client: checkedClient({
+  ...checkedClient({
     answer: (operationId, input) => {
       operations.push(operationId);
       return answers(operationId, input);
@@ -519,7 +519,6 @@ const connection: CuratedConnection & MessagingConnection = {
     challenge: 'Y2hhbGxlbmdl',
   }),
   decisionSignature: () => 'decision-signature',
-  lastRequestId: () => undefined,
   reply: withoutReplies,
   sessionProof: (methodId, _payload, proofRequestId) => ({
     runtimeInstanceId: 'runtime-1',

@@ -68,6 +68,7 @@ import { phonePageSettings } from './phone-page-check.js';
 import {
   beginHumanAuthentication,
   changedOperation,
+  recoveryOfferedFor,
   completeHumanAuthentication,
   generatedRequestId,
   integrationExitCodes,
@@ -602,7 +603,23 @@ export const connectCuratedRuntime = (
         void outcome.then(sent.settled);
       },
     });
+    const capabilities = () =>
+      openInstallationClient(
+        endpoint,
+        humanSessionCredential({
+          key,
+          runtimeInstanceId: session.runtimeInstanceId,
+          sessionId: session.sessionId,
+          method: 'client.capabilities.read',
+          body: {},
+          requestId: `capabilities-${randomBytes(12).toString('hex')}`,
+        }),
+      ).capabilities();
     const reply: CuratedConnection['reply'] = async (operationId, input = {}, identity) => {
+      const recoveryOffered = await recoveryOfferedFor(
+        { operationId, idempotencyKey: identity?.idempotencyKey },
+        capabilities,
+      );
       const describeRequestId = `describe-${randomBytes(12).toString('hex')}`;
       lastRequestId = describeRequestId;
       const described = await lookingUp(() =>
@@ -633,7 +650,12 @@ export const connectCuratedRuntime = (
               idempotencyKey: identity.idempotencyKey,
             }),
       };
-      const changed = changedOperation(operationId, described, identity?.idempotencyKey);
+      const changed = changedOperation(
+        operationId,
+        described,
+        identity?.idempotencyKey,
+        recoveryOffered,
+      );
       const sent = changed === undefined ? undefined : beginReportedChange(changed, requestId);
       return openInstallationClient(
         endpoint,
@@ -727,18 +749,7 @@ export const connectCuratedRuntime = (
       },
       lastRequestId: () => lastRequestId,
       client,
-      capabilities: () =>
-        openInstallationClient(
-          endpoint,
-          humanSessionCredential({
-            key,
-            runtimeInstanceId: session.runtimeInstanceId,
-            sessionId: session.sessionId,
-            method: 'client.capabilities.read',
-            body: {},
-            requestId: `capabilities-${randomBytes(12).toString('hex')}`,
-          }),
-        ).capabilities(),
+      capabilities,
       invoke,
       reply,
       wait: async ({ recordType, recordId, lastObservedVersion, durationMs }) => {

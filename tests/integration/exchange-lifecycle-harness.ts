@@ -8,6 +8,7 @@ import { Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import { readStoredRecords } from '../../apps/local-runtime/tests/fixtures/redesign/stored-records.ts';
+import { fitting } from './fitting-answers.ts';
 import { withoutAiClientMarkers } from '../../interfaces/cli/src/integration/index.ts';
 import type { ClientProtocolCredential } from '@stendar/client-protocol';
 import {
@@ -631,13 +632,14 @@ export const invokeOperation = async (
     ...(envelope.requestId === undefined ? {} : { requestId: envelope.requestId }),
     ...(envelope.idempotencyKey === undefined ? {} : { idempotencyKey: envelope.idempotencyKey }),
   };
-  return authedClient(
+  const result = await authedClient(
     daemon,
     privateKey,
     session,
     Buffer.from(JSON.stringify(invocation)),
     requestId,
   ).invoke(invocation);
+  return fitting(operationId, input, result);
 };
 
 export const enrollThroughDescriptor = async (
@@ -752,7 +754,7 @@ export const invokeSecret = async (
     ...(envelope.requestId === undefined ? {} : { requestId: envelope.requestId }),
     ...(envelope.idempotencyKey === undefined ? {} : { idempotencyKey: envelope.idempotencyKey }),
   };
-  return client.invoke(invocation);
+  return fitting(operationId, input, await client.invoke(invocation));
 };
 
 type ScopedOperations = Awaited<

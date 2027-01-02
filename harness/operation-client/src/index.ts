@@ -21,6 +21,7 @@ export type {
   OutputOf,
   ReadContract,
 } from './operation.js';
+export { offersRecovery } from './recovery.js';
 export type {
   AnswerFault,
   Answered,

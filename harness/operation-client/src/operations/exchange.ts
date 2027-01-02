@@ -3,6 +3,7 @@ import { exchangeInstrumentId, type ExchangePreviewV2 } from '@stendar/feature-e
 import {
   exchangePlanContract,
   exchangeQuoteReadContract,
+  plansWithItsPreview,
 } from '@stendar/feature-exchange/assembly';
 import { clientOperation } from '../operation.js';
 import { sameValue } from './comparisons.js';
@@ -70,7 +71,7 @@ export const exchangeOperations = {
         timeInForce: 'not-repeated',
         validityMilliseconds: 'counts-from-the-daemon-clock',
       },
-      itself: ({ validUntil, preview }) => preview.validUntil === validUntil,
+      itself: plansWithItsPreview,
     },
     blocked: {
       asked: {
@@ -90,6 +91,7 @@ export const exchangeOperations = {
         timeInForce: 'not-repeated',
         validityMilliseconds: 'not-repeated',
       },
+      itself: 'states-no-fact-twice',
     },
     clock_uncertain: 'names-no-subject',
   }),
@@ -101,6 +103,7 @@ export const exchangeOperations = {
         baseAsset: quotesPair,
         quoteAsset: quotesPair,
       },
+      itself: 'states-no-fact-twice',
     },
     blocked: {
       asked: {
@@ -109,6 +112,7 @@ export const exchangeOperations = {
         baseAsset: 'not-repeated',
         quoteAsset: 'not-repeated',
       },
+      itself: 'states-no-fact-twice',
     },
   }),
 } as const;

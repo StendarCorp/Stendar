@@ -2616,6 +2616,38 @@ describe('client protocol integration commands', () => {
     expect(result.err).toContain('MALFORMED_RESPONSE');
   });
 
+  it.each([
+    ['names operation-recover when the daemon offers recovery', ['describe', 'invoke', 'recover']],
+    ['names no operation-recover when the daemon offers none', ['describe', 'invoke']],
+  ] as const)(
+    'a generic invoke whose answer is lost %s, and exits 6 after one invocation',
+    async (_name, facilities) => {
+      const offered = facilities.some((facility) => facility === 'recover');
+      const result = await runAgainstRecordingFixture({
+        argv: invokeArgv({
+          operationId: 'action.cancel',
+          inputText: '{}',
+          extra: ['--idempotency-key', 'idem_cancel'],
+        }),
+        secret: `${token}\n`,
+        human: false,
+        overrides: {
+          facilities,
+          describe: (operationId) => publishedOperation(operationId),
+          invoke: async () => {
+            throw new Error('fixture command failure');
+          },
+        },
+      });
+
+      expect(result.code, result.err).toBe(6);
+      expect(result.invoked).toHaveLength(1);
+      expect(result.err.includes('stendar operation-recover action.cancel idem_cancel')).toBe(
+        offered,
+      );
+    },
+  );
+
   const stopOperation = 'authority.emergency.stop';
   const stopList =
     'Check with stendar query authority.emergency.list --contract-version <version> --contract-digest <contract-digest>, with the values that stendar describe authority.emergency.list prints, or log in with stendar emergency list.';
@@ -3498,6 +3530,14 @@ describe('curated invocations whose answer fails after the handler may have run'
         operation: 'a mutation operation with idempotency-binding recovery',
         artifact: { name: 'fixture', stateEffect: { kind: 'mutation' }, lifecycle: recoverable },
         recoverable: true,
+      },
+      {
+        ...row,
+        listener: { ...row.listener, facilities: ['describe', 'invoke', 'ceremony'] as const },
+        operation:
+          'a mutation operation with idempotency-binding recovery that the daemon does not offer',
+        artifact: { name: 'fixture', stateEffect: { kind: 'mutation' }, lifecycle: recoverable },
+        recoverable: false,
       },
       {
         ...row,

@@ -575,7 +575,7 @@ const QUERY_DESCRIPTION = [
   'Common kinds: action.read, action.list, connections.list, exchange.quote.read, authority.control-change.read, connections.enrollment-request.read, authority.standing-authorization.list, authority.policy.read, authority.emergency.list, books.orders.list, books.fills.list, audit.read, audit.verify, and doctor.read.',
   "For a pair's current price, query exchange.quote.read with bindingId set to a connections.list entry's connectionId, that entry's accountId, and the pair's baseAsset and quoteAsset: it returns the venue's bid and ask.",
   'With wait, it first waits up to the runtime maximum for one durable record to change after lastObservedVersion, then reads.',
-  "With recover, it checks a call whose answer was lost: pass that call's operation ID as kind and its idempotencyKey, and the result is record-recovered with the record to follow, or not-found-yet.",
+  "With recover, it runs the check that a lost call's next names: pass that call's operation ID as kind and its idempotencyKey, and the result is record-recovered with the record to follow, or not-found-yet.",
   'Creates no state.',
   'To keep following a record, call stendar_query again with continuation.wait no earlier than continuation.notBefore.',
 ].join(' ');
@@ -777,14 +777,23 @@ const ConnectionRequestInputSchema = variantsWithoutCallerRequestId(
 const ActionCancelInputSchema = withoutCallerRequestId(actionCancelContract);
 const EmergencyStopInputSchema = withoutCallerRequestId(emergencyStopContract);
 
-const KEYED_CALL_SENTENCES = [
-  'Give each new change a new idempotencyKey of your own.',
+const ALWAYS_CHECKED_SENTENCES = [
   'If the answer is lost after the call was sent, the result is outcome lost, and next names the stendar_query check to run.',
 ];
 
-const keyedCallAdvice = (advice: KeyAdvice): readonly string[] => [
-  ...KEYED_CALL_SENTENCES,
-  ...keyAdvice(advice),
+const CHECKED_BY_KEY_SENTENCES = [
+  'If the answer is lost after the call was sent, the result is outcome lost.',
+  'When its next names a stendar_query check, run it.',
+];
+
+const UNCHECKED_SENTENCE =
+  'When its next is null, nothing shows that a repeat is safe, so check its effect before another call.';
+
+const keyedCallAdvice = (call: KeyedCall): readonly string[] => [
+  'Give each new change a new idempotencyKey of your own.',
+  ...(call.check === null ? CHECKED_BY_KEY_SENTENCES : ALWAYS_CHECKED_SENTENCES),
+  ...keyAdvice(call),
+  ...(call.check === null ? [UNCHECKED_SENTENCE] : []),
 ];
 
 const EXCHANGE_PLAN_DESCRIPTION = [
@@ -1211,7 +1220,7 @@ const unknownQueryKind = rejected(
 );
 
 const LOST_WITHOUT_A_CHECK =
-  'The daemon cannot look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.';
+  'Stendar could not confirm that the daemon can look this call up by idempotencyKey, so nothing shows whether a repeat makes a second change. Check its effect before another call.';
 
 const NOT_RECOVERABLE = 'This operation cannot be looked up by idempotencyKey.';
 

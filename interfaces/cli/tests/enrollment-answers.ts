@@ -34,7 +34,7 @@ export const enrollmentRequestRecord = (
   fulfilledConnectionId: null,
   createdAt: '2026-11-07T10:00:00.000Z',
   expiresAt: '2026-11-07T11:00:00.000Z',
-  expiresAtMilliseconds: 1_793_444_400_000,
+  expiresAtMilliseconds: Date.parse('2026-11-07T11:00:00.000Z'),
   updatedAt: '2026-11-07T10:00:00.000Z',
   version: 1,
   ...change,

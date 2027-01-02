@@ -16,9 +16,24 @@ export interface FakeDaemon {
     operationId: string,
     input: Body,
     identity: DaemonIdentity | undefined,
+    requestId: string,
   ) => unknown;
   readonly describe?: (described: Body) => Body;
+  readonly capabilities?: () => Body;
 }
+
+export const offering = (facilities: readonly string[]): Body => ({
+  kind: 'capabilities',
+  selectedMajor: 1,
+  runtimeInstanceId: 'runtime-1',
+  catalogRevision: 'catalog-1',
+  limits: { requestBytes: 1, responseBytes: 1, maximumWaitMs: 1 },
+  facilities,
+  ceremonyMethods: [],
+  operations: [],
+});
+
+const everyFacility = ['describe', 'invoke', 'query', 'recover', 'wait'];
 
 const isBody = (value: unknown): value is Body =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -66,27 +81,47 @@ const identityIn = ({ idempotencyKey, callerRequestId }: Body): DaemonIdentity |
     : undefined;
 
 const answerTo = async (
-  { answer, describe = (described) => described }: FakeDaemon,
+  {
+    answer,
+    describe = (described) => described,
+    capabilities = () => offering(everyFacility),
+  }: FakeDaemon,
   request: ClientProtocolRequest,
 ): Promise<unknown> => {
   if (request.kind === 'describe') return describe(describedOperation(request.operationId));
+  if (request.kind === 'capabilities') return capabilities();
   if (request.kind !== 'invoke') throw new Error(`unexpected ${request.kind} request`);
   const { operation, input, requestId } = request.invocation;
   if (requestId === undefined) throw new Error('the invocation carries no request ID');
   const values = isBody(input) ? input : {};
-  return sentAnswer(requestId, await answer(operation.operationId, values, identityIn(values)));
+  return sentAnswer(
+    requestId,
+    await answer(operation.operationId, values, identityIn(values), requestId),
+  );
 };
 
-export const checkedClient = (daemon: FakeDaemon): OperationClient =>
-  createOperationClient({
-    wireFor: () =>
-      createClientProtocolClient({
-        protocolMajor: 1,
-        transport: {
-          request: async (request) => ({ status: 200, body: await answerTo(daemon, request) }),
-        },
-      }),
-  });
+export interface CheckedClient {
+  readonly client: OperationClient;
+  readonly lastRequestId: () => string | undefined;
+}
+
+export const checkedClient = (daemon: FakeDaemon): CheckedClient => {
+  let lastRequestId: string | undefined;
+  return {
+    client: createOperationClient({
+      wireFor: ({ requestId }) => {
+        lastRequestId = requestId;
+        return createClientProtocolClient({
+          protocolMajor: 1,
+          transport: {
+            request: async (request) => ({ status: 200, body: await answerTo(daemon, request) }),
+          },
+        });
+      },
+    }),
+    lastRequestId: () => lastRequestId,
+  };
+};
 
 export const unusedClient: OperationClient = createOperationClient({
   wireFor: () => {

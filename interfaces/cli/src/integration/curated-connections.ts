@@ -373,25 +373,52 @@ const otherKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetr
     ...inputArguments,
   ]);
 
-const transferRefusalLine = (retry: FulfillmentRetry): string =>
-  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: ${otherKeyCommand(retry)}. To connect this key anyway, run: ${sameKeyCommand(retry)} --accept-withdrawal-risk`;
+type FailedFulfillment = Extract<FulfillmentAnswer['answer']['output'], { kind: 'failed' }>;
 
-const failureLine = (retry: FulfillmentRetry, reason: unknown): string => {
+interface FailureAdvice {
+  readonly cause: string;
+  readonly whilePending: string;
+}
+
+const failureAdvice = (
+  retry: FulfillmentRetry,
+  reason: FailedFulfillment['reason'],
+): FailureAdvice => {
   switch (reason) {
     case 'settlement_asset_unknown':
-      return settlementUnknownLine;
+      return {
+        cause: 'Coinbase showed no USD or USDC account in this portfolio.',
+        whilePending:
+          'Run the command again with --settlement-asset USD or --settlement-asset USDC.',
+      };
     case 'credential_can_transfer':
-      return transferRefusalLine(retry);
-    default:
-      return `The key was not accepted: ${text(reason) ?? 'unknown'}. The request stays pending. Retry with: ${sameKeyCommand(retry)}`;
+      return {
+        cause: 'This key can move funds out of Coinbase, so Stendar did not connect it.',
+        whilePending: `The request stays pending. Connect a view-and-trade key with: ${otherKeyCommand(retry)}. To connect this key anyway, run: ${sameKeyCommand(retry)} --accept-withdrawal-risk`,
+      };
+    case 'account_already_connected':
+    case 'account_binding_mismatch':
+    case 'credential_cannot_view':
+    case 'credential_rejected':
+    case 'provider_unreachable':
+    case 'unsupported_key_algorithm':
+      return {
+        cause: `The key was not accepted: ${reason}.`,
+        whilePending: `The request stays pending. Retry with: ${sameKeyCommand(retry)}`,
+      };
   }
+};
+
+const failureLine = (
+  retry: FulfillmentRetry,
+  { reason, request: { state } }: FailedFulfillment,
+): string => {
+  const { cause, whilePending } = failureAdvice(retry, reason);
+  return `${cause} ${state === 'pending' ? whilePending : `The request is now ${state}.`}`;
 };
 
 const revocationLine =
   'Stendar attempts to remove its copy of the key. Cleanup may still be pending. The key still works at Coinbase until you delete it in your Coinbase Developer Platform settings.';
-
-const settlementUnknownLine =
-  'Coinbase showed no USD or USDC account in this portfolio. Run the command again with --settlement-asset USD or --settlement-asset USDC.';
 
 const keyPrompt = 'Coinbase EC private key: ';
 const keyNamePrompt = 'Coinbase API key name: ';
@@ -861,7 +888,7 @@ const reportFulfillment = (
       }
       break;
     case 'failed':
-      runtime.stderr.write(`${failureLine(retry, result.reason)}\n`);
+      runtime.stderr.write(`${failureLine(retry, result)}\n`);
       break;
     case 'rejected':
       break;

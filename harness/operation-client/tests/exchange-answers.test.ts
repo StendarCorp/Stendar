@@ -11,6 +11,16 @@ const order = {
   timeInForce: 'good_til_cancelled',
 };
 
+const policyReadiness = [
+  { control: { kind: 'standing_authorization' }, result: 'informative' },
+  { control: { kind: 'default_decision' }, result: 'informative' },
+];
+
+const capabilityOf = (bindingId: string) => ({
+  control: { kind: 'capability_control', bindingId, field: 'liveExecutionEnabled' },
+  result: 'pass',
+});
+
 const planFor = (preview: object) => ({
   kind: 'planned',
   planId: `pln_${'a'.repeat(32)}`,
@@ -22,7 +32,7 @@ const planFor = (preview: object) => ({
     ruleName: null,
     control: 'default_decision',
   },
-  readiness: [],
+  readiness: policyReadiness,
   preview: {
     revision: 'exchange-preview.v2',
     instrumentId: 'BTC-USD',
@@ -126,5 +136,36 @@ describe('the plan of an order', () => {
     expect(exchangeOperations.plan.acceptInput(asked, planFor(preview)).kind).toBe(
       'answers-something-else',
     );
+  });
+
+  const [limitOrder] = Object.values(orders);
+  const planAbout = (inPlan: string, inPreview: string) => ({
+    ...planFor({ readiness: [capabilityOf(inPreview)] }),
+    readiness: [capabilityOf(inPlan), ...policyReadiness],
+  });
+  const another = `con_${'2'.repeat(32)}`;
+
+  it('accepts readiness about the requested connection', () => {
+    const plan = planAbout(order.bindingId, order.bindingId);
+    expect(exchangeOperations.plan.acceptInput(limitOrder?.asked, plan).kind).toBe('accepted');
+  });
+
+  it.each([
+    ['the plan', another, order.bindingId],
+    ['the preview', order.bindingId, another],
+    ['both', another, another],
+  ])('refuses readiness of another connection in %s', (_place, inPlan, inPreview) => {
+    const plan = planAbout(inPlan, inPreview);
+    expect(exchangeOperations.plan.acceptInput(limitOrder?.asked, plan).kind).toBe(
+      'answers-something-else',
+    );
+  });
+
+  it('accepts a refusal that names no control', () => {
+    const blocked = {
+      kind: 'blocked',
+      blocker: { code: 'QUOTE_UNAVAILABLE', message: 'The venue gave no quote.' },
+    };
+    expect(exchangeOperations.plan.acceptInput(limitOrder?.asked, blocked).kind).toBe('accepted');
   });
 });

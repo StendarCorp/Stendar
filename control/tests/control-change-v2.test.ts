@@ -75,6 +75,7 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { observeTrustedTime } from '@stendar/control/lifecycle';
+import { agreeing } from './support/agreeing-answers.js';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
@@ -1163,7 +1164,7 @@ describe('authority.control-change.create contract', () => {
     });
   });
 
-  const dispatch = (
+  const dispatch = async (
     target: ReturnType<typeof composition>,
     operationId: string,
     principal: Parameters<ReturnType<typeof composition>['dispatcher']['dispatch']>[0]['principal'],
@@ -1172,7 +1173,7 @@ describe('authority.control-change.create contract', () => {
   ) => {
     const published = target.registry.describe(OperationIdSchema.parse(operationId));
     if (published === undefined) throw new Error(`missing ${operationId}`);
-    return Effect.runPromise(
+    const result = await Effect.runPromise(
       target.dispatcher.dispatch({
         principal,
         operation: OperationReferenceSchema.parse({
@@ -1193,6 +1194,7 @@ describe('authority.control-change.create contract', () => {
         }),
       }),
     );
+    return agreeing(operationId, result);
   };
 
   describe('stored change_policy request', () => {

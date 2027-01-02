@@ -13,7 +13,9 @@ const contract = {
 
 describe('an operation', () => {
   it('releases what the contract read, not what arrived', () => {
-    const operation = clientOperation(contract, { principals: 'asks-about-no-subject' });
+    const operation = clientOperation(contract, {
+      principals: { asked: {}, itself: 'states-no-fact-twice' },
+    });
 
     expect(operation.accept({}, { kind: 'principals', surprise: 'unread' })).toMatchObject({
       kind: 'accepted',
@@ -37,12 +39,22 @@ describe('an operation', () => {
       cause,
     });
   });
+
+  it('turns away a result kind that has no check', () => {
+    const unchecked = clientOperation(contract, {} as never);
+
+    expect(unchecked.accept({}, { kind: 'principals' })).toMatchObject({
+      kind: 'answers-something-else',
+      cause: new TypeError('no check covers the result kind principals'),
+    });
+  });
 });
 
 describe('what a caller asks for', () => {
   const operation = clientOperation(actionProposeContract, {
     accepted: {
       asked: { planId: 'not-repeated', planDigest: 'not-repeated', explanation: 'not-repeated' },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   });
@@ -50,6 +62,14 @@ describe('what a caller asks for', () => {
 
   it('reads the fields with the contract and leaves the minted ones to the client', () => {
     expect(operation.ask({ ...plan, idempotencyKey: 'from-a-caller' })).toEqual(plan);
+  });
+
+  it('adds no minted field to a request that the daemon keeps no record of', () => {
+    const reading = clientOperation(contract, {
+      principals: { asked: {}, itself: 'states-no-fact-twice' },
+    });
+
+    expect(reading.ask({})).toEqual({});
   });
 
   it('refuses fields that the contract does not accept', () => {

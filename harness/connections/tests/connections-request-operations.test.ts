@@ -51,6 +51,7 @@ import {
   recordFixtureOwner,
 } from '../../../control/tests/support/owner-decision.js';
 import { columnsOf } from '../../../control/tests/support/stored-columns.js';
+import { agreeing } from './support/agreeing-answers.js';
 
 const directories: string[] = [];
 const workspaceId = 'default';
@@ -247,7 +248,7 @@ const withHarness = async <A>(
           ),
         });
         let traceNumber = 0;
-        const invoke: Harness['invoke'] = (principal, operationId, input) => {
+        const invoke: Harness['invoke'] = async (principal, operationId, input) => {
           const contract = registry.describe(OperationIdSchema.parse(operationId)) ?? {
             operationId,
             contractVersion: 1,
@@ -256,7 +257,7 @@ const withHarness = async <A>(
             contractDigest: '0'.repeat(64),
           };
           traceNumber += 1;
-          return Effect.runPromise(
+          const result = await Effect.runPromise(
             dispatcher.dispatch({
               principal,
               operation: OperationReferenceSchema.parse({
@@ -277,6 +278,7 @@ const withHarness = async <A>(
               }),
             }),
           );
+          return agreeing(operationId, result);
         };
         return yield* Effect.promise(() =>
           operation({

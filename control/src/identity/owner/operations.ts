@@ -6,7 +6,7 @@ import {
   VerifiedPrincipalContextSchema,
   type NonHumanCredentialPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
-import { CREDENTIAL_ID_PATTERN } from '../../contracts/index.js';
+import { canonicalJsonSha256, CREDENTIAL_ID_PATTERN } from '../../contracts/index.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
@@ -290,6 +290,18 @@ export const ownerAssociationOfferPreviewContract = contractFor({
   access: accessFor('identity.owner.association.offer.previewed', true, 'none'),
   outcomes: { previewed: 'succeeded', rejected: 'refused' },
 });
+
+type OfferView = z.output<typeof AssociationOfferViewSchema>;
+
+export const digestsItsTerms = ({
+  terms,
+  termsDigest,
+}: Pick<OfferView, 'terms' | 'termsDigest'>): boolean => canonicalJsonSha256(terms) === termsDigest;
+
+export const offersTermsAs =
+  (state: OfferView['state']) =>
+  ({ offer }: { readonly offer: OfferView }): boolean =>
+    offer.state === state && digestsItsTerms(offer);
 
 export const ownerAssociationOfferCreateContract = contractFor({
   operationId: OWNER_ASSOCIATION_OFFER_CREATE_OPERATION,

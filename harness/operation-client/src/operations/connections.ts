@@ -11,28 +11,15 @@ import {
   enrollmentRequestListContract,
   enrollmentRequestReadContract,
   enrollmentRequestWithdrawContract,
+  observesItself,
+  recordsOneConnection,
+  recordsOneFailure,
+  recordsOneRequest,
+  statesOneExpiry,
 } from '@stendar/connections/assembly';
 import { clientOperation } from '../operation.js';
 import { isOneOf } from './comparisons.js';
 import { page } from './reasons.js';
-
-interface RecordedRequest {
-  readonly record: { readonly recordId: string };
-  readonly version: { readonly value: number };
-  readonly request: { readonly requestId: string; readonly version: number };
-}
-
-const recordsItsOwnRequest = ({ record, version, request }: RecordedRequest): boolean =>
-  record.recordId === request.requestId && version.value === request.version;
-
-interface RecordedConnection {
-  readonly record: { readonly recordId: string };
-  readonly version: { readonly value: number };
-  readonly connection: { readonly connectionId: string; readonly version: number };
-}
-
-const recordsItsOwnConnection = ({ record, version, connection }: RecordedConnection): boolean =>
-  record.recordId === connection.connectionId && version.value === connection.version;
 
 export const connectionOperations = {
   createRequest: clientOperation(enrollmentRequestCreateContract, {
@@ -48,12 +35,15 @@ export const connectionOperations = {
           validity === undefined ||
           request.expiresAtMilliseconds - Date.parse(request.createdAt) === validity,
       },
-      itself: recordsItsOwnRequest,
+      itself: recordsOneRequest,
     },
     rejected: 'names-no-subject',
   }),
   readRequest: clientOperation(enrollmentRequestReadContract, {
-    visible: { asked: { requestId: (requestId, { request }) => request.requestId === requestId } },
+    visible: {
+      asked: { requestId: (requestId, { request }) => request.requestId === requestId },
+      itself: ({ request }) => statesOneExpiry(request),
+    },
     unknown: 'names-no-subject',
   }),
   listRequests: clientOperation(enrollmentRequestListContract, {
@@ -66,13 +56,14 @@ export const connectionOperations = {
             items.map(({ state }) => state),
           ),
       },
+      itself: ({ items }) => items.every(statesOneExpiry),
     },
     'invalid-request': 'names-no-subject',
   }),
   withdrawRequest: clientOperation(enrollmentRequestWithdrawContract, {
     accepted: {
       asked: { requestId: (requestId, { request }) => request.requestId === requestId },
-      itself: (output) => recordsItsOwnRequest(output) && output.request.state === 'withdrawn',
+      itself: (output) => recordsOneRequest(output) && output.request.state === 'withdrawn',
     },
     rejected: 'names-no-subject',
   }),
@@ -82,11 +73,15 @@ export const connectionOperations = {
         requestId: (requestId, { record, claim }) =>
           record.recordId === requestId && claim.requestId === requestId,
       },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),
   declineRequest: clientOperation(enrollmentRequestDeclineContract, {
-    accepted: { asked: { requestId: acceptsDeclineOf } },
+    accepted: {
+      asked: { requestId: acceptsDeclineOf },
+      itself: ({ request }) => statesOneExpiry(request),
+    },
     rejected: 'names-no-subject',
   }),
   fulfillRequest: clientOperation(enrollmentRequestFulfillContract, {
@@ -101,7 +96,7 @@ export const connectionOperations = {
         acceptWithdrawalRisk: (accepted, { connection }) =>
           accepted === true || !connection.transferOverride,
       },
-      itself: recordsItsOwnConnection,
+      itself: recordsOneConnection,
     },
     failed: {
       asked: {
@@ -113,6 +108,7 @@ export const connectionOperations = {
         confirmedSettlementAsset: 'not-repeated',
         acceptWithdrawalRisk: 'not-repeated',
       },
+      itself: recordsOneFailure,
     },
     rejected: 'names-no-subject',
   }),
@@ -121,16 +117,18 @@ export const connectionOperations = {
       asked: {
         connectionId: (connectionId, { connection }) => connection.connectionId === connectionId,
       },
+      itself: ({ connection }) => observesItself(connection),
     },
     unknown: 'names-no-subject',
   }),
   list: clientOperation(connectionListContract, {
-    listed: { asked: page },
+    listed: { asked: page, itself: ({ items }) => items.every(observesItself) },
     'invalid-request': 'names-no-subject',
   }),
   observe: clientOperation(connectionObserveContract, {
     accepted: {
       asked: { connectionId: (connectionId, { record }) => record.recordId === connectionId },
+      itself: 'states-no-fact-twice',
     },
     rejected: 'names-no-subject',
   }),
@@ -141,7 +139,7 @@ export const connectionOperations = {
         acknowledgeOutstanding: 'not-repeated',
       },
       itself: (output) =>
-        recordsItsOwnConnection(output) && output.connection.state === 'disconnected',
+        recordsOneConnection(output) && output.connection.state === 'disconnected',
     },
     rejected: {
       asked: { connectionId: 'not-repeated', acknowledgeOutstanding: 'guards-the-change' },

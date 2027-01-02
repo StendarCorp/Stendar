@@ -13,6 +13,7 @@ export {
   exchangeOperationScopeSources,
   exchangePlanContract,
   exchangeQuoteReadContract,
+  plansWithItsPreview,
 } from './operations.js';
 export type { ExchangeOperationsDependencies } from './operations.js';
 

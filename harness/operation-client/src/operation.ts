@@ -71,14 +71,13 @@ interface FieldChecks<Contract extends AnyContract, Output> {
   readonly asked: {
     readonly [Name in NamesOf<Asked<Contract>>]: Comparison<Contract, Output, Name> | FieldReason;
   };
-  readonly itself?: (output: Output) => boolean;
+  readonly itself: ((output: Output) => boolean) | 'states-no-fact-twice';
 }
 
 type PlainResultField = 'kind' | 'reason' | 'limit' | 'fieldIssues' | 'clock' | 'retryable';
 
 type KindCheck<Contract extends AnyContract, Output> =
   | FieldChecks<Contract, Output>
-  | ([NamesOf<Asked<Contract>>] extends [never] ? 'asks-about-no-subject' : never)
   | ([Exclude<NamesOf<Output>, PlainResultField>] extends [never] ? 'names-no-subject' : never);
 
 type KindOf<Output> = Output extends { readonly kind: infer Kind extends string } ? Kind : never;
@@ -112,7 +111,7 @@ interface AnyComparison {
 
 interface AnyFieldChecks {
   readonly asked: Readonly<Record<string, AnyComparison['compare'] | string>>;
-  readonly itself?: AnyComparison['agrees'];
+  readonly itself: AnyComparison['agrees'] | string;
 }
 
 type AnyChecks = Readonly<Record<string, AnyFieldChecks | string>>;
@@ -127,7 +126,7 @@ const answersTheRequest = (checks: AnyChecks, asked: unknown, output: unknown): 
   if (typeof check === 'string') return true;
   const fields = FieldsSchema.parse(asked);
   return (
-    (check.itself?.(output) ?? true) &&
+    (typeof check.itself === 'string' || check.itself(output)) &&
     Object.entries(check.asked).every(
       ([name, compare]) => typeof compare === 'string' || compare(fields[name], output, asked),
     )

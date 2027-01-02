@@ -117,6 +117,17 @@ const rejectedOutput = z
   })
   .strict();
 
+export const countsItsRecoveryCodes = ({
+  recoveryCodeSet,
+  recoveryCodeCount: counted,
+}: {
+  readonly recoveryCodeSet: { readonly remainingCodeCount: number } | null;
+  readonly recoveryCodeCount: number | null;
+}): boolean =>
+  recoveryCodeSet === null
+    ? counted === null || counted === 0
+    : counted === recoveryCodeSet.remainingCodeCount;
+
 export const identitySelfReadContract = contractFor(
   IDENTITY_SELF_READ_OPERATION,
   'Read the caller safe principal summary',

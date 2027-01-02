@@ -841,7 +841,6 @@ describe('waiting for a record', () => {
 describe('recovery of a change whose answer was lost', () => {
   const claimLost = async (change: Partial<World>) => {
     const { client, sent, flights } = world({ respond: fails(lost), ...change });
-    await client.capabilities();
     const result = await client.change(operations.connections.claimRequest, { requestId });
     return { result, sent, flights };
   };
@@ -866,6 +865,7 @@ describe('recovery of a change whose answer was lost', () => {
     ],
     ['the daemon describes no readable recovery', { described: describes({}, { stateEffect }) }],
     ['the daemon offers no way to read one', { facilities: ['describe', 'invoke'] }],
+    ['the daemon does not say what it offers', { facilities: new Error('no answer') }],
   ] as const)('is not promised when %s', async (_name, change) => {
     const { result, sent, flights } = await claimLost(change);
 
@@ -874,7 +874,45 @@ describe('recovery of a change whose answer was lost', () => {
       recoverable: false,
       idempotencyKey: sent[0]?.idempotencyKey,
     });
+    expect(sent).toHaveLength(1);
     expect(flights).toMatchObject([{ change: { recoverable: false } }]);
+  });
+
+  const methodsSigned = async (change: (client: OperationClient) => Promise<unknown>) => {
+    const { client, signed } = world({ respond: fails(lost) });
+    await change(client);
+    return signed.map(({ method }) => method);
+  };
+
+  it('is asked about once, before the first change that needs it', async () => {
+    const claim = operations.connections.claimRequest;
+    const methods = await methodsSigned(async (client) => {
+      await client.change(claim, { requestId });
+      await client.change(claim, { requestId: `cer_${'b'.repeat(32)}` });
+    });
+
+    expect(methods).toEqual([
+      'client.capabilities.read',
+      'client.operation.describe',
+      claim.contract.operationId,
+      'client.operation.describe',
+      claim.contract.operationId,
+    ]);
+  });
+
+  it.each([
+    [
+      'an emergency stop',
+      'authority.emergency.stop',
+      (client: OperationClient) => client.change(operations.emergency.stop, everything),
+    ],
+    [
+      'a change without a key',
+      'identity.credential.revoke',
+      (client: OperationClient) => client.change(operations.identity.revokeCredential, credential),
+    ],
+  ])('is never asked about before %s', async (_name, operationId, change) => {
+    expect(await methodsSigned(change)).toEqual(['client.operation.describe', operationId]);
   });
 });
 

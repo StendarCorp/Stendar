@@ -7,19 +7,26 @@ import {
   actionRestartHoldReadContract,
   actionRestartHoldSetContract,
   actionWithdrawContract,
+  statesOneCancellation,
+  statesOneEnd,
+  statesOneWithdrawal,
 } from '@stendar/control/actions/operations';
 import { clientOperation } from '../operation.js';
 import { isOneOf } from './comparisons.js';
-import { page } from './reasons.js';
+import { noSubject, page } from './reasons.js';
 
-const aboutAction = {
-  asked: {
-    actionId: (actionId: string, { action }: { readonly action: { readonly id: string } }) =>
-      action.id === actionId,
-  },
+const askedActions = {
+  actionId: (actionId: string, { action }: { readonly action: { readonly id: string } }) =>
+    action.id === actionId,
 };
 
-const currentHold = { asked: { expectedVersion: 'guards-the-change' } } as const;
+const aboutAction = { asked: askedActions, itself: 'states-no-fact-twice' } as const;
+const aboutCancellation = { asked: askedActions, itself: statesOneCancellation };
+
+const currentHold = {
+  asked: { expectedVersion: 'guards-the-change' },
+  itself: 'states-no-fact-twice',
+} as const;
 
 const holdIs = (held: boolean) => ({
   ...currentHold,
@@ -53,25 +60,26 @@ export const actionOperations = {
             actions.map(({ state }) => state),
           ),
       },
+      itself: 'states-no-fact-twice',
     },
     'invalid-request': 'names-no-subject',
   }),
   cancel: clientOperation(actionCancelContract, {
-    stopped: aboutAction,
-    requested: aboutAction,
-    already_open: aboutAction,
-    terminal: aboutAction,
+    stopped: aboutCancellation,
+    requested: aboutCancellation,
+    already_open: aboutCancellation,
+    terminal: { asked: askedActions, itself: statesOneEnd },
     unknown: 'names-no-subject',
     rejected: 'names-no-subject',
   }),
   withdraw: clientOperation(actionWithdrawContract, {
-    withdrawn: aboutAction,
+    withdrawn: { asked: askedActions, itself: statesOneWithdrawal },
     not_withdrawable: aboutAction,
     unknown: 'names-no-subject',
     rejected: 'names-no-subject',
   }),
   readRestartHold: clientOperation(actionRestartHoldReadContract, {
-    hold: 'asks-about-no-subject',
+    hold: noSubject,
   }),
   setRestartHold: clientOperation(actionRestartHoldSetContract, {
     set: holdIs(true),

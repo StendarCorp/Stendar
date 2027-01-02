@@ -6,6 +6,7 @@ import {
   emergencySelfStopDisableContract,
   emergencySelfStopEnableContract,
   emergencyStopContract,
+  keysItsScope,
 } from '@stendar/control/authority/financial-operations';
 import { clientOperation } from '../operation.js';
 
@@ -14,7 +15,8 @@ const aboutScope = {
     scope: (scope: EmergencyScope, { scopeKey }: { readonly scopeKey: string }) =>
       scopeKey === emergencyScopeKey(scope),
   },
-};
+  itself: 'states-no-fact-twice',
+} as const;
 
 interface SelfStopAnswer {
   readonly setting: {
@@ -32,6 +34,7 @@ const aboutPrincipal = {
       setting.principalId === principalId,
     expectedVersion: 'guards-the-change',
   },
+  itself: 'states-no-fact-twice',
 } as const;
 
 const selfStopAnswers = (enabled: boolean) =>
@@ -64,7 +67,9 @@ export const emergencyOperations = {
     unknown: 'names-no-subject',
     rejected: 'names-no-subject',
   }),
-  list: clientOperation(emergencyListContract, { emergency: 'asks-about-no-subject' }),
+  list: clientOperation(emergencyListContract, {
+    emergency: { asked: {}, itself: ({ restrictions }) => restrictions.every(keysItsScope) },
+  }),
   enableSelfStop: clientOperation(emergencySelfStopEnableContract, selfStopAnswers(true)),
   disableSelfStop: clientOperation(emergencySelfStopDisableContract, selfStopAnswers(false)),
   revokeGrant: clientOperation(emergencyGrantRevokeContract, {
@@ -74,6 +79,7 @@ export const emergencyOperations = {
         capability: 'not-repeated',
         scope: 'not-repeated',
       },
+      itself: 'states-no-fact-twice',
     },
     none_active: 'names-no-subject',
   }),

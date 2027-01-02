@@ -1,29 +1,36 @@
 import { interpretRouteSelector } from '@stendar/control/authority';
 import { proposesTheSameChange } from '@stendar/control/authority/control-changes';
 import {
+  beginsOneDecision,
   controlChangeCreateContract,
   controlChangeCredentialReceiptContract,
   controlChangeRequestContracts,
   controlChangeSameTermsContract,
   grantsReadContract,
   issuanceSecretRevealContract,
+  keysItsSelector,
+  promptsForItsRequest,
   routesHistoryContract,
   routesListContract,
   routesReplaceContract,
+  statesOneRequestState,
 } from '@stendar/control/authority/operations';
 import { clientOperation } from '../operation.js';
-import { signed, signedInSession } from './reasons.js';
+import { noSubject, signed, signedInSession } from './reasons.js';
 
 const sameRequest = (
   requestId: string,
   { request }: { readonly request: { readonly id: string } },
 ): boolean => request.id === requestId;
 
-const aboutRequest = { asked: { requestId: sameRequest } };
+const aboutRequest = { asked: { requestId: sameRequest }, itself: statesOneRequestState };
 
 const begins = { sessionId: 'proves-the-caller', proof: 'proves-the-caller' } as const;
 
-const beginsAbout = { asked: { ...begins, requestId: sameRequest } } as const;
+const beginsAbout = {
+  asked: { ...begins, requestId: sameRequest },
+  itself: statesOneRequestState,
+} as const;
 
 const expects = {
   expectedRecordVersion: 'guards-the-change',
@@ -37,9 +44,15 @@ const decides = {
   requestId: sameRequest,
 } as const;
 
-const acceptsAbout = { asked: decides };
-const declinesAbout = { asked: { ...decides, outcome: 'not-repeated' } } as const;
-const routesAbout = { asked: { ...expects, requestId: sameRequest } } as const;
+const acceptsAbout = { asked: decides, itself: statesOneRequestState };
+const declinesAbout = {
+  asked: { ...decides, outcome: 'not-repeated' },
+  itself: statesOneRequestState,
+} as const;
+const routesAbout = {
+  asked: { ...expects, requestId: sameRequest },
+  itself: statesOneRequestState,
+} as const;
 
 const undecided = {
   unknown: 'names-no-subject',
@@ -54,7 +67,13 @@ const credentialShown = {
     credentialId: (credentialId: string, output: { readonly credentialId: string }) =>
       output.credentialId === credentialId,
   },
-};
+  itself: 'states-no-fact-twice',
+} as const;
+
+const unnamedReceipt = {
+  asked: { requestId: 'not-repeated' },
+  itself: 'states-no-fact-twice',
+} as const;
 
 export const controlChangeOperations = {
   create: clientOperation(controlChangeCreateContract, {
@@ -68,15 +87,15 @@ export const controlChangeOperations = {
     rejected: 'names-no-subject',
   }),
   previewSameTerms: clientOperation(controlChangeSameTermsContract, {
-    previewed: { asked: { proposal: 'not-repeated' } },
+    previewed: { asked: { proposal: 'not-repeated' }, itself: 'states-no-fact-twice' },
     'invalid-request': 'names-no-subject',
   }),
   read: clientOperation(controlChangeRequestContracts.read, {
-    visible: aboutRequest,
+    visible: { asked: { requestId: sameRequest }, itself: promptsForItsRequest },
     unknown: 'names-no-subject',
   }),
   list: clientOperation(controlChangeRequestContracts.list, {
-    listed: { asked: { cursor: 'selects-the-page' } },
+    listed: { asked: { cursor: 'selects-the-page' }, itself: 'states-no-fact-twice' },
     'invalid-request': 'names-no-subject',
   }),
   withdraw: clientOperation(controlChangeRequestContracts.withdraw, {
@@ -89,6 +108,7 @@ export const controlChangeOperations = {
   begin: clientOperation(controlChangeRequestContracts.begin, {
     begun: {
       asked: { ...begins, requestId: (requestId, { prompt }) => prompt.requestId === requestId },
+      itself: beginsOneDecision,
     },
     material_changed: beginsAbout,
     approval_expired: beginsAbout,
@@ -134,8 +154,8 @@ export const controlChangeOperations = {
     'invalid-request': 'names-no-subject',
   }),
   readReceipt: clientOperation(controlChangeCredentialReceiptContract, {
-    issued: { asked: { requestId: 'not-repeated' } },
-    'not-issued': { asked: { requestId: 'not-repeated' } },
+    issued: unnamedReceipt,
+    'not-issued': unnamedReceipt,
     pending: 'names-no-subject',
     unknown: 'names-no-subject',
   }),
@@ -167,15 +187,21 @@ const replaces = {
 } as const;
 
 export const routeOperations = {
-  list: clientOperation(routesListContract, { listed: 'asks-about-no-subject' }),
+  list: clientOperation(routesListContract, {
+    listed: { asked: {}, itself: ({ routes }) => routes.every(keysItsSelector) },
+  }),
   readHistory: clientOperation(routesHistoryContract, {
     history: {
       asked: {
         selector: (selector, { revisions }) =>
           revisions.every(({ selectorKey }) => selectorKey === selectorKeyOf(selector)),
       },
+      itself: 'states-no-fact-twice',
     },
-    'unsupported-selector': { asked: { selector: sameSelectorKind } },
+    'unsupported-selector': {
+      asked: { selector: sameSelectorKind },
+      itself: 'states-no-fact-twice',
+    },
     'invalid-selector': 'names-no-subject',
   }),
   replace: clientOperation(routesReplaceContract, {
@@ -184,13 +210,17 @@ export const routeOperations = {
         ...replaces,
         selector: (selector, { selectorKey }) => selectorKey === selectorKeyOf(selector),
       },
+      itself: 'states-no-fact-twice',
     },
-    'unsupported-selector': { asked: { ...replaces, selector: sameSelectorKind } },
+    'unsupported-selector': {
+      asked: { ...replaces, selector: sameSelectorKind },
+      itself: 'states-no-fact-twice',
+    },
     'invalid-selector': 'names-no-subject',
     forbidden: 'names-no-subject',
     authentication_required: 'names-no-subject',
     clock_uncertain: 'names-no-subject',
     rejected: 'names-no-subject',
   }),
-  readGrants: clientOperation(grantsReadContract, { read: 'asks-about-no-subject' }),
+  readGrants: clientOperation(grantsReadContract, { read: noSubject }),
 } as const;

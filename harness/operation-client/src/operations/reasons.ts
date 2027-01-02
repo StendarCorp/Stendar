@@ -10,3 +10,5 @@ export const signedInSession = {
   sessionId: 'proves-the-caller',
   challenge: 'proves-the-caller',
 } as const;
+
+export const noSubject = { asked: {}, itself: 'states-no-fact-twice' } as const;

@@ -6,18 +6,19 @@ import {
   workflowRunContract,
 } from '@stendar/control/lifecycle/operations';
 import { clientOperation } from '../operation.js';
+import { noSubject } from './reasons.js';
 
-const unavailable = { 'capability-unavailable': 'asks-about-no-subject' } as const;
+const unavailable = { 'capability-unavailable': noSubject } as const;
 
 export const governanceOperations = {
   listAcknowledgments: clientOperation(governanceAcknowledgmentsListContract, {
-    acknowledgments: 'asks-about-no-subject',
+    acknowledgments: noSubject,
   }),
   review: clientOperation(governanceReviewContract, unavailable),
 } as const;
 
 export const lifecycleOperations = {
-  readStatus: clientOperation(lifecycleStatusContract, { answer: 'asks-about-no-subject' }),
+  readStatus: clientOperation(lifecycleStatusContract, { answer: noSubject }),
   readWalletCustody: clientOperation(walletCustodyContract, unavailable),
   readWorkflowRun: clientOperation(workflowRunContract, unavailable),
 } as const;

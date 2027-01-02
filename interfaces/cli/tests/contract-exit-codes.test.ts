@@ -478,7 +478,7 @@ const answeringChecked = (operationId: string, answer: unknown): CuratedConnecti
   invoke: async () => {
     throw new Error('this command asks only through the checked client');
   },
-  client: checkedClient({ answer: () => answer }),
+  ...checkedClient({ answer: () => answer }),
 });
 
 const exitFor = (outcome: string): number => (outcome === 'succeeded' ? 0 : 2);

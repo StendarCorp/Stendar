@@ -57,7 +57,7 @@ Each entry in `src/operations` pairs a contract with one check for every result 
 - `answered-with-the-current-value`: the answer names the value in force now, not the one asked for.
 - `counts-from-the-daemon-clock`: the answer names a time that the daemon computed from the value.
 
-`itself` holds a check on the answer alone. Two words replace a whole check: `asks-about-no-subject` compiles only for a request without fields, and `names-no-subject` only for a result without data.
+`itself` holds a check on the answer alone, for a fact that the answer states twice, such as a time in two forms or a digest beside the content it covers. The feature that builds the answer exports that check beside its contract. An answer that repeats nothing says `states-no-fact-twice`. `names-no-subject` replaces a whole check, and compiles only for a result without data.
 
 An entry without a check for each result kind, or without each field of the request, doesn't compile, whatever name the answer gives the value. The tests refuse an operation that the daemon publishes and the index leaves out, a check that accepts an answer about something else, and a reason given for a value that the answer does repeat. `tests/support/compared-answers.ts` holds the exact state for review: what each check compares, and every exception.
 
