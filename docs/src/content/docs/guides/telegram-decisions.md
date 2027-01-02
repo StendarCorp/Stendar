@@ -114,13 +114,13 @@ When a message with every terms line would exceed Telegram's 4,096-character lim
 
 Stendar sends these messages:
 
-| Message                                                              | When                                                                                                        |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Stendar: a proposal waits for your decision`                        | A proposal waits on you. It carries the buttons that your mode and cap allow.                               |
-| `Stendar: this proposal no longer waits for your decision`           | Stendar edits the message when the proposal ends. It shows the result and removes the buttons.              |
-| `Stendar: a newer message replaces this one`                         | Stendar edits the message when its buttons stop working and a fresh message takes its place.                |
-| Paused notice                                                        | A conflict holds. The message has no buttons and names the token replace step and `stendar proposals list`. |
-| `Stendar: Telegram was disconnected, so this message has no buttons` | Stendar edits each open message when you disconnect.                                                        |
+| Message                                                              | When                                                                                                                                                                                                            |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Stendar: a proposal waits for your decision`                        | A proposal waits on you. It carries the buttons that your mode and cap allow.                                                                                                                                   |
+| `Stendar: this proposal no longer waits for your decision`           | Stendar edits the message when the proposal ends. It shows the result and removes the buttons. `Approved in the agent's app` and `Rejected in the agent's app` mean that an approval card decided the proposal. |
+| `Stendar: a newer message replaces this one`                         | Stendar edits the message when its buttons stop working and a fresh message takes its place.                                                                                                                    |
+| Paused notice                                                        | A conflict holds. The message has no buttons and names the token replace step and `stendar proposals list`.                                                                                                     |
+| `Stendar: Telegram was disconnected, so this message has no buttons` | Stendar edits each open message when you disconnect.                                                                                                                                                            |
 
 A result shows one of: approved, rejected, changes requested, expired, cancelled, stopped by an emergency stop, held by an emergency stop, or no longer waits on you. A held proposal cannot start, also after a resume. You see the same result whether the proposal ended by your tap, in the CLI, by expiry, or by the agent's cancel.
 

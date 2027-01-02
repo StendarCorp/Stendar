@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { dirname, join } from 'node:path';
 
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
 import { forbiddenEvidenceMaterial } from '../evidence-redaction.js';
@@ -50,7 +51,7 @@ export const mcpSetupInvariants = [
   'mcp-setup-second-run-unchanged',
   'mcp-setup-no-credential-secret',
   'mcp-setup-watched-card-scope',
-  'mcp-setup-card-approvals-on-after-warning',
+  'mcp-setup-card-approvals-default-off',
   'mcp-setup-agent-reads-status-only',
 ] as const;
 
@@ -70,19 +71,17 @@ const attendanceSchema = z.object({
   offHostRoute: z.literal('not-checked'),
 });
 
-const cardApprovalsOnSchema = z.object({
+const cardApprovalsOffSchema = z.object({
+  credentialId: z.string().min(1),
   cardApprovals: z.object({
-    state: z.literal('on'),
-    approvals: z.object({
-      kind: z.literal('on'),
-      cap: z.object({ kind: z.literal('none') }),
-      endsAt: z.null(),
-    }),
+    state: z.literal('off'),
+    approvals: z.object({ kind: z.literal('off') }),
   }),
 });
 
-const cardApprovalsWarning = `Warning: card approvals turn on for ${credentialName}. Whoever holds its credential can then approve, on an approval card in the agent's app, any trade it proposes, because no card cap applies, with no end time, until you turn card approvals off.`;
-const cardApprovalsResult = `Card approvals for ${credentialName}: card approvals on, no agent cap, no end time.`;
+const cardApprovalsWarning = 'Warning: card approvals turn on';
+const cardApprovalsResult = (credentialId: string) =>
+  `Card approvals are off for ${credentialName}, so a card answer from its app decides nothing. To turn them on, run: ${posixCommand(['stendar', 'credential', 'card-approvals', credentialId, '--on'])}`;
 
 const capabilitiesSchema = z.object({
   outcome: z.literal('succeeded'),
@@ -275,19 +274,14 @@ const attendanceFailures = (observed: McpSetupObservation): string[] =>
 
 const cardApprovalsFailures = (observed: McpSetupObservation): string[] => {
   const failures: string[] = [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(observed.setup.stdout);
-  } catch {
-    return ['setup printed no JSON report'];
+  const reported = cardApprovalsOffSchema.safeParse(parsedJson(observed.setup.stdout));
+  if (!reported.success) {
+    failures.push('setup did not report card approvals off');
+  } else if (!observed.setup.stderr.includes(cardApprovalsResult(reported.data.credentialId))) {
+    failures.push('setup did not say that card approvals are off and name the command for them');
   }
-  if (!cardApprovalsOnSchema.safeParse(parsed).success) {
-    failures.push('setup did not report card approvals on with no agent cap and no end time');
-  }
-  const warned = observed.setup.stderr.indexOf(cardApprovalsWarning);
-  const result = observed.setup.stderr.indexOf(cardApprovalsResult);
-  if (warned === -1 || result === -1 || warned > result) {
-    failures.push('setup did not print the card approvals warning before the setting it chose');
+  if (observed.setup.stderr.includes(cardApprovalsWarning)) {
+    failures.push('setup warned that it turns card approvals on');
   }
   return failures;
 };
@@ -341,7 +335,7 @@ export const mcpSetupResults = (observed: McpSetupObservation): readonly Invaria
   verdict('mcp-setup-second-run-unchanged', secondRunFailures(observed)),
   verdict('mcp-setup-no-credential-secret', secretFailures(observed)),
   verdict('mcp-setup-watched-card-scope', attendanceFailures(observed)),
-  verdict('mcp-setup-card-approvals-on-after-warning', cardApprovalsFailures(observed)),
+  verdict('mcp-setup-card-approvals-default-off', cardApprovalsFailures(observed)),
   verdict('mcp-setup-agent-reads-status-only', statusReadFailures(observed.statusReads)),
 ];
 

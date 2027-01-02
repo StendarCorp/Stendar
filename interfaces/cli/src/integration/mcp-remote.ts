@@ -855,7 +855,6 @@ const remoteCardApprovals = (
     credentialId: issued.credentialId,
     scopes: command.scopes,
     flags: command.cardApprovals,
-    firstTime: { kind: 'off' },
     replacedLookup: issued.replacedLookup,
   });
 

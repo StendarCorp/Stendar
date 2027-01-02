@@ -2,7 +2,11 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
-import { METHOD_CLASSES, SESSION_METHOD_CLASSES } from '../../contracts/domain-envelopes.js';
+import {
+  METHOD_CLASSES,
+  SESSION_METHOD_CLASSES,
+  type DecisionMethodClass,
+} from '../../contracts/domain-envelopes.js';
 import {
   canonicalJsonBytes,
   canonicalJsonStringify,
@@ -855,6 +859,26 @@ export const readProposalDecision = (
   return card === undefined ? null : parseCardDecision(card);
 };
 
+const asStorageError = (cause: unknown): StorageTransactionError =>
+  cause instanceof StorageTransactionError
+    ? cause
+    : new StorageTransactionError({ kind: 'operation-failed', cause });
+
+export const makeProposalDecisionMethodReader =
+  (input: {
+    readonly resource: Pick<ProductDatabaseResource, 'read'>;
+    readonly access: ProposalPersistenceAccess;
+  }) =>
+  (actionId: string): Effect.Effect<DecisionMethodClass | null, StorageTransactionError> =>
+    input.resource.read((context) =>
+      Effect.try({
+        try: () =>
+          readProposalDecision(context, { access: input.access, actionId })?.proof.methodClass ??
+          null,
+        catch: asStorageError,
+      }),
+    );
+
 export const listRecentProposalDecisionsForHuman = (
   context: TransactionContext,
   input: {
@@ -1129,10 +1153,7 @@ export const createProposalAssignmentReader = (input: {
                 }),
               };
             },
-            catch: (cause) =>
-              cause instanceof StorageTransactionError
-                ? cause
-                : new StorageTransactionError({ kind: 'operation-failed', cause }),
+            catch: asStorageError,
           }),
         );
       }),

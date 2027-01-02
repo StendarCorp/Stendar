@@ -107,6 +107,9 @@ export const cardApprovalsOnWords = (
 const cardApprovalsOnCommandFor = (credentialId: string, words: readonly string[]): string =>
   posixCommand(['stendar', 'credential', 'card-approvals', credentialId, '--on', ...words]);
 
+const cardApprovalsOffCommand = (credentialId: string): string =>
+  posixCommand(['stendar', 'credential', 'card-approvals', credentialId, '--off']);
+
 export const cardApprovalsOnCommand = (credentialId: string): string =>
   cardApprovalsOnCommandFor(credentialId, []);
 
@@ -213,7 +216,7 @@ const cardApprovalsWarning = (input: {
       ? 'any trade it proposes, because no card cap applies'
       : `any trade it proposes with a worst-case notional up to ${cap.amount}`;
   const until = durationWords(input.request.duration);
-  return `Warning: card approvals turn on for ${input.subject}. Whoever holds its credential can then approve, on an approval card in the agent's app, ${trades}, ${until}. Stendar records that answer as your approval.`;
+  return `Warning: card approvals turn on for ${input.subject}. Whoever holds its credential can then approve, on an approval card in the agent's app, ${trades}, ${until}. Stendar records each answer as given in the agent's app, which does not show who answered.`;
 };
 
 export type CardApprovalsView =
@@ -364,7 +367,7 @@ export type CardApprovalsFlags =
   | { readonly kind: 'given'; readonly request: OnRequest };
 
 type CardSettingSource =
-  | { readonly kind: 'flags' | 'default' }
+  | { readonly kind: 'flags' }
   | { readonly kind: 'carried'; readonly carriedFrom: AgentCardApprovalsCarriedFrom };
 
 type LeftOffReason =
@@ -456,7 +459,6 @@ const carriedChoice = (
 
 const newCredentialChoice = (input: {
   readonly flags: CardApprovalsFlags;
-  readonly firstTime: AgentCardApprovalsRequest;
   readonly replacedLookup: ReplacedLookup;
   readonly now: number;
 }): NewCredentialChoice => {
@@ -473,9 +475,7 @@ const newCredentialChoice = (input: {
     case 'unrevoked':
       return carriedChoice(replacedLookup, input.now);
     case 'never-issued':
-      return input.firstTime.kind === 'on'
-        ? { kind: 'send', request: input.firstTime, source: { kind: 'default' } }
-        : { kind: 'keep-off', reason: { kind: 'default' } };
+      return { kind: 'keep-off', reason: { kind: 'default' } };
   }
 };
 
@@ -520,7 +520,6 @@ const newCredentialCardApprovals = (
     readonly subject: string;
     readonly credentialId: string;
     readonly flags: CardApprovalsFlags;
-    readonly firstTime: AgentCardApprovalsRequest;
     readonly replacedLookup: ReplacedLookup;
   },
 ): Effect.Effect<NewCredentialCardApprovals> => {
@@ -589,12 +588,12 @@ const replacedText = (replacedCount: number): string =>
 const someReplacedText = (replacedCount: number): string =>
   replacedCount === 1 ? 'the credential this one replaces' : 'a credential this one replaces';
 
-const carriedOverText = (source: CardSettingSource): string => {
-  if (source.kind !== 'carried') return '';
+const carriedOverText = (credentialId: string, source: CardSettingSource): string => {
+  if (source.kind !== 'carried') return '.';
   const replacedCount = source.carriedFrom.length;
-  return replacedCount === 1
-    ? `, carried over from ${replacedText(replacedCount)}`
-    : `, carried over from ${replacedText(replacedCount)} with the lowest cap and the earliest end time among them`;
+  const strictest =
+    replacedCount === 1 ? '' : ' with the lowest cap and the earliest end time among them';
+  return `, carried over from ${replacedText(replacedCount)}${strictest}. To turn them off, run: ${cardApprovalsOffCommand(credentialId)}`;
 };
 
 const leftOffText = (subject: string, credentialId: string, reason: LeftOffReason): string => {
@@ -670,7 +669,7 @@ export const newCredentialCardApprovalsText = (input: {
   const { cards, subject } = input;
   switch (cards.kind) {
     case 'set':
-      return `Card approvals for ${subject}: ${agentCardApprovalsText({ approvals: cards.setting.approvals, state: 'on' })}${carriedOverText(cards.source)}.`;
+      return `Card approvals for ${subject}: ${agentCardApprovalsText({ approvals: cards.setting.approvals, state: 'on' })}${carriedOverText(input.credentialId, cards.source)}`;
     case 'left-off':
       return leftOffText(subject, input.credentialId, cards.reason);
     case 'not-set':
@@ -719,7 +718,6 @@ export const issuedCardApprovals = (
     readonly credentialId: string;
     readonly scopes: readonly string[];
     readonly flags: CardApprovalsFlags;
-    readonly firstTime: AgentCardApprovalsRequest;
     readonly replacedLookup: ReplacedLookup;
   },
 ): Effect.Effect<IssuedCardApprovals> =>

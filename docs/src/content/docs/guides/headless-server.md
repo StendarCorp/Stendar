@@ -85,7 +85,7 @@ Setup adds the account to `stendar-clients` and writes the credential into that 
 
 The unlock setting controls whether the daemon can start on its own. Choose separately whether someone watches each client and answers its approval cards.
 
-- **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. When the account had a credential for this client before, setup can keep a stricter setting or leave card approvals off, so check the setting it prints. `--watched` answers without the question.
+- **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and its card approvals stay off until you turn them on. When the account had a credential for this client before, setup can carry its card setting over, so check the setting it prints. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
 
 Setup prints the client entry and leaves the client's configuration unchanged. Use the agent's OS account to add the entry to the client and start the MCP server. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an agent client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
@@ -112,9 +112,11 @@ restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public 
 2. On the server, put the printed line in `/home/<agent-user>/.ssh/authorized_keys`, with the contents of the `.pub` file in place of `<public key>`. Keep the `.ssh` directory owned by the agent's account with mode `0700`, and the file with mode `0600`, since sshd ignores a key file that others can write. Keep the account's login shell, because sshd runs the forced command through it.
 3. On your computer, add the printed entry to the app. For Claude Code, run the printed `claude mcp add` command, then check that `claude mcp list` lists `stendar`.
 
+4. On the server, turn on card approvals with the `stendar credential card-approvals <credentialId> --on` command that setup printed. You can add a cap and an end time, such as `--cap 100 --for 8h`. Until you do this step, the app shows no card.
+
 `restrict` turns off forwarding and the terminal for this key, and `command` runs the MCP server whatever command the client sends, as [sshd(8)](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) describes under AUTHORIZED_KEYS FILE FORMAT. The key can start Stendar's server and nothing else. Stendar edits no app file and no SSH file.
 
-The card trusts the computer where the app runs. An agent there that runs shell commands as you can use the same SSH key, start its own MCP client and answer the card, as [What a card trusts](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains. Bound it the same way: keep standing authorizations and the card caps small. To give this client a cap of its own or an end time, use `stendar credential card-approvals`, as [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) describes.
+The card trusts the computer where the app runs. An agent there that runs shell commands as you can use the same SSH key, start its own MCP client and answer the card, as [What a card trusts](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains. Bound it the same way: keep standing authorizations and the card caps small. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) describes this client's own cap and end time.
 
 If you run the app on the server itself, in an SSH session as the agent's account, answer `--watched` and leave out `--ssh`.
 

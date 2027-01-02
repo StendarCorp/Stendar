@@ -182,6 +182,12 @@ const decidedResults = {
   changes_requested: 'changes_requested',
 } as const satisfies Record<ProposalDecisionOutcome, MessagingProposalResult>;
 
+const cardDecidedResults = {
+  ...decidedResults,
+  approved_once: 'approved_in_agent_app',
+  rejected: 'rejected_in_agent_app',
+} as const satisfies Record<ProposalDecisionOutcome, MessagingProposalResult>;
+
 const endedActionResults = {
   policy_denied: 'no_longer_waiting',
   emergency_stop: 'stopped',
@@ -255,7 +261,9 @@ export const makeMessagingDeliveryPrograms = (
     const { title } = DecisionMaterialSchema.parse(latest.material);
     const decision = readProposalDecision(context, { access, actionId: subject.actionId });
     if (decision !== null && decision.assignmentVersion === subject.assignmentVersion) {
-      return { title, result: decidedResults[decision.outcome] };
+      const results =
+        decision.proof.kind === 'agent_app_card' ? cardDecidedResults : decidedResults;
+      return { title, result: results[decision.outcome] };
     }
     const record = readActionRow(context, access, subject.actionId)?.record;
     if (record === undefined) return { title, result: 'no_longer_waiting' };

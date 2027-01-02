@@ -1,5 +1,8 @@
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -33,8 +36,15 @@ import {
   type ProposalCard,
   type ProposalCards,
 } from '@stendar/control/coordination/card-decision';
+import { agentCardApprovalsSetContract } from '@stendar/control/authority/financial-operations';
 import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
+import { agentCredentialFile, parseAgentCredentialName } from '@stendar/control/lifecycle';
+import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
+import { localCredentialStore } from '../../../../interfaces/cli/src/integration/credential-store.ts';
 import { mcpClientDefaultScopes } from '../../../../interfaces/cli/src/integration/index.ts';
+import { runMcpSetupCommand } from '../../../../interfaces/cli/src/integration/mcp-setup.ts';
+import { fakeClients } from '../../../../interfaces/cli/tests/mcp-fake-clients.ts';
+import { capture, fakeDaemon } from '../../../../interfaces/cli/tests/mcp-fake-daemon.ts';
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
 import {
@@ -52,6 +62,11 @@ import {
 } from '../../../../control/tests/support/coordination-financial-harness.js';
 import { holdWaitingWork } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import {
+  decisionsInAuditRead,
+  shownAction,
+  shownDecision,
+} from '../../../../control/tests/support/shown-decision.js';
 import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -201,20 +216,24 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
     return run(harness);
   });
 
-const setCardApprovals = (harness: CardHarness, request: AgentCardApprovalsRequest) => {
+const setCardApprovals = (
+  harness: CardHarness,
+  request: AgentCardApprovalsRequest,
+  credentialId: string = harness.agent.credentialId,
+) => {
   const { financial } = harness;
   return financial.write((context) => {
     const current = columnsOf(
       financial.access.queryRows(
         context,
         'SELECT version FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
-        [harness.agent.credentialId],
+        [credentialId],
       ),
     )[0];
     return setAgentCardApprovals(context, {
       access: financial.access,
       humanId: enrolledHuman,
-      credentialId: harness.agent.credentialId,
+      credentialId,
       request,
       expectedVersion: typeof current?.version === 'number' ? current.version : 0,
       clock: { kind: 'trusted', nowMilliseconds: financial.readings.wallClockMilliseconds },
@@ -230,6 +249,54 @@ const cardApprovalsFor = async (
 ): Promise<void> => {
   const result = await setCardApprovals(harness, request);
   if (result.kind !== 'set') throw new Error(`expected the card setting to be set ${result.kind}`);
+};
+
+const setUpWatchedClient = async (harness: CardHarness, credentialId: string): Promise<void> => {
+  const root = mkdtempSync(join(tmpdir(), 'stendar-card-setup-'));
+  try {
+    const name = parseAgentCredentialName('codex');
+    if (name === undefined) throw new Error('expected a credential name');
+    const daemon = fakeDaemon({
+      issued: [credentialId],
+      cardSet: (input) =>
+        setCardApprovals(
+          harness,
+          agentCardApprovalsSetContract.input.parse(input).approvals,
+          credentialId,
+        ),
+    });
+    const stderr = capture();
+    const exitCode = await Effect.runPromise(
+      runMcpSetupCommand(
+        {
+          kind: 'mcp-setup',
+          client: 'codex',
+          name,
+          scopes: mcpClientDefaultScopes('watched'),
+          scopesRequested: false,
+          attendance: { kind: 'given', attendance: 'watched' },
+          lifetimeMilliseconds: day,
+          credentialFile: agentCredentialFile({ configDirectory: root, name }),
+          launcher: join(root, 'stendar-mcp-stdio'),
+          host: { kind: 'linux' },
+          target: { kind: 'own-account' },
+          printOnly: true,
+        },
+        {
+          stdout: capture().stream,
+          stderr: stderr.stream,
+          connection: daemon.connection,
+          now: () => financialStart,
+          credentialStore: (setup) =>
+            localCredentialStore(setup.credentialFile, nodeStateFileSystem),
+          clientConfig: fakeClients(root).host,
+        },
+      ),
+    );
+    if (exitCode !== 0) throw new Error(`expected setup to succeed ${stderr.value()}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 };
 
 const routedProposal = async (harness: CardHarness): Promise<ActionRow> => {
@@ -323,7 +390,7 @@ const capAt = (harness: CardHarness, amount: string) =>
 afterEach(removeFinancialDatabases);
 
 describe('approval cards in the agent app', () => {
-  it('approves a proposal as its assigned human with the card proof, and audits the app', async () => {
+  it('approves a proposal with the card proof, and audits the credential that answered and the human it was assigned to', async () => {
     await withCards(async (harness) => {
       const action = await routedProposal(harness);
       const card = await cardOf(harness, action);
@@ -355,16 +422,86 @@ describe('approval cards in the agent app', () => {
         ['authority.proposal-decision.decided'],
       );
       expect(audits).toHaveLength(1);
-      expect(audits[0]?.actor_id).toBe(enrolledHuman);
+      expect(audits[0]?.actor_id).toBe(harness.agent.principalId);
       expect(
         z.record(z.string(), z.unknown()).parse(JSON.parse(String(audits[0]?.evidence_json))),
       ).toMatchObject({
         outcome: 'approved_once',
         methodClass: 'agent-app-card',
+        assignedHumanId: enrolledHuman,
         credentialId: harness.agent.credentialId,
         hostName: host.name,
         hostVersion: host.version,
       });
+    });
+  });
+
+  it.each([
+    ['approve', 'scheduled'],
+    ['reject', 'denied'],
+  ] as const)(
+    'shows the owner that the answer %s on the card came through the agent app, in the audit log, its export and the action',
+    async (chosen, state) => {
+      await withCards(async (harness) => {
+        const action = await routedProposal(harness);
+        await answer(harness, action, await cardOf(harness, action), { answer: chosen });
+
+        expect(await shownDecision(harness.financial, action.record.id)).toMatchObject({
+          auditRead: [{ actorId: harness.agent.principalId, decisionMethod: 'agent-app-card' }],
+          auditExport: [{ actorId: harness.agent.principalId, methodClass: 'agent-app-card' }],
+          actionsShow: { action: { state }, decisionMethod: 'agent-app-card' },
+        });
+      });
+    },
+  );
+
+  it('shows a credential with audit:read its own card answer, and another credential nothing of it', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      await answer(harness, action, await cardOf(harness, action), { answer: 'approve' });
+      const other = NonHumanCredentialPrincipalContextSchema.parse({
+        ...harness.agentNeverSet,
+        principalId: 'agent-2',
+      });
+
+      const own = await decisionsInAuditRead(harness.financial, harness.agent);
+
+      expect(own).toMatchObject([
+        { actorId: harness.agent.principalId, decisionMethod: 'agent-app-card' },
+      ]);
+      expect(Object.keys(own[0] ?? {})).not.toContain('evidence');
+      expect(await decisionsInAuditRead(harness.financial, other)).toEqual([]);
+    });
+  });
+
+  it('shows no decision method on a proposal that still waits, and none to a credential that does not represent the owner', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      expect((await shownDecision(harness.financial, action.record.id)).actionsShow).toMatchObject({
+        action: { state: 'awaiting_approval' },
+        decisionMethod: null,
+      });
+
+      await answer(harness, action, await cardOf(harness, action), { answer: 'approve' });
+
+      const shown = await shownAction(harness.financial, action.record.id, harness.agent);
+      expect(shown).toMatchObject({ kind: 'visible', action: { state: 'scheduled' } });
+      expect(shown).not.toHaveProperty('decisionMethod');
+      expect(
+        await shownAction(
+          harness.financial,
+          action.record.id,
+          NonHumanCredentialPrincipalContextSchema.parse({
+            ...harness.agent,
+            representing: {
+              kind: 'owner-association',
+              associationId: 'association-1',
+              ownerId: 'owner-1',
+              version: 1,
+            },
+          }),
+        ),
+      ).toMatchObject({ decisionMethod: 'agent-app-card' });
     });
   });
 
@@ -490,6 +627,31 @@ describe('approval cards in the agent app', () => {
         }),
       ).toEqual({ kind: 'unknown' });
       expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it('decides nothing for the credential of a watched client that setup has just set up, until the user turns its cards on', async () => {
+    await withCards(async (harness) => {
+      const principal = harness.agentNeverSet;
+      await setUpWatchedClient(harness, principal.credentialId);
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+
+      expect(await readCard(harness, action, principal)).toEqual({ kind: 'unknown' });
+      expect(await answer(harness, action, card, { answer: 'approve', principal })).toEqual({
+        kind: 'unknown',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+
+      await setCardApprovals(
+        harness,
+        { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+        principal.credentialId,
+      );
+      expect(await answer(harness, action, card, { answer: 'approve', principal })).toMatchObject({
+        kind: 'decided',
+        outcome: 'approved_once',
+      });
     });
   });
 

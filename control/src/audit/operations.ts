@@ -1,7 +1,9 @@
 import { Effect } from 'effect';
 import { z } from 'zod';
 import { signedCursors } from '../contracts/signed-cursor.js';
+import { PROPOSAL_DECISION_DECIDED_EVENT } from '../contracts/decision-material.js';
 import {
+  DECISION_METHOD_CLASSES,
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
   type VerifiedPrincipalContext,
@@ -18,6 +20,7 @@ import {
   AUDIT_EXPORT_OPERATION,
   AUDIT_READ_OPERATION,
   AUDIT_VERIFY_OPERATION,
+  type AuditRecord,
   type AuditService,
 } from './index.js';
 
@@ -34,6 +37,7 @@ const disclosedRecordSchema = z
     recordedAt: z.string().min(1).max(64),
     scope: identifier,
     actorId: identifier.nullable(),
+    decisionMethod: z.enum([...DECISION_METHOD_CLASSES, 'unreadable']).nullable(),
     subjectCredentialIds: z.array(identifier).max(32),
   })
   .strict();
@@ -49,17 +53,21 @@ const readOutputSchema = z
 
 const rejectedRead = () => ({
   accepted: false as const,
-  records: [] as {
-    id: string;
-    ordinal: number;
-    eventType: string;
-    recordedAt: string;
-    scope: string;
-    actorId: string | null;
-    subjectCredentialIds: string[];
-  }[],
+  records: [] as z.output<typeof disclosedRecordSchema>[],
   nextCursor: null,
 });
+
+const decidedEvidenceSchema = z.looseObject({
+  methodClass: z.enum(DECISION_METHOD_CLASSES).optional(),
+});
+
+const decisionMethodOf = (
+  record: Pick<AuditRecord, 'eventType' | 'evidence'>,
+): z.output<typeof disclosedRecordSchema>['decisionMethod'] => {
+  if (record.eventType !== PROPOSAL_DECISION_DECIDED_EVENT) return null;
+  const evidence = decidedEvidenceSchema.safeParse(record.evidence);
+  return evidence.success ? (evidence.data.methodClass ?? null) : 'unreadable';
+};
 
 const invocationRejectionCodes = [...DISPATCHER_INVOCATION_REJECTION_CODES];
 
@@ -145,7 +153,7 @@ const principalBinding = (
 export const auditReadContract = {
   operationId: OperationIdSchema.parse(AUDIT_READ_OPERATION),
   owner: 'control.audit',
-  contractVersion: 2,
+  contractVersion: 3,
   description: 'Read disclosed audit records for the verified principal',
   input: z
     .object({
@@ -228,6 +236,7 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
           accepted: true,
           records: page.records.map((record) => ({
             actorId: record.actorId ?? null,
+            decisionMethod: decisionMethodOf(record),
             eventType: record.eventType,
             id: record.id,
             ordinal: record.ordinal,

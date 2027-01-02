@@ -42,6 +42,7 @@ import { proposalNoticeShowsEveryTermsLine } from '@stendar/messaging';
 import type {
   DecisionMaterialBuilder,
   ProposalDecisionOutcome,
+  ProposalDecisionProof,
 } from '@stendar/control/authority/proposals';
 import {
   PROPOSAL_DECISION_TABLE_DEFINITIONS,
@@ -396,6 +397,11 @@ const decide = (
   harness: DeliveryHarness,
   action: ActionRow,
   outcome: ProposalDecisionOutcome,
+  proof: ProposalDecisionProof = {
+    kind: 'session',
+    sessionId: `hse_${'d'.repeat(32)}`,
+    methodClass: 'secret-knowledge',
+  },
 ): Promise<void> =>
   harness.financial.write((context) => {
     const { access } = harness.financial;
@@ -410,11 +416,7 @@ const decide = (
       assignmentVersion: 1,
       decisionEpoch: 1,
       humanId: enrolledHuman,
-      proof: {
-        kind: 'session' as const,
-        sessionId: `hse_${'d'.repeat(32)}`,
-        methodClass: 'secret-knowledge' as const,
-      },
+      proof,
       recordedAt,
     };
     const checked =
@@ -574,6 +576,28 @@ describe('messaging delivery work', () => {
             title: 'Buy 10 VTK-USD',
             result,
           },
+        ]);
+      });
+    },
+  );
+
+  it.each([
+    ['approved_once', 'approved_in_agent_app'],
+    ['rejected', 'rejected_in_agent_app'],
+  ] as const)(
+    "lists an edit that tells a %s card answer in the agent's app apart as the %s result",
+    async (outcome, result) => {
+      await withDelivery(async (harness) => {
+        const action = await harness.propose('proposal-1');
+        await sendAndRecord(harness, action);
+        await decide(harness, action, outcome, {
+          kind: 'agent_app_card',
+          credentialId: `ncr_${'e'.repeat(32)}`,
+          host: { name: 'claude-code', version: '2.1.0' },
+          methodClass: 'agent-app-card',
+        });
+        expect(await run(harness.programs.deliveryWork())).toMatchObject([
+          { kind: 'edit', messageId: 52, result },
         ]);
       });
     },

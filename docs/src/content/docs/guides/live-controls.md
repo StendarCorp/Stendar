@@ -188,7 +188,7 @@ Stderr must be a terminal. When it is piped or redirected, as with `2>&1 | tee a
 
 ## What an order's record proves
 
-`stendar actions show <action-id>` shows an action's `state` and its `attempts`. Stendar sends a live order in four steps, and the record shows the last step the order reached. A recorded attempt alone does not prove that the exchange received the order.
+`stendar actions show <action-id>` shows an action's `state` and its `attempts`. For a decided proposal it also shows `decisionMethod`, which [says how it was decided](/guides/cli/#read-and-export-audit-evidence). An agent that reads its own action does not get that field. Stendar sends a live order in four steps, and the record shows the last step the order reached. A recorded attempt alone does not prove that the exchange received the order.
 
 1. **The final checks.** When a scheduled order starts, Stendar reads the price from the exchange with read-only access. When the plan names a fee rate, it also reads the current fee rate. A quote places no order. Stendar sends the order only if it still fits every bound you approved: the plan's worst price, its fee limit, its worst-case total, and the connection the plan was made for. If the order no longer fits one of them, the action ends as `plan_stale`. If the exchange provides no price or omits a required fee rate, the action stays `scheduled`.
 2. **The recorded attempt.** Stendar checks the capability controls again. It then records a submission attempt and moves the action to `executing` in one write to its database. It sends the order to the exchange only after that write. A recorded attempt means Stendar may have sent one order. It does not prove that the request left your computer or reached the exchange.

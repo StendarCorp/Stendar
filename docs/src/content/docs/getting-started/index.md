@@ -130,9 +130,7 @@ A daemon that starts again on the same boot keeps its confirmed clock and answer
 
 ## 6) Set up an agent client
 
-On this user install, `stendar mcp setup` turns on card approvals by default when it issues the first credential for a client name. While card approvals are on, anyone who holds that credential can answer a card without showing it to you. Stendar counts the answer as your decision.
-
-The setting starts with no cap for this agent and no end time of its own. Any shared card cap and your other trading controls still apply. Add `--unattended` to the setup command to leave out permission to answer cards.
+On this user install, `stendar mcp setup` gives the client permission to answer approval cards and leaves card approvals off. Until you turn them on, a card answer from the client decides nothing. Add `--unattended` to the setup command to leave that permission out.
 
 For Claude Code in Linux, run the command below. For another client or a Windows app, follow [Connect an agent client](/guides/mcp/#choose-an-agent-client) for the setup name and configuration steps.
 
@@ -142,7 +140,7 @@ stendar mcp setup claude-code
 
 Enter your login passphrase. Setup writes the credential to an owner-only file. If setup prints a configuration entry for you to add, follow the [client instructions](/guides/mcp/#print-the-entry-instead). For Claude Code, check that `claude mcp list` shows `stendar`.
 
-Run `stendar credential list` to check the card setting for this client. You can [turn off card approvals, set a cap, or choose an end time](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent). With cards off, you can decide proposals [assigned to you](/guides/troubleshooting/#approval-route) at the terminal.
+Run `stendar credential list` to check the card setting for this client. With cards off, you can decide proposals [assigned to you](/guides/troubleshooting/#approval-route) at the terminal. You can [turn card approvals on, with a cap and an end time](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent). Anyone who holds the credential can then answer a card without showing it to you, and Stendar counts the answer as your decision.
 
 ## 7) Check the installation
 

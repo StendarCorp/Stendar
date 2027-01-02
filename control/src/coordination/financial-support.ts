@@ -30,6 +30,7 @@ import {
 import type { ReservationRequest } from '../authority/reservations/index.js';
 import type { StandingAuthorizationPersistenceAccess } from '../authority/standing-authorizations/assembly.js';
 import type { BooksPersistenceAccess } from '../books/assembly.js';
+import { PROPOSAL_DECISION_DECIDED_EVENT } from '../contracts/decision-material.js';
 import type { EffectFacts, ExecutionPosture } from '../contracts/index.js';
 import { readTrustedTimeOnContext } from '../lifecycle/assembly.js';
 import {
@@ -103,7 +104,7 @@ export const financialNow = (
 export const FINANCIAL_AUDIT_EVENTS = {
   planStored: 'action.plan.stored',
   proposalAccepted: 'action.proposal.accepted',
-  proposalDecisionDecided: 'authority.proposal-decision.decided',
+  proposalDecisionDecided: PROPOSAL_DECISION_DECIDED_EVENT,
   proposalRoutingRetried: 'authority.proposal-routing.retried',
   executionStarted: 'action.execution.started',
   executionRerouted: 'action.execution.rerouted',

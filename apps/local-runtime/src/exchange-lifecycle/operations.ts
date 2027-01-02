@@ -9,7 +9,10 @@ import {
   makeFinancialAuthorityOperationComposition,
   proposalOperationScopeSources,
 } from '@stendar/control/authority/financial-operations';
-import { createProposalAssignmentReader } from '@stendar/control/authority/proposals/assembly';
+import {
+  createProposalAssignmentReader,
+  makeProposalDecisionMethodReader,
+} from '@stendar/control/authority/proposals/assembly';
 import {
   narrowCapabilityControls,
   readCapabilityControls,
@@ -69,6 +72,10 @@ export const composeExchangeLifecycleOperations = (input: {
   const owner = createActionsOwner({ resource: input.resource, access: input.access });
   const actions = makeActionsOperationComposition({
     owner,
+    readDecisionMethod: makeProposalDecisionMethodReader({
+      resource: input.resource,
+      access: input.access,
+    }),
     acceptProposal: input.coordination.acceptProposal,
     requestCancellation: input.coordination.requestCancellation,
     withdrawProposal: input.coordination.withdrawProposal,

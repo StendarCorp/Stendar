@@ -13,11 +13,13 @@ import {
   requireGrantEvidence,
 } from '../contracts/assembly.js';
 import {
+  DECISION_METHOD_CLASSES,
   DurableRecordReferenceSchema,
   DurableRecordReferenceWireSchema,
   OperationIdSchema,
   RecordVersionSchema,
   VerifiedPrincipalContextSchema,
+  type DecisionMethodClass,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
@@ -299,10 +301,17 @@ export const actionReadContract = {
     'Read one action visible to the verified principal',
     z.object({ actionId: actionIdSchema }).strict(),
     z.union([
-      z.object({ kind: z.literal('visible'), action: actionOutputSchema }).strict(),
+      z
+        .object({
+          kind: z.literal('visible'),
+          action: actionOutputSchema,
+          decisionMethod: z.enum(DECISION_METHOD_CLASSES).nullable().optional(),
+        })
+        .strict(),
       unknownSchema,
     ]),
     ['operation-reference.v1'],
+    2,
   ),
   execution: { kind: 'immediate' as const },
   resultOutcomes: outcomesByKind({
@@ -528,6 +537,7 @@ export interface ActionsOperationDependencies {
     ReturnType<typeof createActionsOwner>,
     'read' | 'readSnapshot' | 'listSnapshot' | 'recover' | 'observeRecordVersion'
   >;
+  readonly readDecisionMethod: (actionId: string) => Program<DecisionMethodClass | null>;
   readonly acceptProposal: (request: {
     readonly principal: unknown;
     readonly body: {
@@ -593,6 +603,14 @@ const versionEnvelope = (value: number) => ({
   kind: 'record-version' as const,
   value,
 });
+
+const seesOwnerView = (context: unknown): boolean => {
+  const principal = VerifiedPrincipalContextSchema.safeParse(context);
+  return (
+    principal.success &&
+    (principal.data.kind === 'human-session' || principal.data.representing !== undefined)
+  );
+};
 
 const humanSession = (context: unknown) => {
   const principal = VerifiedPrincipalContextSchema.safeParse(context);
@@ -738,9 +756,17 @@ const actionsOperations = (
         dependencies.owner.readSnapshot(context, input.actionId),
       );
       if (snapshot.kind !== 'visible') return { kind: 'unknown' as const };
-      return {
+      const visible = {
         kind: 'visible' as const,
         action: actionOutput(snapshot.action, snapshot.attempts),
+      };
+      if (!seesOwnerView(context)) return visible;
+      return {
+        ...visible,
+        decisionMethod:
+          snapshot.action.record.state === 'awaiting_approval'
+            ? null
+            : await Effect.runPromise(dependencies.readDecisionMethod(snapshot.action.record.id)),
       };
     },
   });

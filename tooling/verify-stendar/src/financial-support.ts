@@ -99,7 +99,9 @@ const visibleActionSchema = z.object({ kind: z.literal('visible'), action: actio
 
 const auditPageSchema = z.object({
   accepted: z.literal(true),
-  records: z.array(z.object({ eventType: z.string() }).loose()),
+  records: z.array(
+    z.object({ eventType: z.string(), decisionMethod: z.string().nullable() }).loose(),
+  ),
   nextCursor: z.string().min(1).nullable(),
 });
 
@@ -579,8 +581,12 @@ export const waitForTrustedClock = async (
 const auditReadPageLimit = 50;
 const auditReadMaximumPages = 40;
 
-export const auditEventTypes = async (context: ScenarioContext): Promise<string[]> => {
-  const eventTypes: string[] = [];
+export type AuditRecordView = z.infer<typeof auditPageSchema>['records'][number];
+
+export const auditRecords = async (
+  context: ScenarioContext,
+): Promise<readonly AuditRecordView[]> => {
+  const records: AuditRecordView[] = [];
   let cursor: string | null = null;
   for (let pageCount = 0; pageCount < auditReadMaximumPages; pageCount += 1) {
     const { result, output } = await runHuman(context, [
@@ -592,14 +598,17 @@ export const auditEventTypes = async (context: ScenarioContext): Promise<string[
     ]);
     if (result.status !== 0) throw new Error('audit read failed');
     const page = auditPageSchema.parse(output);
-    eventTypes.push(...page.records.map((record) => record.eventType));
+    records.push(...page.records);
     cursor = page.nextCursor;
-    if (cursor === null) return eventTypes;
+    if (cursor === null) return records;
   }
   throw new Error(
     `audit read named a cursor on every one of ${auditReadMaximumPages} pages of ${auditReadPageLimit} records`,
   );
 };
+
+export const auditEventTypes = async (context: ScenarioContext): Promise<string[]> =>
+  (await auditRecords(context)).map((record) => record.eventType);
 
 export const auditVerified = async (context: ScenarioContext): Promise<boolean> => {
   const { result, output } = await runHuman(context, ['audit', 'verify']);

@@ -32,7 +32,7 @@ Each row shows the books account in the form `coinbase:live:<portfolio-uuid>` an
 
 ## 2) Turn on live trading for one product
 
-[Require approval for each trade](/guides/financial-controls/#require-approval-for-each-trade). Check your policy and standing authorizations. Turn off card approvals for this exercise. A client can answer a card without showing it to you. Keep other decision channels in notify mode.
+[Require approval for each trade](/guides/financial-controls/#require-approval-for-each-trade). Check your policy and standing authorizations. Keep card approvals off for this exercise, because a client can answer a card without showing it to you. Keep other decision channels in notify mode.
 
 Review the connection ID and these limits. The command enables live trading for BTC-USD market orders only. Run it only if you accept [weak recovery](/guides/live-controls/#weak-recovery). An order may fill even if Coinbase's reply never reaches Stendar.
 
@@ -150,7 +150,7 @@ stendar audit verify
 stendar audit read --limit 50
 ```
 
-`stendar audit verify` checks the whole hash chain and reports whether it verified. `stendar audit read` shows one page of records, oldest first. Pass each page's `nextCursor` as `--cursor` to reach the newest records. Your approval appears as an `authority.proposal-decision.decided` record, and the order's result as an `action.outcome.recorded` record.
+`stendar audit verify` checks the whole hash chain and reports whether it verified. `stendar audit read` shows one page of records, oldest first. Pass each page's `nextCursor` as `--cursor` to reach the newest records. Your approval appears as an `authority.proposal-decision.decided` record with `decisionMethod` `secret-knowledge`, which means your login passphrase, and the order's result as an `action.outcome.recorded` record.
 
 ## Next steps
 
